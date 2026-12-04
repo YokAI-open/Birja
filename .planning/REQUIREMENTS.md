@@ -60,4 +60,13 @@ subscriptions and unrelated stock features are outside this milestone.
 
 ## Traceability
 
-Phase assignments are pending roadmap review.
+| Requirement | Phase | Status |
+|---|---|---|
+| DIV-06 | Phase 26 | Pending |
+| DIV-07 | Phase 26 | Pending |
+| DIV-08 | Phase 26 | Pending |
+| DIV-09 | Phase 27 | Pending |
+| DIV-10 | Phase 27 | Pending |
+| DIV-11 | Phase 27 | Pending |
+| DIV-12 | Phase 27 | Pending |
+| DIV-13 | Phase 27 | Pending |
