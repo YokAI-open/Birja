@@ -18,30 +18,30 @@ ownership. Phase 27 owns posting cash, History and production rollout.
 
 ### Source and coverage
 
-- D-01: Cover verified ordinary USD cash dividends on featured and supported
+- **D-01:** Cover verified ordinary USD cash dividends on featured and supported
   US catalog stocks under Birja's existing private access and provider scope.
   Retain source and stable event and instrument identities with dates, rate
   and revision. Withhold affected candidates when evidence is unavailable,
   stale, incomplete or contradictory.
-- D-02: Make source and admission expiry and stalled updates observable.
+- **D-02:** Make source and admission expiry and stalled updates observable.
   Keep refresh within authorized scope and quota, distinguish a successful
   check with no events from a failure, and resume bounded work from saved
   progress after interruption.
 
 ### Launch and ownership
 
-- D-03: Use the configured New York launch date as the inclusive lower
+- **D-03:** Use the configured New York launch date as the inclusive lower
   payable-date bound. Keep it stable across restart. Use a date controlled
   in the release and production configuration so Phase 27 can set the
   actual activation day.
-- D-04: Determine eligible quantity at the verified cutoff using recorded
+- **D-04:** Determine eligible quantity at the verified cutoff using recorded
   ownership and processed splits. Preserve qualifying pre-launch purchases
   and shares sold after cutoff. Shares bought at or after cutoff contribute
   zero to that payment.
 
 ### Phase boundary
 
-- D-05: Hand eligibility to Phase 27. Phase 26 qualification and tests
+- **D-05:** Hand eligibility to Phase 27. Phase 26 qualification and tests
   verify ingestion and eligibility without posting a production credit.
 
 </decisions>

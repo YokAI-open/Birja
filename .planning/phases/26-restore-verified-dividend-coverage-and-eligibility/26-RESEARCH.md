@@ -14,30 +14,30 @@
 
 #### Source and coverage
 
-- D-01: Cover verified ordinary USD cash dividends on featured and supported
+- **D-01:** Cover verified ordinary USD cash dividends on featured and supported
   US catalog stocks under Birja's existing private access and provider scope.
   Retain source and stable event and instrument identities with dates, rate
   and revision. Withhold affected candidates when evidence is unavailable,
   stale, incomplete or contradictory.
-- D-02: Make source and admission expiry and stalled updates observable.
+- **D-02:** Make source and admission expiry and stalled updates observable.
   Keep refresh within authorized scope and quota, distinguish a successful
   check with no events from a failure, and resume bounded work from saved
   progress after interruption.
 
 #### Launch and ownership
 
-- D-03: Use the configured New York launch date as the inclusive lower
+- **D-03:** Use the configured New York launch date as the inclusive lower
   payable-date bound. Keep it stable across restart. Use a date controlled
   in the release and production configuration so Phase 27 can set the
   actual activation day.
-- D-04: Determine eligible quantity at the verified cutoff using recorded
+- **D-04:** Determine eligible quantity at the verified cutoff using recorded
   ownership and processed splits. Preserve qualifying pre-launch purchases
   and shares sold after cutoff. Shares bought at or after cutoff contribute
   zero to that payment.
 
 #### Phase boundary
 
-- D-05: Hand eligibility to Phase 27. Phase 26 qualification and tests
+- **D-05:** Hand eligibility to Phase 27. Phase 26 qualification and tests
   verify ingestion and eligibility without posting a production credit.
 
 ### Deferred Ideas (OUT OF SCOPE)
@@ -124,7 +124,7 @@ flowchart LR
 - The public cash-dividend schema declares corporate-action UUID, symbol, CUSIP, rate, process date, ex-date and `foreign` and `special` flags. Record date, payable date, due-bill dates and currency need observation-level validation. Empty currency can be ambiguous. The documented cash-dividend `sub_type` enumerates `interest` and `return_of_capital`. It does not specify a literal ordinary marker or an explicit no-due-bills boolean. The current classifier requires verified identity and dates, explicit ordinary USD terms, both negative flags, verified absence of due bills, and a positive rate with `ex_date <= record_date <= payable_date`. Keep unknown values pending verification. Use currently authorized source semantics and, where needed to disambiguate exact events, corroboration from the issuer or listing exchange for the distribution, currency and dates. Bind the verification reference and selected normalized/evidence fields into existing typed facts or the revision JSON and approved field purposes. A generic cash-dividend group or fixture-style `ordinary`/`due_bills:false` fields alone cannot establish what the real wire returns. [CITED: https://docs.alpaca.markets/us/reference/corporateactions-1] [VERIFIED: `backend/app/services/{alpaca_actions,corporate_action_rules}.py`]
 - The featured path has a concrete wiring gap. `_normalize` only computes the verified calendar cutoff for catalog authorities. It only accepts literal `ordinary` and the explicit `due_bills` fallback in the catalog branch. Current featured network observations therefore cannot establish `supported_dividend` through this path. Supply the verified featured mapping and current calendar to the shared bounded normalization/verification path. Make source interpretation explicit and test real-contract-shaped reviewed fixtures for both paths, including cases with limited terms. Keep the existing featured 20-symbol admission policy intact. [VERIFIED: `backend/app/services/alpaca_actions.py`, `backend/app/tasks/stock_actions.py`, `backend/app/services/corporate_action_rules.py`]
 - Bind featured events to `coin_id`, the current admitted provider asset, symbol and exchange. Bind catalog events to the permanent `coin_id`/catalog issue plus the exact listing, provider asset, current admission and approved former symbol/dated window. Check positive evidence for instrument identity, including source identifiers such as reviewed CUSIP/ISIN if needed to resolve reuse or ambiguity. Retain the stable local event and `(provider, product, provider_event_id)` relationship. Hold conflicting IDs/aliases and known-ID absences for the affected instrument. Preserve the existing immutable event history and the replay rule preventing an old emission from rewinding a newer revision. [VERIFIED: `backend/app/services/{stock_catalog_actions,corporate_actions,stock_quote_rules}.py`, `backend/app/models/{corporate_action,stock_catalog_finance}.py`] [CITED: https://docs.alpaca.markets/us/reference/corporateactions-1]
-- Requalify retained event evidence when its authority changes. Catalog revision terms retain listing, provider and action admission. Legacy unchanged terms currently append a current-generation observation but retain the old revision generation. Legacy Python derivation checks monitoring generation, while restricted SQL also demands the revision's generation match current admission. Plan an explicit renewal test and bind the authoritative current proof to the qualifying revision. Preserve underlying event identity, prior revisions, paid anchors and applied split revisions. Evidence rollover must not look like a changed economic event or a replay rewind. [VERIFIED: `backend/app/services/corporate_actions.py`, `backend/alembic/sql/0026_stock_catalog_actions.sql`]
+- On reviewed admission renewal, re-observe unchanged ordinary USD economics under current exact issue, listing/provider, terms and verified cutoff. Keep the original revision, the exact revision list used by any existing resolution, entitlement and accounting anchors. Bind the fresh immutable observation and generation to the fully completed collector scope and retain strict split and hold semantics. A newer uncertainty still reopens the existing hold. The Phase 26 eligibility boundary may validate this observation proof, while the retained cash SQL requires the revision generation and exact catalog term admission. In Phase 27 an immutable authoritative successor is required before activating observation-only rollover for cash, with featured/catalog parity, restricted-role and exact recovery proof. [VERIFIED: `backend/app/services/corporate_actions.py`, `backend/alembic/sql/0026_stock_catalog_actions.sql`, `backend/alembic/sql/0026_stock_catalog_execution.sql`]
 
 ### 2. Recover bounded coverage and make renewal visible
 
@@ -195,11 +195,17 @@ snapshot = await reconstruct_stock_quantity(db, root.id, event.coin_id, cutoff, 
 
 No unverified provider behavior is required for implementation defaults. The provider terms, evidence completeness and host observations listed below remain validation gaps. The chosen design keeps affected candidates held while these facts are unresolved.
 
-## Open Questions
+## Planning decisions
 
-1. **Current credentials, reviewed purpose and limits.** Confirm current exact private account/server, admitted listing identities, field purposes, retention/backup scope and separate REST and all-US replay authorization. Find the first renewal failure from authorized sanitized operator evidence. Scope, quota and expiry stay unknown until requalified. Existing Phase 21 evidence is a prior bounded measurement. [VERIFIED: `.planning/PROJECT.md`, `21-LIVE-QUALIFICATION.md`, `deploy/STOCK-DATA-ADMISSION.md`]
-2. **Real ordinary USD classification.** Within current authorization, qualify one featured and one supported non-featured listing using their stable identity and exact corporate-action terms, including any needed issuer/exchange corroboration. Report incomplete or ambiguous evidence truthfully. Identify the specific limiting prerequisite if no suitable real event can be proved. [CITED: https://docs.alpaca.markets/us/reference/corporateactions-1] [VERIFIED: `26-CONTEXT.md`, `.planning/ROADMAP.md`]
-3. **Host renewal and fixed activation date.** Diagnose the elapsed one-off job before choosing its repair. Use review/renewal procedures for each limiting authority. The actual configured New York date and production rollout belong to Phase 27. Phase 26 can exercise a fixed synthetic date. [VERIFIED: `.planning/STATE.md`, `26-CONTEXT.md`, `deploy/STOCK-DATA-ADMISSION.md`]
+- Plans 26-01 and 26-05 separate posting at both entry points and use the fixed New York civil payable-date bound only for launch handoff. Phase 27 supplies the production date and revalidates the candidate at the restricted cash boundary.
+- Plan 26-02 uses bounded typed corroboration under the existing reviewed admissions and immutable event lineage. The existing private operator and restricted SQL reconciliation apply to a supported prospective correction after a hold. Later or insufficient evidence remains held with prior facts intact. Plan 26-05 rechecks that historical disposition before eligibility.
+- Plan 26-03 uses a frozen known-ID membership digest, deterministic bounded chunks, durable accepted-page witnesses and exact continuation. It withholds proof until the entire fixed set is exhausted. A complete terminal replay witness can carry across same-target REST-only cycles under the exact unchanged scope. Qualification invokes the action collector directly after a zero-HTTP feasibility check and includes its separately authorized terminal replay proof within the 24 total, four replay and eight-per-cycle caps.
+- Plan 26-04 uses the exact catalog `stock_catalog_import admit` path for corroborated scope so fresh reviewed per-event proof survives replacement. It rehearses calendar review/apply, unchanged re-observation and repeatable read-only warnings before expiry.
+- Plan 26-06 verifies the current independently authorized REST and replay capabilities and requires a real ordinary USD event for each path. The catalog event must be retained after its actual journal origin, or qualify under a genuinely retained, currently authorized prior binding and journal evidence. A disposable store and source-only entry point bound the run.
+
+## Pending live evidence
+
+The explicit Plan 26-06 checkpoint records current account/server, admitted field purposes, exact target identities, effective expiry, quota and replay access. It also records two actual corroborated ordinary USD events, complete bounded coverage and the diagnosed cause of the one-off renewal failure from authorized sanitized evidence. Prior Phase 21 measurements and the December 4 read-only host observation are dated inputs. Availability and the exact missing prerequisite remain pending until checked. [Phase 21 live qualification](../21-verify-release-and-activate-stock-trading/21-LIVE-QUALIFICATION.md) · [Current admission runbook](../../../deploy/STOCK-DATA-ADMISSION.md)
 
 ## Environment Availability
 

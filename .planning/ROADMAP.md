@@ -40,7 +40,32 @@ a failed renewal and zero dividend payments. [Project baseline](PROJECT.md#curre
 3. Stale, incomplete or contradictory evidence keeps affected events from authorizing new credits.
 4. The configured production launch date in `America/New_York` survives restart. Verified payable dates on that date or later qualify for processing, while earlier payable dates are excluded. Verified ownership and processed splits yield the quantity at the event cutoff, including qualifying pre-launch purchases and shares sold after cutoff. Purchases at or after cutoff contribute zero shares.
 
-**Plans**: TBD
+**Plans**: 6 plans across 4 waves
+
+**Wave 1**
+
+- [ ] 26-01 — [Separate source ingestion and posting, and add the fixed launch date](phases/26-restore-verified-dividend-coverage-and-eligibility/26-01-PLAN.md).
+- [ ] 26-02 — [Verify dividend terms and retain immutable evidence on both stock paths](phases/26-restore-verified-dividend-coverage-and-eligibility/26-02-PLAN.md).
+
+**Wave 2** · Depends on 26-01 and 26-02
+
+- [ ] 26-03 — [Resume bounded coverage and provide the guarded qualification command](phases/26-restore-verified-dividend-coverage-and-eligibility/26-03-PLAN.md).
+
+**Wave 3** · Depends on 26-03
+
+- [ ] 26-04 — [Report source health and rehearse reviewed renewal](phases/26-restore-verified-dividend-coverage-and-eligibility/26-04-PLAN.md).
+- [ ] 26-05 — [Verify historical ownership and launch-date eligibility](phases/26-restore-verified-dividend-coverage-and-eligibility/26-05-PLAN.md).
+
+**Wave 4** · Depends on 26-04 and 26-05
+
+- [ ] 26-06 — [Qualify both live sources in isolation and record the Phase 27 handoff](phases/26-restore-verified-dividend-coverage-and-eligibility/26-06-PLAN.md).
+
+Qualification uses a disposable state store and reviewed, bounded source
+scope. Posting remains reserved for Phase 27.
+
+[Context](phases/26-restore-verified-dividend-coverage-and-eligibility/26-CONTEXT.md) ·
+[Research](phases/26-restore-verified-dividend-coverage-and-eligibility/26-RESEARCH.md) ·
+[Validation](phases/26-restore-verified-dividend-coverage-and-eligibility/26-VALIDATION.md)
 
 ### Phase 27: Credit dividends and verify live delivery
 
@@ -66,7 +91,7 @@ a failed renewal and zero dividend payments. [Project baseline](PROJECT.md#curre
 
 | Phase | Plans Complete | Status | Completed |
 |---|---|---|---|
-| 26. Restore verified dividend coverage and eligibility | TBD | Not started | — |
+| 26. Restore verified dividend coverage and eligibility | 0/6 | Ready to execute | — |
 | 27. Credit dividends and verify live delivery | TBD | Not started | — |
 
 All eight requirements map once in [REQUIREMENTS.md](REQUIREMENTS.md).
