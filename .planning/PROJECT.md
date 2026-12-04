@@ -91,9 +91,10 @@ Making a trade at a real, recent market price and then seeing what it's worth no
 
 ### Active
 
-- [ ] Adopt the approved portfolio workspace and strategy comparison.
-- [ ] Chart actual market prices for stocks and crypto and record daily
-  values for private portfolio trends.
+- [ ] Restore and sustain verified corporate-action coverage for ordinary
+  USD cash dividends on supported US stocks.
+- [ ] Credit eligible virtual portfolios for payable dates from the
+  launch date, show each credit in History, and verify production delivery.
 
 ### Carried Work Across Milestones
 
@@ -341,7 +342,7 @@ original 20-stock scope. Coverage, quotas, permitted use and retention for
 the broader universe are part of the remaining stock discovery and activation
 work. [Research](research/v1.4/SUMMARY.md)
 
-## Current Milestone: v1.5 Market Charts and Workspace Redesign
+## Previous Milestone: v1.5 Market Charts and Workspace Redesign
 
 **Goal:** Bring the approved prototype into Birja and let users see actual
 market price history and how each strategy changes in value over time.
@@ -357,7 +358,33 @@ market price history and how each strategy changes in value over time.
 
 The owner approved the design and requested this milestone on 2026-11-26.
 [Design reference](ui-reviews/v1.5/README.md) · [Research](research/v1.5/SUMMARY.md) ·
-[Requirements](REQUIREMENTS.md) · [Roadmap](ROADMAP.md)
+[Requirements](milestones/v1.5-REQUIREMENTS.md) · [Roadmap](milestones/v1.5-ROADMAP.md) ·
+[Final planning state](milestones/v1.5-STATE.md)
+
+## Current Milestone: v1.6 Live Stock Dividends
+
+**Goal** — Receive ordinary gross USD stock dividends in eligible virtual
+portfolios and see the matching entries in History on the deployed simulator.
+
+- Use the Phase 8–10 event, entitlement, accounting and History paths for
+  featured stocks and supported US catalog listings. Verify the source
+  against the current private-production scope and measure its coverage.
+- Credit payments whose verified payable dates fall on or after the
+  confirmed New York launch date. Reconstruct entitlement from recorded
+  ownership at the verified cutoff, including purchases before launch.
+- Preserve the original payment and append linked verified adjustments.
+  Keep ambiguous events and unaffordable debits pending reconciliation.
+- Verify the real data path in production and exact cash and History on an
+  isolated PostgreSQL stack. Observe the first real eligible production
+  credit separately if no qualifying position has a due payment at launch.
+
+The owner selected the forward-only payable-date policy on 2026-12-04.
+Production v0.10.0 (`ad67c34`) had the action scheduler enabled in the
+read-only check that day. Its corporate-action and reference admissions
+expired on 2026-12-01 at 22:30 CET. Both featured and catalog action
+coverage were stale, and payment and entitlement counts were zero.
+The first scheduled renewal had exited with an error. Requalification and
+ongoing renewal are therefore part of this milestone.
 
 ## Constraints
 
@@ -412,4 +439,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-11-26 after hosted Phase 25 verification.*
+*Last updated: 2026-12-04 for the v1.6 dividend milestone.*

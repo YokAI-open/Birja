@@ -1,18 +1,16 @@
 ---
 gsd_state_version: 1.0
-milestone: v1.5
-milestone_name: Market Charts and Workspace Redesign
-current_phase: 25
-status: phase_complete
-last_updated: 2026-11-26T22:52:04.321Z
-last_activity: 2026-11-26 -- Phase 25 passed hosted CI and independent verification
+milestone: v1.6
+milestone_name: Live Stock Dividends
+status: planning
+last_updated: "2026-12-04T15:43:05.732Z"
+last_activity: 2026-12-04
 progress:
-  total_phases: 4
-  completed_phases: 4
-  total_plans: 25
-  completed_plans: 25
-  percent: 100
-stopped_at: Phase 23 replacement feeds verified for v0.9.1
+  total_phases: 0
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
+  percent: 0
 ---
 
 # Project State
@@ -20,37 +18,20 @@ stopped_at: Phase 23 replacement feeds verified for v0.9.1
 ## Project Reference
 
 See [PROJECT.md](PROJECT.md), [ROADMAP.md](ROADMAP.md),
-[REQUIREMENTS.md](REQUIREMENTS.md) and [v1.5 research](research/v1.5/SUMMARY.md) and the
-[approved design](ui-reviews/v1.5/README.md).
+[REQUIREMENTS.md](REQUIREMENTS.md) and the
+[v1.5 planning snapshot](milestones/v1.5-STATE.md).
 
 Core value: correct virtual trade and valuation money.
-Current focus: v0.9.1 rollout and live chart verification.
+Current focus: Confirm requirements for live dividends starting on the
+production launch date. Production v0.10.0 read-only evidence found expired
+corporate-action admissions and zero dividend payments.
 
 ## Current Position
 
-Phase: 25 of 25 (Finish the trading flows and verify the integrated app)
-Plan: 7 of 7 executed
-Status: Phase 25 complete
-Last activity: 2026-11-26 -- Phase 25 passed hosted CI and independent verification
-
-Phase 25 independently passed all 13 checks and four FLOW requirements.
-PR #55 head `a3b8464` passed all six hosted jobs. The authenticated
-seven-stage recovery receipt matches GitHub's actual checkout `da8ded9`.
-[Phase 25 verification](phases/25-finish-the-trading-flows-and-verify-the-integrated-app/25-VERIFICATION.md) ·
-[Hosted CI](https://github.com/YokAI-open/Birja/actions/runs/45900726488)
-
-Phase 24 completed eight plans and verified all four portfolio trend
-requirements. Portfolios show exact current figures and a private 30-day
-history from capture enablement. Chromium verified eight journeys and four
-matched app and reference pairs. All seven encrypted recovery stages and
-the exact receipt verifier passed locally. Phase 25 verified the same
-recovery contract in hosted CI.
-[Phase 24 verification](phases/24-compare-portfolio-performance/24-VERIFICATION.md)
-
-
-Phase 25 and the Kraken scheduling fix merged into develop through
-[PR #55](https://github.com/YokAI-open/Birja/pull/55) after all six checks
-and source-bound recovery passed for v0.9.0.
+Phase: Not started (defining requirements)
+Plan: —
+Status: Defining requirements
+Last activity: 2026-12-04 — Milestone v1.6 started
 
 ## Prior phase evidence
 
@@ -78,7 +59,6 @@ tests and the production frontend build passed.
 
 - Phase 7 owner acceptance is closed. The actual stock activation outcome is
   now owned by v1.4. [Deferred work](DEFERRED.md)
-
 
 ## Quick Tasks Completed
 
