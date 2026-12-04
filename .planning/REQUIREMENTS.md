@@ -1,63 +1,63 @@
-# Requirements — Birja v1.5 Market Charts and Workspace Redesign
+# Requirements — Birja v1.6 Live Stock Dividends
 
-Scope follows the [approved prototype](ui-reviews/v1.5/README.md).
+**Defined** 2026-12-04
 
-## Markets workspace
+## Data and eligibility
 
-- [x] **WS-01** — Navigation retains the existing Birja branding, one row of Markets, Portfolios and History, the door control and a single portfolio selector where needed. Users can reach the primary controls with a keyboard and on narrow screens.
-- [x] **WS-02** — An empty US stocks search lists the original 20 stocks. Searching by ticker or name still reaches the supported NYSE and Nasdaq catalog. Crypto remains independently browsable.
-- [x] **WS-03** — Selecting a row updates its price, market state, and trade entry beside the list on desktop and in a reachable detail section on mobile. The order opens for the selected portfolio and actual instrument.
-- [x] **WS-04** — A closed stock keeps its last verified display price if one exists. It shows `Market closed` and a countdown to the actual next regular session, while the existing order rules prevent execution.
+- [ ] **DIV-06** — Eligible portfolios can receive ordinary USD cash dividends
+  from verified corporate-action announcements for featured stocks and
+  supported US catalog listings. Processing retains the stable instrument
+  and event identity, rate, dates, source and latest revision, with live
+  qualification for a featured stock and a catalog stock.
+- [ ] **DIV-07** — The service detects impending source expiry and stalled
+  corporate-action updates. It refreshes coverage within current authorized
+  scope and quota, resumes from saved progress after interruptions, and
+  withholds new credits when evidence is stale, incomplete or contradictory.
+  Operators can distinguish a quiet period from a stalled source.
+- [ ] **DIV-08** — Dividends are eligible for launch if their verified
+  payable date is on or after the configured production launch date in
+  America/New_York. The date survives restart. Verified historical ownership
+  and processed splits determine quantity at the event cutoff, even for
+  pre-launch purchases and positions sold after the cutoff. Purchases on
+  or after the cutoff earn no shares for that payment.
 
-## Market charts
+## Cash and History
 
-The replacement sources are qualified for the noncommercial simulator.
-Stocks use TradingView’s hosted chart, and crypto uses Birja’s native chart.
+- [ ] **DIV-09** — On or after the payable date, Birja credits the eligible
+  active portfolio with its exact gross USD cash amount. It uses existing
+  cent rounding and publishes the cash credit and immutable History entry
+  in one transaction. Duplicate source records, concurrent workers, retries
+  and restored state do not duplicate cash. An overdue eligible payment
+  recovers after temporary source or scheduler interruptions.
+- [ ] **DIV-10** — The existing private History shows the credited dividend
+  under the correct portfolio, including stock, eligibility cutoff, payable
+  date, eligible quantity, rate per share and actual USD credit. The
+  portfolio's cash, total value and return reflect that credit once.
+- [ ] **DIV-11** — Verified updates to a posted dividend produce a separate
+  adjustment linked to the original. Uncertain changes and unaffordable
+  debits stay held. Closed portfolios stay frozen, and other portfolios
+  retain independent balances and History.
 
-- [x] **CHART-01** — Users can view actual historical stock and crypto prices for the selected instrument in `1D`, `1W`, and `1M` ranges. `1W` opens by default and covers five trading days for stocks. Both charts identify their source.
-- [x] **CHART-02** — The native crypto chart and text show matching dates, prices and comparable changes. TradingView supplies stock history inside its widget.
-- [x] **CHART-03** — Crypto chart states describe sparse, delayed or unreachable history. Stocks label delayed data and link to the same chart on TradingView. Current quotes, search and eligible trading work independently.
-- [x] **CHART-04** — Requests for historical data stay within measured free-tier budgets, respect applicable source scope, and are bounded and shared across common reads. Candidate sources are qualified on representative crypto, featured stock and out-of-list symbols.
+## Release and live verification
 
-## Portfolio trends and workspace
+- [ ] **DIV-12** — A full-stack regression proves a due eligible payout
+  and History, a late purchase and a sale after cutoff, the launch-date
+  boundary, duplicate processing and a closed or unrelated portfolio.
+  PostgreSQL and restore checks prove the original cash, correction and
+  deduplication state. Required release CI passes.
+- [ ] **DIV-13** — Production verification on the deployed version
+  confirms current source coverage and actual event ingestion. An eligible
+  due position produces the matching cash and History once. If launch has
+  no due eligible position, record the first live credit as pending and
+  verify it once one occurs. Fixture payouts are tested in isolation.
 
-- [x] **TREND-01** — Fully clickable strategy cards show the name, optional description, cash, total and return under the existing valuation rules. The final `New portfolio` card opens creation and the supported zero-portfolio and limit states still work.
-- [x] **TREND-02** — Each active portfolio can display a sparkline and an accessible summary of its own recorded daily value. Missing valuations produce visible gaps and portfolios without enough observations show their current figures.
-- [x] **TREND-03** — Durable snapshots use exact existing valuation and the original starting cash, remain private, survive restart and restore, and do not duplicate a capture or collect new points after confirmed closure.
-- [x] **TREND-04** — A selected portfolio groups the switcher, Edit, Update with age, and Remove above current value, profit and cash/stock/crypto allocation. Users can filter and sort holdings and open their trade tickets.
+## Scope
 
-## Trade, History, sign-in and acceptance
-
-- [x] **FLOW-01** — The stock and crypto tickets retain cash, holdings, current execution context, preview and receipt in the approved layout. Existing stock quantity and crypto dollar/quantity inputs, fees, repricing and exact receipt recovery continue to work without duplicating the portfolio name.
-- [x] **FLOW-02** — In the selected portfolio, users can filter History by activity and asset type, expand an event, and page through results with stable ordering. Existing financial event types and correction details remain accessible.
-- [x] **FLOW-03** — Users can request and enter a real email OTP and sign out via the door control, with accessible loading, validation and failure handling.
-- [x] **FLOW-04** — Code review and required CI cover the integrated screens, real API chart contracts, representative synthetic full-stack trading and portfolio flows, and snapshot migration and recovery. The integrated app matches the approved prototype at desktop and mobile widths.
-
-## Scope boundaries
-
-Chart data is display-only. Existing source eligibility, quote freshness, trade
-rules, portfolio ownership, grants and ledger behavior remain authoritative.
-Daily portfolio history starts when capture is enabled. Historical reconstruction
-before rollout, paid data, brokerage integration, new asset classes and new
-order types are outside this milestone.
+The milestone covers ordinary USD cash dividends using the existing virtual
+cash ledger and private access. Taxes, automatic reinvestment, payouts with
+a payable date before launch, special or noncash distributions, paid
+subscriptions and unrelated stock features are outside this milestone.
 
 ## Traceability
 
-| Requirement | Phase | Status |
-|---|---:|---|
-| WS-01 | 22 | Complete |
-| WS-02 | 22 | Complete |
-| WS-03 | 22 | Complete |
-| WS-04 | 22 | Complete |
-| CHART-01 | 23 | Verified locally |
-| CHART-02 | 23 | Verified locally |
-| CHART-03 | 23 | Verified locally |
-| CHART-04 | 23 | Replacement sources verified |
-| TREND-01 | 24 | Complete |
-| TREND-02 | 24 | Complete |
-| TREND-03 | 24 | Complete |
-| TREND-04 | 24 | Complete |
-| FLOW-01 | 25 | Complete |
-| FLOW-02 | 25 | Complete |
-| FLOW-03 | 25 | Complete |
-| FLOW-04 | 25 | Complete |
+Phase assignments are pending roadmap review.
