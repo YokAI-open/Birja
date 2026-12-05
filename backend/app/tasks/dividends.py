@@ -95,7 +95,10 @@ async def run_dividend_cycle(
     settings: SchedulerSettings,
     cursor: DividendCursor | None = None,
 ) -> CycleResult:
-    if not settings.stock_actions_enabled:
+    if (
+        getattr(settings, "stock_dividend_posting_enabled", False) is not True
+        or not settings.stock_actions_enabled
+    ):
         return CycleResult("ok")
     cursor = cursor if cursor is not None else DividendCursor()
     accepted = rejected = 0

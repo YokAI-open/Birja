@@ -43,7 +43,7 @@ async def worker(dividend_case):
 
 async def test_retained_due_target_credits_once(dividend_case, worker):
     factory, ids = dividend_case
-    settings = SimpleNamespace(stock_actions_enabled=True)
+    settings = SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=True)
     first = await run_dividend_cycle(sessionmaker=worker, settings=settings)
     second = await run_dividend_cycle(sessionmaker=worker, settings=settings)
     assert first.accepted == second.accepted == 1
@@ -56,7 +56,7 @@ async def test_uncertain_paid_anchor_helper_empty_dedup_and_reconciliation(
     dividend_case, worker, classification
 ):
     factory, ids = dividend_case
-    settings = SimpleNamespace(stock_actions_enabled=True)
+    settings = SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=True)
     cursor = dividends.DividendCursor()
     await run_dividend_cycle(sessionmaker=worker, settings=settings, cursor=cursor)
     original = (await books(factory, ids["user_id"]))[1][0]
@@ -104,7 +104,10 @@ async def test_uncertainty_before_anchor_publishes_nothing(dividend_case, worker
     await revise(factory, ids, classification="uncertain", eligible=False)
     for _ in range(2):
         result = await run_dividend_cycle(
-            sessionmaker=worker, settings=SimpleNamespace(stock_actions_enabled=True)
+            sessionmaker=worker,
+            settings=SimpleNamespace(
+                stock_actions_enabled=True, stock_dividend_posting_enabled=True
+            ),
         )
         assert result.accepted == result.rejected == 0
     assert (await books(factory, ids["user_id"])) == (100, [[], [], []])
@@ -136,7 +139,9 @@ async def test_bounded_retained_keyset_reaches_later_owners_and_wraps(dividend_c
         for _ in range(4):
             result = await run_dividend_cycle(
                 sessionmaker=worker,
-                settings=SimpleNamespace(stock_actions_enabled=True),
+                settings=SimpleNamespace(
+                    stock_actions_enabled=True, stock_dividend_posting_enabled=True
+                ),
                 cursor=cursor,
             )
             counts.append(result.accepted + result.rejected)
@@ -155,7 +160,11 @@ async def test_bounded_retained_keyset_reaches_later_owners_and_wraps(dividend_c
                 text("UPDATE stock_action_state SET health='unknown' WHERE coin_id=:coin_id"), ids
             )
         mixed = await run_dividend_cycle(
-            sessionmaker=worker, settings=SimpleNamespace(stock_actions_enabled=True), cursor=cursor
+            sessionmaker=worker,
+            settings=SimpleNamespace(
+                stock_actions_enabled=True, stock_dividend_posting_enabled=True
+            ),
+            cursor=cursor,
         )
         assert mixed.accepted + mixed.rejected == 100
         async with factory() as db:
@@ -244,7 +253,8 @@ async def test_revoked_rights_refuse_each_candidate_without_publication(dividend
     async with factory.begin() as db:
         await db.execute(text("UPDATE stock_data_admissions SET state='denied'"))
     result = await run_dividend_cycle(
-        sessionmaker=worker, settings=SimpleNamespace(stock_actions_enabled=True)
+        sessionmaker=worker,
+        settings=SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=True),
     )
     assert result.rejected == 1 and result.accepted == 0
     assert (await books(factory, ids["user_id"])) == (100, [[], [], []])
@@ -262,7 +272,8 @@ async def test_timeout_includes_discovery_and_cancels_cleanup(monkeypatch):
     monkeypatch.setattr(dividends, "_page", blocked)
     monkeypatch.setattr(dividends, "CYCLE_SECONDS", 0.01)
     result = await run_dividend_cycle(
-        sessionmaker=None, settings=SimpleNamespace(stock_actions_enabled=True)
+        sessionmaker=None,
+        settings=SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=True),
     )
     assert result.status == "source_error" and closed.is_set()
 
@@ -279,7 +290,12 @@ async def test_external_cancellation_propagates_after_cleanup(monkeypatch):
 
     monkeypatch.setattr(dividends, "_page", blocked)
     task = asyncio.create_task(
-        run_dividend_cycle(sessionmaker=None, settings=SimpleNamespace(stock_actions_enabled=True))
+        run_dividend_cycle(
+            sessionmaker=None,
+            settings=SimpleNamespace(
+                stock_actions_enabled=True, stock_dividend_posting_enabled=True
+            ),
+        )
     )
     await started.wait()
     task.cancel()
@@ -308,7 +324,10 @@ async def test_bounded_cycle_cancels_actual_financial_account_wait(
         await blocker.execute(text("SELECT FROM accounts WHERE user_id=:user_id FOR UPDATE"), ids)
         task = asyncio.create_task(
             run_dividend_cycle(
-                sessionmaker=observed, settings=SimpleNamespace(stock_actions_enabled=True)
+                sessionmaker=observed,
+                settings=SimpleNamespace(
+                    stock_actions_enabled=True, stock_dividend_posting_enabled=True
+                ),
             )
         )
         await started.wait()
@@ -320,7 +339,7 @@ async def test_bounded_cycle_cancels_actual_financial_account_wait(
 
 async def test_duplicate_unaffordable_target_later_funded_once(dividend_case, worker):
     factory, ids = dividend_case
-    settings = SimpleNamespace(stock_actions_enabled=True)
+    settings = SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=True)
     await run_dividend_cycle(sessionmaker=worker, settings=settings)
     await revise(factory, ids, rate=".1")
     async with factory.begin() as db:
@@ -354,7 +373,8 @@ async def test_retained_entitlement_discovered_after_actual_sale(dividend_case, 
     assert created and receipt.held_after == 0
     before = (await books(factory, ids["user_id"]))[0]
     result = await run_dividend_cycle(
-        sessionmaker=worker, settings=SimpleNamespace(stock_actions_enabled=True)
+        sessionmaker=worker,
+        settings=SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=True),
     )
     cash, rows = await books(factory, ids["user_id"])
     assert result.accepted == 1 and cash == before + 1
