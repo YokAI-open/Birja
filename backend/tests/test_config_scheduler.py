@@ -124,6 +124,7 @@ def test_dividend_posting_can_be_enabled_in_isolated_settings(
     settings = _settings(
         env=env,
         stock_actions_enabled=True,
+        stock_dividend_launch_date=date(2028, 2, 29),
         stock_actions_coverage_start="2026-01-01T00:00:00Z",
         alpaca_api_key="test-key",
         alpaca_secret_key="test-secret",
@@ -131,16 +132,32 @@ def test_dividend_posting_can_be_enabled_in_isolated_settings(
     assert settings.stock_dividend_posting_enabled is True
 
 
-def test_dividend_posting_refused_in_production(
+def test_dividend_posting_configured_in_production(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("STOCK_DIVIDEND_POSTING_ENABLED", "true")
-    with pytest.raises(ValidationError, match="dividend posting is disabled in production"):
+    settings = _settings(
+        env="prod",
+        database_ssl_ca_file=create_test_ca(tmp_path),
+        stock_actions_enabled=True,
+        stock_dividend_launch_date=date(2028, 2, 29),
+        stock_actions_coverage_start="2026-01-01T00:00:00Z",
+        alpaca_api_key="test-key",
+        alpaca_secret_key="test-secret",
+    )
+    assert settings.stock_dividend_posting_enabled
+
+
+@pytest.mark.parametrize("actions,launch_date", [(False, date(2028, 2, 29)), (True, None)])
+def test_posting_requires_actions_and_launch_date(actions, launch_date) -> None:
+    with pytest.raises(ValidationError, match="dividend posting requires actions and a launch date"):
         _settings(
-            env="prod",
-            price_source="kraken",
-            database_ssl_ca_file=create_test_ca(tmp_path),
-            stock_dividend_launch_date=date(2028, 2, 29),
+            stock_dividend_posting_enabled=True,
+            stock_actions_enabled=actions,
+            stock_dividend_launch_date=launch_date,
+            stock_actions_coverage_start="2026-01-01T00:00:00Z",
+            alpaca_api_key="test-key",
+            alpaca_secret_key="test-secret",
         )
 
 
