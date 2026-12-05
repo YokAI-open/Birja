@@ -501,6 +501,69 @@ def recovery_operations(ops, archive, expected):
     }
 
 
+def dividend_replay(ops, archive):
+    # Use the same checked release's installed producer/verifier for the
+    # paid original and correction. The owned test stack is independent
+    # of the preceding encrypted cutover probe.
+    env = environment()
+    with ops.installed_recovery(archive) as installed:
+        rendered = subprocess.check_output(
+            STACK + ["config", "--format", "json"], cwd=ROOT, env=env, timeout=30,
+        )
+        config = json.loads(rendered)
+        config.pop("name", None)
+        # Rendered Compose retains the original explicit default network name.
+        # Give the unique project a new bridge for its loopback publications.
+        config["networks"] = {"default": {}}
+        for service in ("postgres", "redis"):
+            [port] = config["services"][service]["ports"]
+            if port["host_ip"] != "127.0.0.1":
+                raise ValueError("isolated dividend recovery requires loopback ports")
+            port["published"] = "0"
+        spec = installed.root / "dividend-replay-compose.json"
+        spec.write_text(json.dumps(config))
+        spec.chmod(0o600)
+        project = "birja-dividend-recovery-" + installed.root.name.rsplit("-", 1)[-1].lower()
+        stack = ["docker", "compose", "--env-file", "/dev/null", "-p", project, "-f", str(spec)]
+        if subprocess.check_output(stack + ["ps", "-aq"], cwd=ROOT, env=env, timeout=30).strip():
+            raise ValueError("owned dividend recovery project must be absent")
+        for kind in ("network", "volume"):
+            if subprocess.check_output(
+                ["docker", kind, "ls", "-q", "--filter", f"label=com.docker.compose.project={project}"],
+                cwd=ROOT, env=env, timeout=30,
+            ).strip():
+                raise ValueError("owned dividend recovery project resources must be absent")
+        try:
+            subprocess.run(stack + ["up", "-d", "--wait"], cwd=ROOT, env=env, check=True, timeout=300)
+
+            def port(service, target):
+                value = subprocess.check_output(
+                    stack + ["port", service, target], cwd=ROOT, env=env, timeout=30,
+                ).decode().strip()
+                if not re.fullmatch(r"127\.0\.0\.1:[1-9][0-9]{0,4}", value):
+                    raise ValueError("exact dividend recovery loopback address required")
+                return value
+
+            postgres = port("postgres", "5432")
+            redis = port("redis", "6379")
+            subprocess.run(
+                [str(ROOT / "backend/.venv/bin/python"), "-m", "pytest", "-q",
+                 "tests/test_dividend_launch_recovery.py"],
+                cwd=ROOT / "backend", env={
+                    **env,
+                    "TEST_DATABASE_URL": f"postgresql+asyncpg://birja_test:test@{postgres}/birja_test",
+                    "TEST_REDIS_URL": f"redis://:test@{redis}/0",
+                    "BIRJA_DIVIDEND_TEST_RECOVERY_ROOT": str(installed.release),
+                    "BIRJA_DIVIDEND_TEST_PROJECT": project,
+                    "BIRJA_DIVIDEND_TEST_COMPOSE": str(spec),
+                },
+                check=True, timeout=300,
+            )
+        finally:
+            subprocess.run(stack + ["down", "-v"], cwd=ROOT, env=env, check=True, timeout=120)
+    print("dividend_launch_restored_replay_exact=true", flush=True)
+
+
 def successor_recovery_operations(ops, archive, expected, *, phase=21):
     smoke = load("portfolio-smoke")
     profile, _, revision, _ = SUCCESSORS[phase]
@@ -537,56 +600,6 @@ def successor_recovery_operations(ops, archive, expected, *, phase=21):
                 raise ValueError("missing measured restricted TLS authority: " + lane)
             return json.loads(reports[0])
 
-    def dividend_replay():
-        # Use the same checked release's installed producer/verifier for the
-        # paid original and correction. The owned test stack is independent
-        # of the preceding encrypted cutover probe.
-        env = environment()
-        with ops.installed_recovery(archive) as installed:
-            rendered = subprocess.check_output(
-                STACK + ["config", "--format", "json"], cwd=ROOT, env=env, timeout=30,
-            )
-            config = json.loads(rendered)
-            config.pop("name", None)
-            for service in ("postgres", "redis"):
-                [port] = config["services"][service]["ports"]
-                if port["host_ip"] != "127.0.0.1":
-                    raise ValueError("isolated dividend recovery requires loopback ports")
-                port["published"] = "0"
-            spec = installed.root / "dividend-replay-compose.json"
-            spec.write_text(json.dumps(config))
-            project = "birja-dividend-recovery-" + installed.root.name.rsplit("-", 1)[-1].lower()
-            stack = ["docker", "compose", "--env-file", "/dev/null", "-p", project, "-f", str(spec)]
-            if subprocess.check_output(stack + ["ps", "-aq"], cwd=ROOT, env=env, timeout=30).strip():
-                raise ValueError("owned dividend recovery project must be absent")
-            try:
-                subprocess.run(stack + ["up", "-d", "--wait"], cwd=ROOT, env=env, check=True, timeout=300)
-                def port(service, target):
-                    value = subprocess.check_output(
-                        stack + ["port", service, target], cwd=ROOT, env=env, timeout=30,
-                    ).decode().strip()
-                    if not re.fullmatch(r"127\.0\.0\.1:[1-9][0-9]{0,4}", value):
-                        raise ValueError("exact dividend recovery loopback address required")
-                    return value
-                postgres = port("postgres", "5432")
-                redis = port("redis", "6379")
-                subprocess.run(
-                    [str(ROOT / "backend/.venv/bin/python"), "-m", "pytest", "-q",
-                     "tests/test_dividend_launch_recovery.py"],
-                    cwd=ROOT / "backend", env={
-                        **env,
-                        "DATABASE_URL": f"postgresql+asyncpg://birja_test:test@{postgres}/birja_test",
-                        "REDIS_URL": f"redis://:test@{redis}/0",
-                        "BIRJA_DIVIDEND_TEST_RECOVERY_ROOT": str(installed.release),
-                        "BIRJA_DIVIDEND_TEST_PROJECT": project,
-                        "BIRJA_DIVIDEND_TEST_COMPOSE": str(spec),
-                    },
-                    check=True, timeout=300,
-                )
-            finally:
-                subprocess.run(stack + ["down", "-v"], cwd=ROOT, env=env, check=True, timeout=120)
-        print("dividend_launch_restored_replay_exact=true", flush=True)
-
     def cold():
         result = catalog(
             "cold", requires=(f"cold_encrypted_{revision}_exact=true fresh_restore_server=true",
@@ -595,7 +608,7 @@ def successor_recovery_operations(ops, archive, expected, *, phase=21):
             authority=True,
         )
         if phase == 27:
-            dividend_replay()
+            dividend_replay(ops, archive)
         return result
 
     def retained():

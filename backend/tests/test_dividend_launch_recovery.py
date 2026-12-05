@@ -4,7 +4,6 @@ import hashlib
 import importlib.util
 import json
 import os
-import re
 import time
 from decimal import Decimal
 from pathlib import Path
@@ -31,22 +30,14 @@ from tests.dividend_fixtures import (  # noqa: F401
 from tests.dividend_fixtures import (
     dividend_case as dividend_case,
 )
+from tests.guard import dividend_replay_stack
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
 def recovery_stack():
-    source = ROOT / "docker-compose.test.yml"
-    project = "birja-test"
-    if configured := os.environ.get("BIRJA_DIVIDEND_TEST_COMPOSE"):
-        source = Path(configured).resolve(strict=True)
-        project = os.environ["BIRJA_DIVIDEND_TEST_PROJECT"]
-        assert source.parent.parent == Path("/tmp")  # noqa: S108 - owned synthetic path guard
-        assert source.parent.name.startswith("birja-backup-test-")
-        assert source.name == "dividend-replay-compose.json"
-        assert re.fullmatch(r"birja-dividend-recovery-[a-z0-9_-]+", project)
-        assert not source.stat().st_mode & 0o022
+    source, project = dividend_replay_stack() or (ROOT / "docker-compose.test.yml", "birja-test")
     return (
         ["/usr/bin/docker", "compose", "--env-file", "/dev/null", "-p", project, "-f", str(source)],
         source,

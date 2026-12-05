@@ -138,6 +138,7 @@ def test_dividend_posting_configured_in_production(
     monkeypatch.setenv("STOCK_DIVIDEND_POSTING_ENABLED", "true")
     settings = _settings(
         env="prod",
+        price_source="kraken",
         database_ssl_ca_file=create_test_ca(tmp_path),
         stock_actions_enabled=True,
         stock_dividend_launch_date=date(2028, 2, 29),
