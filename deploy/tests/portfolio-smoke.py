@@ -1293,7 +1293,8 @@ async def daily_value_fixture(mode, revision):
 def installed_recovery_verifier(archive, archive_sha, *, profile="deploy-recovery-v5"):
     """Keep the authenticated consumer and adjacent retained sources alive."""
     trusted = load_recovery()
-    if profile not in {"deploy-recovery-v5", "deploy-recovery-v7", "deploy-recovery-v8", "deploy-recovery-v9"}:
+    if profile not in {"deploy-recovery-v5", "deploy-recovery-v7", "deploy-recovery-v8",
+                       "deploy-recovery-v9", "deploy-recovery-v10"}:
         raise ValueError("unsupported installed campaign profile")
     trusted.bundle_verify(archive, archive_sha, required_profile=profile)
     with tempfile.TemporaryDirectory(prefix="birja-backup-test-verifier-context-") as temporary:

@@ -271,6 +271,32 @@ class CurrentCampaign(unittest.TestCase):
                                   *runner.SUCCESSOR_STAGES[3:]))
         self.assertEqual(runner.SUCCESSORS[24][:3], ("deploy-recovery-v9", 8, "0028"))
 
+    def test_detached_retained_client_installs_exact_successor_consumer(self):
+        smoke = runner.load("portfolio-smoke")
+        expected = "a" * 64
+        for phase in (24, 27):
+            with self.subTest(phase=phase), patch.object(smoke, "load_recovery") as load:
+                profile = runner.SUCCESSORS[phase][0]
+                archive = runner.archive_for_phase(phase)
+                with smoke.installed_recovery_verifier(archive, expected, profile=profile) as selected:
+                    self.assertIs(selected, load.return_value)
+                    load.return_value.bundle_verify.assert_called_once_with(
+                        archive, expected, required_profile=profile
+                    )
+                    installed_archive, installed_sha, host = load.return_value.bundle_install.call_args.args
+                    self.assertEqual((installed_archive, installed_sha), (archive, expected))
+                    self.assertEqual(load.return_value.bundle_install.call_args.kwargs,
+                                     {"required_profile": profile})
+                    load.assert_called_with(
+                        Path(host) / "var/lib/birja/recovery/releases" / expected / "deploy/verify-restore.py"
+                    )
+        with patch.object(smoke, "load_recovery") as load:
+            with self.assertRaisesRegex(ValueError, "unsupported installed campaign profile"):
+                with smoke.installed_recovery_verifier(runner.PHASE27_ARCHIVE, expected,
+                                                       profile="deploy-recovery-v11"):
+                    self.fail("unselected profile installed")
+            load.return_value.bundle_install.assert_not_called()
+
     def test_successor_receipt_requires_completed_graph_and_exact_source_and_image(self):
         for phase in (21, 24, 27):
             with self.subTest(phase=phase):
