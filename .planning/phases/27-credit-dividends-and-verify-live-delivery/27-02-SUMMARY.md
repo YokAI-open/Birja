@@ -53,9 +53,9 @@ events and paid-anchor adjustments within the existing cycle limits.
   including the 0027 daily-capture predecessor and the admitted 0028 and
   0029 daily consumers. Config RED confirmed production was previously
   closed and missing activation inputs were accepted in isolated settings.
-- The 71-case isolated financial run initially passed 70 cases. Its one
-  failure used a reserved `.test` mailbox with the real allowlist parser.
-  The corrected synthetic mailbox passed in a 15-case focused rerun with
+- The 71-case isolated financial run initially passed 70 cases. The other
+  case used a reserved `.test` mailbox with the real allowlist parser.
+  A valid synthetic mailbox passed in a 15-case focused rerun with
   the final activation readback and mismatch regression. Combined evidence
   covers every case from the financial run, including retained 0028 and
   current 0029 catalog operator admission.
@@ -65,9 +65,9 @@ events and paid-anchor adjustments within the existing cycle limits.
   Pre-launch and future terms caused no dispatch. Real account contention,
   paid-anchor holds, funded retry, closed roots and owner-specific discovery
   also passed.
-- Branch coverage was 100% in `app/tasks/dividends.py` in the financial
+- Branch coverage was 100% in `backend/app/tasks/dividends.py` in the financial
   run. The final targeted run measured 100% statement and branch coverage
-  in `app/tasks/stock_dividend_activation.py`.
+  in `backend/app/tasks/stock_dividend_activation.py`.
 - Ruff lint and format across `app` and `tests`, mypy for all 154 application
   source files, and `git diff --check` passed.
 
