@@ -620,6 +620,7 @@ def _feasibility(
     segments: dict[Scope, int] = {}
     chunk_counts: dict[Scope, int] = {}
     replay_by_cohort: dict[Scope, int] = {}
+    older_work: dict[Scope, tuple[int, int]] = {}
     for cohort in cast(tuple[Scope, ...], phases):
         if not manifest.replay or cohort in complete:
             continue
@@ -631,10 +632,19 @@ def _feasibility(
         )
         target = previous.target if previous is not None else authority.clock
         end = target.date() + timedelta(days=settings.stock_actions_future_days)
+        older_target = previous is not None and target < manifest.started_at
+        qualifying_end = (
+            authority.clock.date() + timedelta(days=settings.stock_actions_future_days)
+            if older_target
+            else end
+        )
         if (
             cohort == "catalog"
             and policy is not None
-            and (not policy.history_start <= baseline.date() or end > policy.future_through)
+            and (
+                not policy.history_start <= baseline.date()
+                or qualifying_end > policy.future_through
+            )
         ):
             raise ActionError("coverage_window")
         start = previous.next_date if previous is not None else baseline.date()
@@ -648,6 +658,18 @@ def _feasibility(
         )
         chunk_counts[cohort] = ceil(remaining_ids / KNOWN_ID_CHUNK)
         replay_by_cohort[cohort] = previous.replay_attempts if previous is not None else 1
+        if older_target:
+            # The collector publishes the old target first. The next cycle
+            # extends that proof and rechecks the IDs under the new target.
+            older_work[cohort] = (
+                segments[cohort] + chunk_counts[cohort] + replay_by_cohort[cohort],
+                replay_by_cohort[cohort],
+            )
+            segments[cohort] += ceil(
+                (qualifying_end - end).days / settings.stock_actions_segment_days
+            )
+            chunk_counts[cohort] += ceil(max(1, known[cohort]) / KNOWN_ID_CHUNK)
+            replay_by_cohort[cohort] += 1
     replay = sum(replay_by_cohort.values())
     minimum = probes + sum(segments.values()) + sum(chunk_counts.values()) + replay
     consumed = len(owner["attempts"])
@@ -664,6 +686,12 @@ def _feasibility(
     )
     collector_work = minimum - probes
     cycles = max(ceil(collector_work / cycle_cap), max(replay_by_cohort.values(), default=0))
+    for cohort, (attempts, replays) in older_work.items():
+        follow_up = segments[cohort] + chunk_counts[cohort] + replay_by_cohort[cohort] - attempts
+        cycles = max(
+            cycles,
+            max(1, replays, ceil(attempts / cycle_cap)) + ceil(follow_up / cycle_cap),
+        )
     if collector_work and len(segments) == 2:
         cycles = max(
             cycles,

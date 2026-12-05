@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.models.corporate_action import StockActionState
@@ -292,9 +292,39 @@ async def test_both_cohorts_complete_qualification_within_campaign_caps(
     )
     assert interrupted_progress["status"] == "pending"
     assert interrupted_progress["reason"] == "attempt_headroom" and not calls
+
     async with factory.begin() as db:
-        await db.delete(await db.get_one(StockActionState, featured.coin_id))
-    campaign["max_attempts"] = 24
+        staged = (await db.get_one(StockActionState, featured.coin_id)).staged_continuation
+        db.add_all(
+            StockActionState(
+                coin_id=coin,
+                admission_generation=authority.grants["actions"].generation,
+                epoch=1,
+                journal_start_at=origin,
+                complete_from=origin,
+                staged_continuation=staged,
+            )
+            for coin in coins
+            if coin != featured.coin_id
+        )
+    initial_manifest = campaign | {"max_attempts": 24}
+    campaign.update(campaign_id=str(uuid4()), started_at=datetime.now(UTC).isoformat())
+    write_manifest()
+    replacement = await qualification.run_command(["--manifest", str(manifest), "--run"], **options)
+    assert replacement["status"] == "pending"
+    assert replacement["reason"] == "attempt_headroom" and not calls
+    campaign["max_attempts"] = initial_manifest["max_attempts"]
+    write_manifest()
+    replacement_check = await qualification.run_command(
+        ["--manifest", str(manifest), "--check-only"], **options
+    )
+    assert replacement_check["status"] == "ready" and not calls, replacement_check
+    assert replacement_check["known_chunks"]["featured"] == 2
+    assert replacement_check["estimated_cycles"] >= 2
+
+    async with factory.begin() as db:
+        await db.execute(delete(StockActionState).where(StockActionState.coin_id.in_(coins)))
+    campaign.update(initial_manifest)
     write_manifest()
 
     with pytest.raises(InterruptedCampaign):
