@@ -28,9 +28,13 @@ from app.services.alpaca_actions import (
     recheck_action_ids,
     replay_action_mutations,
 )
+from app.services.corporate_action_rules import classify_action
+from app.services.dividend_source_evidence import DIVIDEND_EVIDENCE_FIELDS
 from app.services.stock_quote_rules import StockMapping
+from tests.test_dividend_source_evidence import REVIEWED_DIVIDEND
 from tests.test_stock_admission import action_admitted
 from tests.test_stock_quote_rules import NOW
+from tests.test_stock_sessions import evidence as calendar_evidence
 
 EVENT_ID = "1dbc7685-9517-4a77-a236-8527d49cefdc"
 BODY = (
@@ -43,6 +47,61 @@ BODY = (
 )
 MAPPING = StockMapping(16, "AAPL", "asset-aapl", NOW, "NASDAQ")
 EMPTY = b'{"corporate_actions":{},"next_page_token":null}'
+
+
+def featured_review():
+    authority = action_admitted()
+    exact = {
+        key: value
+        for key, value in REVIEWED_DIVIDEND.items()
+        if key not in {"catalog_id", "listing_id"}
+    }
+    exact.update(
+        provider_event_id=EVENT_ID,
+        provider_asset_id=MAPPING.provider_asset_id,
+        symbol=MAPPING.symbol,
+        exchange="XNAS",
+        process_date="2026-11-10",
+        ex_date="2026-11-10",
+        record_date="2026-11-10",
+        payable_date="2026-11-15",
+        rate="0.24000001",
+        cusip="037833100",
+        reviewed_at=(NOW - timedelta(days=1)).isoformat(),
+        valid_until=(NOW + timedelta(days=1)).isoformat(),
+    )
+    return replace(
+        authority,
+        scope={**authority.scope, "dividend_evidence": [exact]},
+        allowed_fields=sorted(set(authority.allowed_fields) | DIVIDEND_EVIDENCE_FIELDS | {"cusip"}),
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "verified"),
+    [
+        (BODY.replace(b'"USD"', b'""'), True),
+        (BODY.replace(b'"USD"', b'"EUR"'), False),
+        (BODY.replace(b'"037833100"', b'"111111111"'), False),
+        (BODY.replace(b"0.24000001", b"0.24000002"), False),
+        (BODY.replace(b'"special":false', b'"special":true'), False),
+        (BODY.replace(b'"payable_date":"2026-11-15"', b'"payable_date":"2026-11-16"'), False),
+        (BODY.replace(b'"currency":"USD"', b'"currency":"USD","sub_type":"interest"'), False),
+    ],
+)
+async def test_featured_rest_qualifies_only_exact_reviewed_ordinary_facts(body, verified):
+    with respx.mock() as router:
+        router.get(REST_URL).respond(200, content=body)
+        async with httpx.AsyncClient(trust_env=False) as http:
+            batch = await rest(
+                http, evidence=featured_review, featured_calendar=calendar_evidence(NOW)
+            )
+    assert batch.complete
+    result = batch.records[0]
+    assert (classify_action(result).kind == "supported_dividend") is verified
+    if verified:
+        assert result.rate == Decimal("0.24000001")
+        assert result.dividend_evidence_digest == "a" * 64
 
 
 async def test_rest_continuation_resumes_the_validated_next_page():
