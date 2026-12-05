@@ -1088,6 +1088,10 @@ def _catalog_proof_key(
     ).hexdigest()
 
 
+def _catalog_cohort_key(proofs: list[tuple[int, str]]) -> str:
+    return sha256(json.dumps(sorted(proofs)).encode()).hexdigest()
+
+
 async def _prepare_catalog_action(
     db: AsyncSession, authority: CatalogActionAuthority, scope: _Scope, proof_key: str
 ) -> _CatalogCheckpoint:
@@ -1462,11 +1466,9 @@ async def _refresh_catalog(
         async with sessionmaker.begin() as db:
             stages.append(await _prepare_catalog_action(db, authority, scope, proof_key))
     baseline = min(a.journal_origin for a in authorities)
-    policy_key = sha256(
-        json.dumps(
-            sorted((a.binding.coin_id, key) for a, key in zip(authorities, proof_keys, strict=True))
-        ).encode()
-    ).hexdigest()
+    policy_key = _catalog_cohort_key(
+        [(a.binding.coin_id, key) for a, key in zip(authorities, proof_keys, strict=True)]
+    )
     async with sessionmaker() as db:
         at = await _clock(db)
     window = _catalog_window(tuple(stages), baseline, at, policy_key, settings)

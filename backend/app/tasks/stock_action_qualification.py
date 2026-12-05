@@ -48,6 +48,7 @@ from app.services.alpaca_actions import (
     recheck_action_ids,
 )
 from app.services.corporate_action_rules import classify_action
+from app.services.corporate_actions import ActionHeld, _launch_proof
 from app.services.stock_admission import ProductAdmission, evaluate_admission
 from app.services.stock_catalog_action_demand import (
     record_catalog_action_interest,
@@ -65,6 +66,10 @@ from app.tasks.stock_actions import (
     LOCK_KEY,
     WINDOW_KEY,
     _allowed,
+    _catalog_cohort_key,
+    _catalog_proof_key,
+    _completed_frontier,
+    _featured_proof_key,
     _known_sources,
     _Scope,
     run_stock_action_cycle,
@@ -389,27 +394,52 @@ async def _progress(
     sessionmaker: async_sessionmaker[AsyncSession],
     authority: _Authority,
     manifest: Manifest,
+    settings: SchedulerSettings,
 ) -> tuple[set[Scope], dict[Scope, dict[str, Any]], dict[Scope, int]]:
     featured = next(
         mapping for mapping in authority.featured if mapping.symbol == manifest.featured.symbol
     )
-    representatives: dict[Scope, tuple[int, str, int]] = {
+    scope: _Scope = {"account": manifest.account, "server": manifest.server}
+    baseline = cast(datetime, settings.stock_actions_coverage_start)
+    catalog = authority.catalog
+    representatives: dict[Scope, tuple[int, str, int, datetime, str]] = {
         "featured": (
             featured.coin_id,
             str(manifest.featured.event_id),
             authority.grants["actions"].generation,
+            baseline,
+            _featured_proof_key(
+                authority.grants,
+                list(authority.featured),
+                scope,
+                baseline,
+                settings.stock_actions_segment_days,
+            ),
         ),
         "catalog": (
-            authority.catalog.binding.coin_id,
+            catalog.binding.coin_id,
             str(manifest.catalog.event_id),
-            authority.catalog.admission_id,
+            catalog.admission_id,
+            catalog.journal_origin,
+            _catalog_cohort_key(
+                [
+                    (
+                        catalog.binding.coin_id,
+                        _catalog_proof_key(
+                            catalog,
+                            settings.stock_actions_future_days,
+                            settings.stock_actions_segment_days,
+                        ),
+                    )
+                ]
+            ),
         ),
     }
     done: set[Scope] = set()
     stages: dict[Scope, dict[str, Any]] = {}
     counts: dict[Scope, int] = {}
     async with sessionmaker() as db:
-        for key, (coin_id, event_id, generation) in representatives.items():
+        for key, (coin_id, event_id, generation, origin, policy_key) in representatives.items():
             coins = (
                 [mapping.coin_id for mapping in authority.featured]
                 if key == "featured"
@@ -423,23 +453,20 @@ async def _progress(
             )
             stages[key] = stage
             counts[key] = len(await _known_sources(db, coins, None))
-            proof = stage.get("last_completed")
             if (
                 state is None
-                or state.health != "current"
-                or state.valid_until is None
-                or state.journal_start_at is None
-                or not authority.clock < state.valid_until
-                or not isinstance(proof, dict)
-                or not isinstance(proof.get("replay"), dict)
+                or not stage
+                or (frontier := _completed_frontier(state, policy_key, origin, authority.clock))
+                is None
                 or state.checked_at is None
-                or state.checked_at < manifest.started_at
+                or not manifest.started_at <= frontier <= state.checked_at < manifest.deadline
             ):
                 continue
             event = await db.scalar(
-                select(StockActionRevision.id)
+                select(StockActionEvent.id)
                 .join(
-                    StockActionEvent, StockActionEvent.current_revision_id == StockActionRevision.id
+                    StockActionRevision,
+                    StockActionEvent.current_revision_id == StockActionRevision.id,
                 )
                 .join(StockActionSource, StockActionSource.id == StockActionRevision.source_id)
                 .where(
@@ -447,11 +474,17 @@ async def _progress(
                     StockActionSource.provider == "alpaca",
                     StockActionSource.product == "actions",
                     StockActionSource.provider_event_id == event_id,
-                    StockActionRevision.classification == "supported_dividend",
-                    StockActionRevision.verified_cutoff >= state.journal_start_at,
                 )
             )
-            if event is not None:
+            if event is None:
+                continue
+            try:
+                proof = await _launch_proof(
+                    db, event, catalog=catalog if key == "catalog" else None, **scope
+                )
+            except ActionHeld:
+                continue
+            if proof is not None and proof[0].scope_key == policy_key:
                 done.add(key)
     return done, stages, counts
 
@@ -852,7 +885,7 @@ async def _collect(
 ) -> set[Scope]:
     manifest = campaign.manifest
     required: set[Scope] = {"featured", "catalog"}
-    completed, _, _ = await _progress(sessionmaker, await campaign.latest(), manifest)
+    completed, _, _ = await _progress(sessionmaker, await campaign.latest(), manifest, settings)
     if not manifest.replay:
         return completed
     while completed != required and campaign.attempts() < manifest.max_attempts:
@@ -901,7 +934,7 @@ async def _collect(
             source_only=True,
             qualification_cohorts=frozenset(required - completed),
         )
-        completed, _, _ = await _progress(sessionmaker, await campaign.latest(), manifest)
+        completed, _, _ = await _progress(sessionmaker, await campaign.latest(), manifest, settings)
         if before == campaign.attempts() and (result.status != "ok" or completed != required):
             break
     return completed
@@ -971,9 +1004,18 @@ async def run_command(
             authority, financial = await _inspection(database, cache, configuration, manifest)
             if owner.get("financial", financial) != financial:
                 raise ActionError("financial_state_changed")
+            done, stages, counts = await _progress(database, authority, manifest, configuration)
+            campaign = _Campaign(manifest, authority, path, owner, latest, database, configuration)
             if owner.get("result") and not args.check_only:
-                return cast(dict[str, Any], owner["result"])
-            done, stages, counts = await _progress(database, authority, manifest)
+                if manifest.replay and done == {"featured", "catalog"}:
+                    return cast(dict[str, Any], owner["result"])
+                return {
+                    **_receipt(campaign),
+                    "status": "pending",
+                    "reason": "coverage_pending",
+                    "cohorts": sorted(done),
+                    "financial_noop": True,
+                }
             feasible = _feasibility(configuration, manifest, authority, owner, done, stages, counts)
             if args.check_only:
                 return feasible
@@ -982,7 +1024,6 @@ async def run_command(
             transport = upstream or httpx.AsyncHTTPTransport(
                 verify=True, retries=0, trust_env=False
             )
-            campaign = _Campaign(manifest, authority, path, owner, latest, database, configuration)
             campaign.cycle = max((row["cycle"] for row in owner["attempts"]), default=0)
             owner["financial"] = financial
             campaign.save()
@@ -1000,10 +1041,11 @@ async def run_command(
                 },
             ) as http:
                 await _direct_probes(campaign, http, cache, configuration)
-                done = await _collect(campaign, http, cache, configuration, database, sleep)
-            _, after = await _inspection(database, cache, configuration, manifest)
+                await _collect(campaign, http, cache, configuration, database, sleep)
+            authority, after = await _inspection(database, cache, configuration, manifest)
             if after != financial:
                 raise ActionError("financial_state_changed")
+            done, _, _ = await _progress(database, authority, manifest, configuration)
             complete = manifest.replay and done == {"featured", "catalog"}
             result = {
                 **_receipt(campaign),

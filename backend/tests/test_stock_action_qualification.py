@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.models.corporate_action import StockActionState
 from app.models.stock import StockDataAdmission, StockInstrument
 from app.models.stock_catalog import StockCatalogAdmission
 from app.services.dividend_source_evidence import DIVIDEND_EVIDENCE_FIELDS
@@ -231,6 +232,50 @@ async def test_both_cohorts_complete_qualification_within_campaign_caps(
     assert all(run["attempts_by_stage"][stage] == 1 for stage in run["probes"])
     resumed = await qualification.run_command(["--manifest", str(manifest), "--run"], **options)
     assert resumed == run and resumed["attempts"] == len(calls)
+
+    async with factory.begin() as db:
+        state = await db.get(StockActionState, featured.coin_id)
+        assert state is not None
+        completed_stage = state.staged_continuation
+        assert completed_stage is not None
+        marker = completed_stage["last_completed"]
+        replay = marker["replay"] | {"terminal_start": (origin - timedelta(days=1)).isoformat()}
+        state.staged_continuation = completed_stage | {
+            "last_completed": marker | {"replay": replay}
+        }
+
+    stale = await qualification.run_command(["--manifest", str(manifest), "--run"], **options)
+    assert stale["status"] == "pending" and stale["reason"] == "coverage_pending"
+    assert stale["cohorts"] == ["catalog"]
+    assert stale["attempts"] == len(calls) == run["attempts"]
+
+    async with factory.begin() as db:
+        state = await db.get(StockActionState, featured.coin_id)
+        assert state is not None
+        state.staged_continuation = completed_stage
+        reference = await db.scalar(
+            select(StockDataAdmission).where(StockDataAdmission.product == "reference")
+        )
+        assert reference is not None
+        reference.generation += 1
+
+    new_digest = await qualification.source_digest(
+        factory, settings, binding.catalog_id, binding.listing_id
+    )
+    reviewed = qualification.Manifest.model_validate_json(
+        json.dumps(campaign | {"source_digest": new_digest})
+    )
+    current, _ = await qualification._inspection(factory, redis_client, settings, reviewed)
+    assert current.grants["actions"].generation == action_grant.generation
+    renewed, _, _ = await qualification._progress(factory, current, reviewed, settings)
+    assert "featured" not in renewed and len(calls) == run["attempts"]
+
+    async with factory.begin() as db:
+        reference = await db.scalar(
+            select(StockDataAdmission).where(StockDataAdmission.product == "reference")
+        )
+        assert reference is not None
+        reference.generation -= 1
 
     campaign["max_attempts"] = 2
     campaign["campaign_id"] = str(uuid4())
