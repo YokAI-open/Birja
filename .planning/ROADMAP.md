@@ -75,7 +75,8 @@ Posting remains reserved for Phase 27. [Live receipt](phases/26-restore-verified
 
 **Goal**: Eligible active portfolios receive exact virtual USD dividend cash and can reconcile it against private History, including later corrections.
 
-**Depends on**: Phase 26
+**Depends on**: Phase 26. The verified local handoff supports Waves 1–4.
+Current live qualification in 26-06 is required before production posting.
 
 **Requirements**: DIV-09, DIV-10, DIV-11, DIV-12, DIV-13
 
@@ -87,7 +88,33 @@ Posting remains reserved for Phase 27. [Live receipt](phases/26-restore-verified
 4. Isolated full-stack verification covers a due payout and matching History, a late purchase and a post-cutoff sale, the launch-date boundary, duplicate processing and closed or unrelated portfolios. PostgreSQL and restore checks preserve the original credit, corrections and deduplication state. Required release CI passes.
 5. Read-only evidence from the deployed production version confirms current source coverage and actual event ingestion. A real eligible due position yields one matching cash credit and History entry. If launch has no eligible due position, the first live credit stays pending until observed and verified. Fixture payouts run in isolation.
 
-**Plans**: TBD
+**Plans**: 6 plans across 5 waves
+
+**Wave 1** · Protected dividend authority
+
+- [ ] 27-01 — [Bind the launch policy and verify restricted PostgreSQL credits and corrections](phases/27-credit-dividends-and-verify-live-delivery/27-01-PLAN.md).
+
+**Wave 2** · Depends on 27-01
+
+- [ ] 27-02 — [Wire activation and bounded catch-up into the existing scheduler](phases/27-credit-dividends-and-verify-live-delivery/27-02-PLAN.md).
+
+**Wave 3** · Depends on 27-01 and 27-02
+
+- [ ] 27-03 — [Verify selected-portfolio History, cash, value and return](phases/27-credit-dividends-and-verify-live-delivery/27-03-PLAN.md).
+- [ ] 27-04 — [Preserve exact predecessor recovery and qualify the 0029 ledger restore](phases/27-credit-dividends-and-verify-live-delivery/27-04-PLAN.md).
+
+**Wave 4** · Depends on 27-03 and 27-04
+
+- [ ] 27-05 — [Rehearse staged deployment and require the exact successor proof in CI](phases/27-credit-dividends-and-verify-live-delivery/27-05-PLAN.md).
+
+**Wave 5** · Depends on 27-05 and current live evidence before activation
+
+- [ ] 27-06 — [Release, stage posting off, activate and reconcile the first real credit](phases/27-credit-dividends-and-verify-live-delivery/27-06-PLAN.md).
+
+[Context](phases/27-credit-dividends-and-verify-live-delivery/27-CONTEXT.md) ·
+[Research](phases/27-credit-dividends-and-verify-live-delivery/27-RESEARCH.md) ·
+[History contract](phases/27-credit-dividends-and-verify-live-delivery/27-UI-SPEC.md) ·
+[Validation](phases/27-credit-dividends-and-verify-live-delivery/27-VALIDATION.md)
 
 **UI hint**: yes
 
@@ -96,6 +123,6 @@ Posting remains reserved for Phase 27. [Live receipt](phases/26-restore-verified
 | Phase | Plans Complete | Status | Completed |
 |---|---|---|---|
 | 26. Restore verified dividend coverage and eligibility | 5/6 | In Progress|  |
-| 27. Credit dividends and verify live delivery | TBD | Not started | — |
+| 27. Credit dividends and verify live delivery | 0/6 | Planned. Local execution ready. | — |
 
 All eight requirements map once in [REQUIREMENTS.md](REQUIREMENTS.md).

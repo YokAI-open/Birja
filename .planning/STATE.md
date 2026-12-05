@@ -5,15 +5,15 @@ milestone_name: Live Stock Dividends
 current_phase: 26
 current_phase_name: Restore verified dividend coverage and eligibility
 status: verifying
-stopped_at: Phase 26 local checks passed and live qualification is pending
-last_updated: "2026-12-05T14:58:01Z"
-last_activity: 2026-12-05 -- Rechecked the existing stock account and source windows for renewal
+stopped_at: Phase 27 planning complete. Phase 26 live qualification pending.
+last_updated: "2026-12-05T15:25:11Z"
+last_activity: 2026-12-05 -- Phase 27 plans passed independent review. Phase 26 live qualification is pending.
 progress:
   total_phases: 2
   completed_phases: 0
-  total_plans: 6
+  total_plans: 12
   completed_plans: 5
-  percent: 83
+  percent: 42
 ---
 
 # Project State
@@ -34,9 +34,20 @@ Current Phase Name: Restore verified dividend coverage and eligibility
 Total Phases: 2
 Plan: 26-06 live qualification, 5 of 6 plans verified
 Status: Awaiting current live source evidence
-Last activity: 2026-12-05 -- Active paper account verified and same-date reference renewal blocked
+Last activity: 2026-12-05 -- Phase 27 plans passed independent review. Phase 26 live qualification is pending.
 
-Progress: 83% [████████░░]
+Progress: 42% [████░░░░░░] across 12 plans. Phase 26 is 5/6 verified.
+
+## Phase 27 planning
+
+Six plans across five waves passed independent plan review. Waves 1–4
+can use the locally verified Phase 26 handoff. Production will stage the
+new scheduler with posting off before applying renewed grants. Activation
+requires current Phase 26 qualification for featured and catalog stocks
+and release CI. The first live credit will be recorded when a real eligible
+position becomes due.
+[Plans](ROADMAP.md#phase-27-credit-dividends-and-verify-live-delivery) ·
+[Validation](phases/27-credit-dividends-and-verify-live-delivery/27-VALIDATION.md)
 
 ## Performance Metrics
 
@@ -110,5 +121,5 @@ one enable flag. [Renewal recheck](phases/26-restore-verified-dividend-coverage-
 ## Session
 
 Last Date: 2026-12-05
-Stopped at: Phase 26 live qualification pending after local verification
+Stopped at: Phase 27 planning complete. Phase 26 live qualification pending.
 Resume file: None
