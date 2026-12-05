@@ -494,8 +494,8 @@ NULL END
      RAISE EXCEPTION 'unexpected dividend calendar evidence' USING ERRCODE='22023';
    END IF;
  END LOOP;
+ terms:=(r.revision).normalized_terms;
  IF p_verified THEN
-   terms:=(r.revision).normalized_terms;
    IF NOT coalesce((r.revision).classification='supported_dividend'
      AND (catalog IS NOT NULL OR (terms->>'symbol'=(r.coin).symbol
        AND action_grant->'allowed_fields' @> '["currency","rate","ex_date","record_date",
@@ -547,7 +547,15 @@ NULL END
      AND (r.action).health='current' AND n<(r.action).valid_until
      AND (r.entitlement).event_id=p_event AND (r.entitlement).id=p_entitlement
      AND (r.entitlement).revision_id=(r.revision).id AND (r.entitlement).state='eligible'
-     AND NOT r.newer THEN
+     AND NOT r.newer
+     AND NOT (
+       coalesce((terms->>'payable_date')::date<launch_date OR
+         (terms->>'ex_date')::date NOT BETWEEN (calendar_grant->'calendar'->>'coverage_start')::date
+         AND (calendar_grant->'calendar'->>'coverage_end')::date,false)
+       AND EXISTS(SELECT FROM public.stock_dividend_payments p
+         WHERE (p.event_id,p.portfolio_id,p.user_id)=(p_event,r.portfolio_id,r.portfolio_owner)
+         AND p.revision_fingerprint<>p_revision)
+     ) THEN
      RAISE EXCEPTION 'dividend hold needs uncertainty' USING ERRCODE='22023';
    END IF;
  END IF;

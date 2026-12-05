@@ -518,10 +518,18 @@ stage_dividend_scheduler() {
 }
 
 check_running_dividends() {
-  local source
-  source=$(git -C "$APP_DIR" rev-parse HEAD)
+  local source scheduler selected_image expected_image running_image
+  source=$(git -C "$APP_DIR" rev-parse HEAD) || return 1
+  [ ! -e "$PENDING_MARK" ] && [ "$(live_sha "$DEPLOY_LOG")" = "$source" ] || return 1
   ADMITTED_REVISION=0029 admit_application_source "$source" || return 1
   dividend_launch_source_marker "$source" || return 1
+  bindings --check-running || return 1
+  scheduler=$(dc ps -q scheduler) || return 1
+  selected_image=$(dc config --images scheduler) || return 1
+  [ -n "$scheduler" ] && [ -n "$selected_image" ] || return 1
+  expected_image=$(docker image inspect --format '{{.Id}}' "$selected_image") || return 1
+  running_image=$(docker inspect --type container --format '{{.Image}}' "$scheduler") || return 1
+  [[ "$expected_image" =~ ^sha256:[0-9a-f]{64}$ ]] && [ "$running_image" = "$expected_image" ] || return 1
   dividend_status running exec -T scheduler python
 }
 

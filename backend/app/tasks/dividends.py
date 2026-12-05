@@ -37,9 +37,12 @@ VERIFIED = """SELECT en.id AS key,en.portfolio_id,en.event_id,en.id AS entitleme
  JOIN public.accounts ac ON (ac.id,ac.user_id)=(en.portfolio_id,en.user_id)
  JOIN public.stock_action_events e ON e.id=en.event_id
  JOIN public.stock_action_revisions r ON r.id=e.current_revision_id
+ LEFT JOIN public.stock_data_admissions calendar ON calendar.product='calendar'
  WHERE en.id>:after AND ac.closed_at IS NULL AND en.revision_id=r.id AND en.state='eligible'
  AND (:owner=0 OR en.user_id=:owner)
  AND r.classification='supported_dividend'
+ AND coalesce(r.normalized_terms->>'ex_date' BETWEEN
+   calendar.calendar->>'coverage_start' AND calendar.calendar->>'coverage_end',true)
  AND (en.eligible_quantity>0 OR EXISTS(SELECT FROM public.stock_dividend_payments p
    WHERE (p.event_id,p.portfolio_id,p.user_id)=(en.event_id,en.portfolio_id,en.user_id)))
  AND r.normalized_terms->>'payable_date' BETWEEN to_char(CAST(:launch AS date),'YYYY-MM-DD') AND
@@ -56,12 +59,17 @@ ANCHORS = """SELECT p.id AS key,p.portfolio_id,p.id AS payment_id,
  JOIN public.accounts ac ON (ac.id,ac.user_id)=(p.portfolio_id,p.user_id)
  JOIN public.stock_action_events e ON e.id=p.event_id
  JOIN public.stock_action_revisions r ON r.id=e.current_revision_id
+ LEFT JOIN public.stock_data_admissions calendar ON calendar.product='calendar'
  JOIN public.stock_action_state st ON st.coin_id=p.coin_id
  WHERE p.id>:after AND ac.closed_at IS NULL AND (:owner=0 OR p.user_id=:owner)
  AND p.payable_date BETWEEN :launch AND (clock_timestamp() AT TIME ZONE 'America/New_York')::date
  AND (
  r.classification<>'supported_dividend' OR st.health<>'current'
  OR st.valid_until IS NULL OR st.valid_until<=clock_timestamp()
+ OR (r.fingerprint<>p.revision_fingerprint AND (
+   r.normalized_terms->>'payable_date'<to_char(CAST(:launch AS date),'YYYY-MM-DD')
+   OR NOT coalesce(r.normalized_terms->>'ex_date' BETWEEN
+     calendar.calendar->>'coverage_start' AND calendar.calendar->>'coverage_end',true)))
  OR NOT EXISTS(SELECT FROM public.stock_dividend_entitlements en
    WHERE en.event_id=p.event_id AND en.portfolio_id=p.portfolio_id AND en.user_id=p.user_id
    AND en.revision_id=r.id AND en.state='eligible'

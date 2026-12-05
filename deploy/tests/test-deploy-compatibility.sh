@@ -406,3 +406,37 @@ for name in backend/alembic/sql/0029_stock_dividend_launch.sql \
   BIRJA_TESTED_SOURCE=$(git -C "$APP_DIR" rev-parse HEAD)
   run_case deploy 0028 "$BIRJA_TESTED_SOURCE" no refuse
 done
+
+# Status accepts only the completed source, selected binding and image.
+(
+  git -C "$APP_DIR" checkout -q --detach "$DIVIDEND_TESTED"
+  BIRJA_TESTED_SOURCE=$DIVIDEND_TESTED
+  rm -f -- "$PENDING_MARK"
+  printf '%s %s good main\n' '2026-12-05T00:00:00Z' "$DIVIDEND_TESTED" > "$DEPLOY_LOG"
+  bindings() { [ "$*" = --check-running ] && [ "${BINDINGS_CURRENT:-yes}" = yes ]; }
+  dc() {
+    case "$*" in
+      'ps -q scheduler') printf '%064d\n' 0 ;;
+      'config --images scheduler') echo birja-fixture-scheduler ;;
+      'exec -T scheduler python -m app.tasks.stock_dividend_activation --check')
+        printf '%s\n' '{"status":"ready","revision":"0029","configured_date":"2026-12-05","bound_date":"2026-12-05","posting_enabled":true}' ;;
+      *) return 1 ;;
+    esac
+  }
+  docker() {
+    case "$1 $2" in
+      'image inspect') printf 'sha256:%064d\n' 1 ;;
+      'inspect --type') printf 'sha256:%064d\n' "${LIVE_IMAGE_NUMBER:-1}" ;;
+      *) return 1 ;;
+    esac
+  }
+  check_running_dividends | grep -q '"status": "ready"'
+  if LIVE_IMAGE_NUMBER=2 check_running_dividends; then exit 1; fi
+  if BINDINGS_CURRENT=no check_running_dividends; then exit 1; fi
+  touch "$PENDING_MARK"
+  if check_running_dividends; then exit 1; fi
+  rm -f -- "$PENDING_MARK"
+  printf '%s %s good main\n' '2026-12-05T00:00:00Z' "$DAILY_TESTED" > "$DEPLOY_LOG"
+  if check_running_dividends; then exit 1; fi
+  echo 'ok running dividend readiness verifies source, binding and scheduler image'
+)

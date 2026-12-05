@@ -25,10 +25,10 @@ from app.db.portfolio_bootstrap import (
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 SOURCE = {
     "alembic/versions/0029_stock_dividend_launch.py": (
-        "b095cb45d4a16aa0b10cab5d1efbbfccb1119c57725865008341bcd0c010e5e1"
+        "52410e486b668cfba598bd278ce26474214887a07b738e5030166c44aee68edd"
     ),
     "alembic/sql/0029_stock_dividend_launch.sql": (
-        "ff012c018534dec9fd90190917b055bc1543fc595c8501e4905d9b5ab2754bf6"
+        "87d03fccecd5002e3bfc24d6b06063e25677dfc3eb8329b6ce04997812fa6fec"
     ),
     "alembic/versions/0028_portfolio_daily_values.py": (
         "99ad0ef275fc877225ea13408b5c7c407465b5fb3cbae1b6ca1aefcaa80f0879"
