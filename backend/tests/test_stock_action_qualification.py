@@ -356,6 +356,25 @@ async def test_both_cohorts_complete_qualification_within_campaign_caps(
     paired = qualification._feasibility(settings, long_window, *estimates)
     assert paired["estimated_cycles"] == 3 and paired["minimum_attempts"] == 12
 
+    # Four campaign attempts remain. Catalog needs two exact-ID requests and
+    # replay, but its first-cycle share is two. A second poll must fit.
+    completed_rest = qualifying_at.date() + timedelta(days=91)
+    remaining = {
+        "featured": qualification._ResumeEstimate(qualifying_at, completed_rest, 0, 1),
+        "catalog": qualification._ResumeEstimate(qualifying_at, completed_rest, 64, 1),
+    }
+    limited = short_window.model_copy(
+        update={
+            "deadline": qualifying_at + cadence,
+            "max_attempts": 4,
+            "pagination_retry_reserve": 0,
+        }
+    )
+    with pytest.raises(qualification.ActionError, match="time_headroom"):
+        qualification._feasibility(
+            settings, limited, estimated_authority, ready_probe_receipt, set(), remaining, {}
+        )
+
     async with factory.begin() as db:
         await db.execute(delete(StockActionState).where(StockActionState.coin_id.in_(coins)))
     campaign.update(initial_manifest)

@@ -596,7 +596,10 @@ async def _progress(
 
 
 def _collector_cycles(
-    targets: dict[Scope, list[tuple[int, int]]], cycle_cap: int, max_attempts: int
+    targets: dict[Scope, list[tuple[int, int]]],
+    cycle_cap: int,
+    max_attempts: int,
+    remaining_attempts: int,
 ) -> int:
     if max_attempts == 1:
         # The scheduler alternates cohorts with a one-attempt cycle.
@@ -605,8 +608,10 @@ def _collector_cycles(
     order: tuple[Scope, ...] = ("catalog", "featured")
     while targets:
         cycles += 1
-        available = cycle_cap
-        catalog_cap = max_attempts // 2 if len(targets) == 2 else available
+        # _collect caps the scheduler's allocation by the current ledger.
+        allocation = min(max_attempts, remaining_attempts)
+        available = min(cycle_cap, allocation)
+        catalog_cap = max(1, allocation // 2) if len(targets) == 2 else available
         for cohort in order:
             if cohort not in targets:
                 continue
@@ -616,6 +621,7 @@ def _collector_cycles(
             replayed = min(1, replays, slots)
             used = min(remaining - replays + replayed, slots)
             available -= used
+            remaining_attempts -= used
             if used < remaining:
                 queue[0] = (remaining - used, replays - replayed)
             else:
@@ -725,7 +731,12 @@ def _feasibility(
             if older is None
             else [older, (attempts - older[0], replays - older[1])]
         )
-    cycles = _collector_cycles(targets, cycle_cap, settings.stock_actions_max_attempts)
+    cycles = _collector_cycles(
+        targets,
+        cycle_cap,
+        settings.stock_actions_max_attempts,
+        manifest.max_attempts - consumed - probes,
+    )
     wait = max(0, cycles - 1) * settings.stock_actions_poll_interval_seconds
     if (
         minimum
