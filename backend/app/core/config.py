@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import re
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from functools import lru_cache
 from typing import Annotated, Literal
@@ -366,6 +367,8 @@ class SchedulerSettings(MarketValuationSettings):
     stock_actions_segment_days: int = Field(default=31, ge=1, le=366)
     stock_actions_future_days: int = Field(default=90, ge=90, le=90)
     stock_actions_coverage_start: datetime | None = None
+    stock_dividend_launch_date: date | None = None  # America/New_York civil date
+    stock_dividend_posting_enabled: bool = False
     stock_account_requests_per_minute: int = Field(default=20, ge=1, le=200)
 
     @field_validator("stock_actions_coverage_start", mode="before")
@@ -373,8 +376,22 @@ class SchedulerSettings(MarketValuationSettings):
     def _empty_action_baseline(cls, value: object) -> object:
         return None if value == "" else value
 
+    @field_validator("stock_dividend_launch_date", mode="before")
+    @classmethod
+    def _parse_dividend_launch_date(cls, value: object) -> date | None:
+        if value is None or value == "":
+            return None
+        if isinstance(value, date) and not isinstance(value, datetime):
+            return value
+        if isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+            return date.fromisoformat(value)
+        raise ValueError("dividend launch date must be a YYYY-MM-DD calendar date")
+
     @model_validator(mode="after")
     def _check_action_policy(self) -> SchedulerSettings:
+        # Production posting needs the cash procedure to enforce the launch date.
+        if self.env == "prod" and self.stock_dividend_posting_enabled:
+            raise ValueError("dividend posting is disabled in production")
         baseline = self.stock_actions_coverage_start
         if baseline is not None and (
             baseline.tzinfo is None or baseline.utcoffset() != UTC.utcoffset(baseline)
