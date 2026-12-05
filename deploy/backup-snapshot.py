@@ -1456,7 +1456,7 @@ def closure_manifest_sql(revision='0023'):
        OR (f.provider_asset_id,f.symbol,f.company_name,f.listing_exchange)
           IS DISTINCT FROM (l.provider_asset_id,l.ticker,l.company_name,l.listing_exchange)),
 """
-    if revision == '0028':
+    if revision in DAILY_REVISIONS:
         fields += """ 'daily_value_state',json_build_object(
  'complete',(SELECT count(*) FROM portfolio_daily_values WHERE valuation_complete),
  'incomplete',(SELECT count(*) FROM portfolio_daily_values WHERE NOT valuation_complete),

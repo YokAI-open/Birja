@@ -149,6 +149,7 @@ PORTFOLIO_PAYLOAD_V9 = PORTFOLIO_PAYLOAD_V8 + [
 CLOSURE_REVISIONS = ('0023', '0024', '0025', '0026', '0027', '0028', '0029')
 CATALOG_REVISIONS = ('0025', '0026', '0027', '0028', '0029')
 CATALOG_FINANCE_REVISIONS = ('0026', '0027', '0028', '0029')
+DAILY_REVISIONS = ('0028', '0029')
 RECOVERY_PROFILES = tuple('deploy-recovery-v' + str(number) for number in range(2, 11))
 CLOSURE_SOURCE_SHA256 = {
     'backend/app/db/portfolio_bootstrap.py': '15d84249e11bad99c8e259c54680fdc5303e6771c63b501c71f79601ab0bc071',
@@ -1121,8 +1122,10 @@ def verify(dc, manifest, *, quarantined=True):
             keys.append('catalog_active_generation')
         if manifest['revision'] in CATALOG_FINANCE_REVISIONS:
             keys.append('catalog_finance_invalid')
-        if manifest['revision'] == '0028':
+        if manifest['revision'] in DAILY_REVISIONS:
             keys.append('daily_value_state')
+        if manifest['revision'] == '0029':
+            keys.append('dividend_launch_policy')
         for key in keys:
             require(actual[key] == manifest[key])
         for table in contract.identity_tables(manifest['revision']):
@@ -1429,8 +1432,10 @@ def closure_evidence_matches(actual, expected):
     if expected['revision'] in CATALOG_FINANCE_REVISIONS:
         require(actual['catalog_finance_invalid'] == expected['catalog_finance_invalid'])
 
-    if expected['revision'] == '0028':
+    if expected['revision'] in DAILY_REVISIONS:
         require(actual['daily_value_state'] == expected['daily_value_state'])
+    if expected['revision'] == '0029':
+        require(actual['dividend_launch_policy'] == expected['dividend_launch_policy'])
 
 
 def restore_closure_authority(dc, manifest):
@@ -1450,7 +1455,7 @@ def restore_closure_authority(dc, manifest):
     privilege_query = "SELECT coalesce(json_agg(v ORDER BY v::text),'[]'::json) FROM ("
     grants = json.loads(sql(dc, privilege_query + bootstrap.ACL_SQL.split('FROM (', 1)[1]))
     signatures = {r['signature'] for r in manifest['portfolio_authority']['functions']}
-    expected_functions = 28 if revision == '0028' else (26 if revision in CATALOG_FINANCE_REVISIONS else 21)
+    expected_functions = {'0026': 26, '0027': 26, '0028': 28, '0029': 31}.get(revision, 21)
     require(len(signatures) == expected_functions)
     require(all(row in [['routine', signature, 'PUBLIC', 'EXECUTE', False]
                         for signature in signatures] for row in grants))
@@ -1475,7 +1480,9 @@ def restore_closure_authority(dc, manifest):
     quarantined = canonical(dc)
     contract.validate_manifest(quarantined, quarantined=True)
     closure_evidence_matches(quarantined, manifest)
-    if revision == '0028':
+    if revision == '0029':
+        grants_sql = bootstrap.GRANTS_0029_SQL
+    elif revision == '0028':
         grants_sql = bootstrap.GRANTS_0028_SQL
     elif revision in CATALOG_FINANCE_REVISIONS:
         grants_sql = bootstrap.GRANTS_0026_SQL

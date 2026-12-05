@@ -205,6 +205,7 @@ class RevisionContracts(unittest.TestCase):
         self.assertEqual(producer.identity_tables('0029'), producer.identity_tables('0028'))
         query = producer.manifest_sql('0029')
         self.assertIn("'dividend_launch_policy'", query)
+        self.assertIn("'daily_value_state'", query)
         self.assertIn("FROM stock_dividend_launch_policy", query)
         self.assertNotIn('stock_dividend_launch_policy_id_seq', query)
         self.assertNotIn('stock_dividend_launch_policy', producer.manifest_sql('0028'))
