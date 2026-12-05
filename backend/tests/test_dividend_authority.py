@@ -324,10 +324,18 @@ async def test_half_even_sql_matches_literal_python_vectors(
         {**ids, "r": str(rate)},
     )
     await complete_featured_dividend_fixture(conn, ids["event_id"])
-    if Decimal(rate) == 0:
-        with pytest.raises(DBAPIError, match="dividend review is unavailable"):
+    if Decimal(rate) == 0 or Decimal(quantity) == 0:
+        reason = (
+            "dividend review is unavailable"
+            if Decimal(rate) == 0
+            else "dividend has no eligible shares"
+        )
+        with pytest.raises(DBAPIError, match=reason):
             await apply(conn, ids)
         assert await conn.scalar(text("SELECT count(*) FROM stock_dividend_payments")) == 0
+        assert await conn.scalar(
+            text("SELECT cash FROM accounts WHERE user_id=:user_id"), ids
+        ) == Decimal(0)
         return
     await apply(conn, ids)
     assert (
