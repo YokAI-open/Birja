@@ -15,6 +15,7 @@ import random
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import aclosing
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -1233,19 +1234,31 @@ async def _replay(
     last: str | None = None
     seen: dict[str, bytes] = {}
     terminal = False
+    dispatched = False
+    request = ctx.http.build_request(
+        "GET",
+        REPLAY_URL,
+        params=params,
+        timeout=ctx.budget.attempt_seconds,
+        headers={"Accept": "text/event-stream", "Accept-Encoding": "identity"},
+    )
+
+    async def mark_dispatched(candidate: httpx.Request) -> None:
+        nonlocal dispatched
+        if candidate is request:
+            dispatched = True
+
+    # HTTPX runs request hooks before handing the request to its transport.
+    # Mark this request only after the caller's authority and deadline hooks.
+    ctx.http.event_hooks["request"].append(mark_dispatched)
     try:
         # Replay never reconnects automatically: validated partial frames/cursors
         # are returned as incomplete, for the durable consumer to reconcile.
         async with asyncio.timeout(ctx.budget.remaining()):
             limit = await _attempt(ctx)
             async with asyncio.timeout(min(ctx.budget.remaining(), ctx.budget.attempt_seconds)):
-                async with ctx.http.stream(
-                    "GET",
-                    REPLAY_URL,
-                    params=params,
-                    follow_redirects=False,
-                    timeout=ctx.budget.attempt_seconds,
-                    headers={"Accept": "text/event-stream", "Accept-Encoding": "identity"},
+                async with aclosing(
+                    await ctx.http.send(request, follow_redirects=False, stream=True)
                 ) as response:
                     await ctx.guard()
                     ctx.budget.observe_quota(response.headers, ctx.now())
@@ -1335,10 +1348,14 @@ async def _replay(
                     )
     except ActionError as exc:
         reason = str(exc)
+        if dispatched and reason == "cycle_budget":
+            reason = "replay_timeout"
     except httpx.TransportError:
         reason = "source_gap"
     except TimeoutError:
-        reason = "replay_timeout"
+        reason = "replay_timeout" if dispatched else "cycle_budget"
+    finally:
+        ctx.http.event_hooks["request"].remove(mark_dispatched)
     if reason in ("admission", "admission_changed", "lease"):
         rows.clear()
         last = None

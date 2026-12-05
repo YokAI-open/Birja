@@ -68,11 +68,18 @@ LOCK_KEY = "sim:stock:actions:lock"
 WINDOW_KEY = "sim:stock:actions:window"
 NEXT_COHORT_KEY = "sim:stock:actions:next-cohort"
 REPLAY_RESIZE_REASONS = frozenset(
-    {"response_limit", "byte_budget", "mutation_budget", "cycle_budget", "replay_timeout"}
+    {"response_limit", "byte_budget", "mutation_budget", "replay_timeout"}
 )
 CURSOR_REJECTIONS = frozenset({"page_token_rejected", "cursor_loop", "known_cursor_mismatch"})
 PENDING_REASONS = REPLAY_RESIZE_REASONS | frozenset(
-    {"attempt_budget", "account_budget", "provider_quota", "page_budget", "missing_or_uncertain"}
+    {
+        "attempt_budget",
+        "account_budget",
+        "cycle_budget",
+        "provider_quota",
+        "page_budget",
+        "missing_or_uncertain",
+    }
 )
 KNOWN_ID_LIMIT = 1000
 KNOWN_ID_CHUNK = 32

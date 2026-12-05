@@ -792,6 +792,20 @@ async def test_replay_awaited_stream_revocation_disconnect_timeout_and_cancellat
         assert not batch.records and batch.continuation is None
 
 
+async def test_replay_timeout_before_transport_preserves_request_window():
+    async def slow_request_guard(_request):
+        await asyncio.sleep(0.05)
+
+    with respx.mock(assert_all_called=False) as router:
+        route = router.get(REPLAY_URL).respond(200, content=b"")
+        async with httpx.AsyncClient(
+            trust_env=False, event_hooks={"request": [slow_request_guard]}
+        ) as http:
+            batch = await replay(http, ActionBudget(attempt_seconds=0.01))
+        assert not route.called
+    assert not batch.complete and batch.reason == "cycle_budget"
+
+
 @pytest.mark.parametrize(
     "budget_changes",
     [

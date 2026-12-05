@@ -1471,6 +1471,57 @@ async def test_cycle_timeout_keeps_completed_segment_for_restart(
 
 
 @pytest.mark.parametrize("action_scope_monitor", ["monitor", "catalog_monitor"], indirect=True)
+async def test_replay_preserves_interval_when_discovery_exhausts_send_window(
+    action_scope_monitor, redis_client, monkeypatch
+):
+    _, settings, origin = action_scope_monitor[:3]
+    settings.stock_actions_segment_days = 100
+    catalog = await demand_action_scope(action_scope_monitor, redis_client)
+    discovery = []
+    replay_intervals = []
+    seconds = 0.0
+    make_budget = stock_actions._cycle_budget
+    read_snapshot = stock_actions.fetch_action_snapshot
+
+    def create_budget(settings):
+        budget = make_budget(settings)
+        if not discovery:
+            budget.monotonic = lambda: seconds
+        return budget
+
+    async def consume_send_window(http, mappings, evidence, now, budget, **options):
+        nonlocal seconds
+        batch = await read_snapshot(http, mappings, evidence, now, budget, **options)
+        assert batch.complete
+        seconds = budget.total_seconds - budget.persistence_reserve_seconds + 0.01
+        return batch
+
+    monkeypatch.setattr(stock_actions, "_cycle_budget", create_budget)
+    monkeypatch.setattr(stock_actions, "fetch_action_snapshot", consume_send_window)
+
+    def respond(request):
+        if request.url.host == "stream.data.alpaca.markets":
+            replay_intervals.append((request.url.params["since"], request.url.params["until"]))
+            return httpx.Response(200, content=b"", headers={"content-type": "text/event-stream"})
+        discovery.append(request.url.params["start"])
+        return httpx.Response(200, json={"corporate_actions": {}, "next_page_token": None})
+
+    async with httpx.AsyncClient(trust_env=False, transport=httpx.MockTransport(respond)) as http:
+        result = await cycle(action_scope_monitor[:3], redis_client, http, catalog_redis=catalog)
+        assert result.status == "source_error"
+        row = await action_scope_state(action_scope_monitor)
+        staged = row.staged_continuation
+        assert staged["last_attempt"]["reason"] == "cycle_budget"
+        assert staged["replay_end"] == staged["target_until"]
+        assert discovery == [origin.date().isoformat()] and not replay_intervals
+
+        await redis_client.delete(stock_actions.WINDOW_KEY)
+        result = await cycle(action_scope_monitor[:3], redis_client, http, catalog_redis=catalog)
+        assert result.status == "ok"
+        assert replay_intervals == [(origin.isoformat(), staged["target_until"])]
+
+
+@pytest.mark.parametrize("action_scope_monitor", ["monitor", "catalog_monitor"], indirect=True)
 async def test_completed_replay_witness_survives_rest_only_continuation(
     action_scope_monitor, redis_client
 ):
