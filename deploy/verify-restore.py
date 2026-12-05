@@ -137,10 +137,19 @@ PORTFOLIO_PAYLOAD_V8 = PORTFOLIO_PAYLOAD_V7 + [
     'backend/app/tasks/portfolio_daily_values.py',
     'backend/app/schemas/portfolio_daily_values.py',
 ]
-CLOSURE_REVISIONS = ('0023', '0024', '0025', '0026', '0027', '0028')
-CATALOG_REVISIONS = ('0025', '0026', '0027', '0028')
-CATALOG_FINANCE_REVISIONS = ('0026', '0027', '0028')
-RECOVERY_PROFILES = tuple('deploy-recovery-v' + str(number) for number in range(2, 10))
+PORTFOLIO_PAYLOAD_V9 = PORTFOLIO_PAYLOAD_V8 + [
+    'backend/alembic/versions/0029_stock_dividend_launch.py',
+    'backend/alembic/sql/0029_stock_dividend_launch.sql',
+    'backend/app/core/config.py',
+    'backend/app/models/dividend.py',
+    'backend/app/tasks/stock_dividend_activation.py',
+    'backend/app/tasks/dividends.py',
+    'backend/app/tasks/scheduler.py',
+]
+CLOSURE_REVISIONS = ('0023', '0024', '0025', '0026', '0027', '0028', '0029')
+CATALOG_REVISIONS = ('0025', '0026', '0027', '0028', '0029')
+CATALOG_FINANCE_REVISIONS = ('0026', '0027', '0028', '0029')
+RECOVERY_PROFILES = tuple('deploy-recovery-v' + str(number) for number in range(2, 11))
 CLOSURE_SOURCE_SHA256 = {
     'backend/app/db/portfolio_bootstrap.py': '15d84249e11bad99c8e259c54680fdc5303e6771c63b501c71f79601ab0bc071',
     'backend/app/db/portfolio_migrate.py': 'bfc2990eca9e70993b228b7ca52ab7c47fb17610719944779ad97b94dd57cd17',
@@ -189,10 +198,11 @@ def management_source(root=None):
 def portfolio_payload_files(inventory):
     payload = inventory['portfolio_payload']
     version = payload.get('version')
-    require(type(version) is int and version in (1, 2, 3, 4, 5, 6, 7, 8))
+    require(type(version) is int and version in (1, 2, 3, 4, 5, 6, 7, 8, 9))
     return {1: PORTFOLIO_PAYLOAD_V1, 2: PORTFOLIO_PAYLOAD_V2,
             3: PORTFOLIO_PAYLOAD_V3, 4: PORTFOLIO_PAYLOAD_V4, 5: PORTFOLIO_PAYLOAD_V5,
-            6: PORTFOLIO_PAYLOAD_V6, 7: PORTFOLIO_PAYLOAD_V7, 8: PORTFOLIO_PAYLOAD_V8}[version]
+            6: PORTFOLIO_PAYLOAD_V6, 7: PORTFOLIO_PAYLOAD_V7, 8: PORTFOLIO_PAYLOAD_V8,
+            9: PORTFOLIO_PAYLOAD_V9}[version]
 
 
 def require(value):
@@ -517,7 +527,7 @@ def bundle_verify(archive, sha, required_profile=None):
         require({"INVENTORY.json", "SHA256SUMS"} <= names)
         inventory = json.load(t.extractfile("INVENTORY.json"))
         version = inventory.get('portfolio_payload', {}).get('version')
-        if version in (3, 4, 5, 6, 7, 8):
+        if version in (3, 4, 5, 6, 7, 8, 9):
             require({'schema_contract', 'retained_source_payloads'} <= inventory.keys())
             require(inventory['recovery_profile'] == 'deploy-recovery-v' + str(version + 1))
             require(inventory['retained_source_payloads'] == retained_closure_sources(version))
@@ -552,7 +562,7 @@ def bundle_verify(archive, sha, required_profile=None):
             retained = dict(RETAINED_SOURCE_PAYLOADS)
             if inventory.get('portfolio_payload', {}).get('version') == 2:
                 retained['sources/portfolio0017.tar'] = '361a0fafbb6f1645d7beb9caeadb8bd46c85abc739d957dce7fc439b64eba248'
-            elif version in (3, 4, 5, 6, 7, 8):
+            elif version in (3, 4, 5, 6, 7, 8, 9):
                 retained = retained_closure_sources(version)
             require(inventory["retained_source_payloads"] == retained)
             allowed.update(retained)
@@ -617,6 +627,7 @@ def bundle_verify(archive, sha, required_profile=None):
             require((required_profile == 'deploy-recovery-v7') == (version == 6))
             require((required_profile == 'deploy-recovery-v8') == (version == 7))
             require((required_profile == 'deploy-recovery-v9') == (version == 8))
+            require((required_profile == 'deploy-recovery-v10') == (version == 9))
     runtime()
     return inventory
 
@@ -641,6 +652,9 @@ RETAINED_CLOSURE_SOURCE_PAYLOADS = {
 
 
 def retained_closure_sources(version):
+    if version == 9:
+        return {**retained_closure_sources(8),
+                'sources/portfolio0028.tar': 'c98456565ef32d2f74170973232418223050791bed1e4f3e6e8c5c55f12686b2'}
     if version == 8:
         return {**RETAINED_CLOSURE_SOURCE_PAYLOADS, 'sources/portfolio0027.tar': 'c97958efd402c26a4e81452bda8019c066d977625ff12e5507dcf1d1fa3f9daf'}
     return RETAINED_CLOSURE_SOURCE_PAYLOADS
@@ -651,7 +665,7 @@ def verify_contract_inventory(inventory, expected):
     if "schema_contract" in inventory:
         revisions = inventory["schema_contract"].get("revisions")
         version = inventory.get('portfolio_payload', {}).get('version')
-        if version in (3, 4, 5, 6, 7, 8):
+        if version in (3, 4, 5, 6, 7, 8, 9):
             exact_revisions = ['0007','0008','0009','0010','0011','0012','0013','0014','0017','0020']
             exact_revisions.extend(CLOSURE_REVISIONS[:version - 2])
             require(inventory['schema_contract'] == {
@@ -707,6 +721,10 @@ def verify_portfolio_inventory(inventory, expected):
             payload['revision'] = '0028'
             profiles = recovery_contract().DAILY_VALUE_SOURCE_PROFILES
             require(any(all(expected[name] == value for name, value in pins.items()) for pins in profiles))
+        elif payload['version'] == 9:
+            payload['revision'] = '0029'
+            pins = recovery_contract().DIVIDEND_LAUNCH_SOURCE_SHA256
+            require(all(expected[name] == value for name, value in pins.items()))
         require(inventory['portfolio_payload'] == payload)
 
 

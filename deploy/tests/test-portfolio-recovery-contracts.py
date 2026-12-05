@@ -545,6 +545,11 @@ class PortfolioRecoveryContracts(unittest.TestCase):
         sources = load('tests/portfolio-sources')
         with tarfile.open(fileobj=io.BytesIO(sources.source_archive('portfolio0027'))) as archive:
             archive.extractall(cls.retained_0027, filter='data')
+        directory = tempfile.TemporaryDirectory(prefix='birja-retained-0028-')
+        cls.addClassCleanup(directory.cleanup)
+        cls.retained_0028 = Path(directory.name)
+        with tarfile.open(fileobj=io.BytesIO(sources.source_archive('portfolio0028'))) as archive:
+            archive.extractall(cls.retained_0028, filter='data')
 
     def test_ops_archive_family_is_authenticated_and_finite(self):
         spec=importlib.util.spec_from_file_location('ops_contracts',ROOT/'deploy/tests/ops-fixtures.py')
@@ -696,7 +701,8 @@ class PortfolioRecoveryContracts(unittest.TestCase):
         profiles = (
             ('0025', self.retained_0025, historical, current.CATALOG_SOURCE_SHA256),
             ('0027', self.retained_0027, current, current.CATALOG_NYSE_SOURCE_SHA256),
-            ('0028', ROOT, current, current.DIVIDEND_ELIGIBILITY_SOURCE_SHA256),
+            ('0028', self.retained_0028, current, current.DAILY_VALUE_SOURCE_SHA256),
+            ('0029', ROOT, current, current.DIVIDEND_LAUNCH_SOURCE_SHA256),
         )
         for revision, source, producer, pins in profiles:
             with tempfile.TemporaryDirectory(prefix='birja-closure-source-') as tmp:

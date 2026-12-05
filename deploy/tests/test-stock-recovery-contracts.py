@@ -106,6 +106,7 @@ class RevisionContracts(unittest.TestCase):
             (7, '0027', producer.CATALOG_NYSE_SOURCE_SHA256),
             (8, '0028', producer.DAILY_VALUE_SOURCE_SHA256),
             (8, '0028', producer.DIVIDEND_ELIGIBILITY_SOURCE_SHA256),
+            (9, '0029', producer.DIVIDEND_LAUNCH_SOURCE_SHA256),
         ):
             with self.subTest(revision=revision):
                 profile = 'deploy-recovery-v' + str(version + 1)
@@ -162,7 +163,12 @@ class RevisionContracts(unittest.TestCase):
 
     def test_daily_value_inventory_and_canonical_schema_are_exact(self):
         producer, restore = load('backup-snapshot'), load('verify-restore')
-        payload = producer.daily_value_payload_inventory(ROOT)
+        source = subprocess.check_output(['git', 'archive', '--format=tar',
+                                          'ad67c345da074258e3907082331c44721bece68a'], cwd=ROOT)
+        with tempfile.TemporaryDirectory() as tmp:
+            with tarfile.open(fileobj=io.BytesIO(source)) as archive:
+                archive.extractall(tmp, filter='data')
+            payload = producer.daily_value_payload_inventory(tmp)
         self.assertEqual((payload['version'], payload['revision']), (8, '0028'))
         restore.verify_portfolio_inventory({'portfolio_payload': payload}, payload['sha256'])
         prior = producer.contract_columns('0027')
