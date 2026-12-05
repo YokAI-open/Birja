@@ -433,7 +433,9 @@ def _retained_terminal(
     return _terminal_witness(progress.get("replay_terminal"), target, baseline)
 
 
-def _terminal_witness(witness: Any, target: datetime, baseline: datetime) -> dict[str, str] | None:
+def _terminal_witness(
+    witness: Any, target: datetime, baseline: datetime | None
+) -> dict[str, str] | None:
     if (
         not isinstance(witness, dict)
         or witness.get("target") != target.isoformat()
@@ -444,7 +446,7 @@ def _terminal_witness(witness: Any, target: datetime, baseline: datetime) -> dic
     try:
         start = datetime.fromisoformat(witness["start"])
         terminal_start = datetime.fromisoformat(witness["terminal_start"])
-        if baseline <= start <= terminal_start <= target:
+        if (baseline is None or baseline <= start) and start <= terminal_start <= target:
             return witness
     except KeyError, TypeError, ValueError:
         pass

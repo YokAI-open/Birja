@@ -28,7 +28,12 @@ from app.services.stock_quotes import load_stock_catalog
 from app.services.stock_status import persist_status_batch
 from app.services.stock_status_rules import StatusBatch, StatusEvent
 from app.tasks.dividends import run_dividend_cycle
-from app.tasks.stock_actions import _catalog_proof_key, _featured_proof_key, run_stock_action_cycle
+from app.tasks.stock_actions import (
+    _catalog_cohort_key,
+    _catalog_proof_key,
+    _featured_proof_key,
+    run_stock_action_cycle,
+)
 from tests.dividend_fixtures import scheduler
 from tests.portfolio_fixtures import economic_snapshot, portfolio_session
 from tests.stock_action_fixtures import synthetic_fill, synthetic_opening
@@ -274,6 +279,7 @@ async def _fixture_complete_window(conn, case, action, catalog, generation, swee
             )
         else:
             policy = _catalog_proof_key(catalog, 90, 31)
+        cohort_policy = _catalog_cohort_key([(action.coin_id, policy)]) if catalog else policy
         state = await db.get(StockActionState, action.coin_id)
         state.health = "current"
         state.checked_at = now
@@ -284,10 +290,10 @@ async def _fixture_complete_window(conn, case, action, catalog, generation, swee
         state.admission_generation = generation
         state.staged_continuation = {
             "state_epoch": state.epoch,
-            "policy_key": policy,
+            "policy_key": cohort_policy,
             "completed_policy": policy,
             "last_completed": {
-                "policy_key": policy,
+                "policy_key": cohort_policy,
                 "start": case.origin.isoformat(),
                 "end": now.isoformat(),
                 "checked_at": now.isoformat(),
@@ -642,11 +648,42 @@ async def test_renewed_resolved_dividend_keeps_exact_hold_fill_and_eligibility(
     await _prove_restricted_fill(conn, case, renewed.proof, catalog, settings)
     assert await cash(conn, case.world.first) == before_cash
 
-    for changed in (
-        {"admission_generation": generation + 1},
-        {"coverage_start": cutoff + timedelta(microseconds=1)},
-        {"staged_continuation": {}},
-    ):
+    async with portfolio_session(conn) as db, db.begin():
+        state = await db.get(StockActionState, action.coin_id)
+        current_stage = state.staged_continuation
+    marker = current_stage["last_completed"]
+    replay = marker["replay"] | {"terminal_start": (case.origin - timedelta(seconds=1)).isoformat()}
+    checks = [
+        ({"admission_generation": generation + 1}, "held"),
+        ({"coverage_start": cutoff + timedelta(microseconds=1)}, "held"),
+        ({"staged_continuation": {}}, "held"),
+        (
+            {
+                "staged_continuation": current_stage
+                | {"last_completed": marker | {"replay": replay}}
+            },
+            "held",
+        ),
+    ]
+    if catalog is not None:
+        earlier = (case.origin - timedelta(seconds=1)).isoformat()
+        replay = marker["replay"] | {"start": earlier, "terminal_start": earlier}
+        cohort_policy = _catalog_cohort_key(
+            [(action.coin_id, current_stage["completed_policy"]), (action.coin_id + 1, "f" * 64)]
+        )
+        checks.append(
+            (
+                {
+                    "staged_continuation": current_stage
+                    | {
+                        "policy_key": cohort_policy,
+                        "last_completed": marker | {"replay": replay, "policy_key": cohort_policy},
+                    }
+                },
+                "verified",
+            )
+        )
+    for changed, expected_status in checks:
         scenario = await conn.begin_nested()
         try:
             async with portfolio_session(conn) as db, db.begin():
@@ -654,10 +691,11 @@ async def test_renewed_resolved_dividend_keeps_exact_hold_fill_and_eligibility(
                 for field, value in changed.items():
                     setattr(state, field, value)
             async with _scheduler(conn) as db, db.begin():
-                refused = await actions.dividend_launch_eligibility(
+                current = await actions.dividend_launch_eligibility(
                     db, retained.event_id, launch_date=day, catalog=catalog
                 )
-                assert refused.status == "held" and not refused.candidates
+                assert current.status == expected_status
+                assert current.candidates == ((snapshot,) if expected_status == "verified" else ())
         finally:
             await scenario.rollback()
 

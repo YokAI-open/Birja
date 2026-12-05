@@ -1279,7 +1279,7 @@ DAILY_VALUE_SOURCE_SHA256 = {
 # Phase 26 changes dividend evidence processing while retaining the 0028 schema and cash authority.
 DIVIDEND_ELIGIBILITY_SOURCE_SHA256 = {
     **DAILY_VALUE_SOURCE_SHA256,
-    'backend/app/services/corporate_actions.py': 'e18c9f569dd561ebb8df6e45fa64c634e0e9781a7f9eed9c2c7d71eda9149049',
+    'backend/app/services/corporate_actions.py': '6d943e63803e031439f06ae2893b5f17883f30e79a7626bb9404ecea724e51d2',
 }
 DAILY_VALUE_SOURCE_PROFILES = (DAILY_VALUE_SOURCE_SHA256, DIVIDEND_ELIGIBILITY_SOURCE_SHA256)
 # Canonical schema and role authority from the reviewed PostgreSQL 18 migration.

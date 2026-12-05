@@ -1346,19 +1346,25 @@ async def _completed_dividend_scope(
         or stage.get("policy_key") != marker.get("policy_key")
     ):
         return False
-    replay = marker.get("replay")
-    if (
-        not isinstance(replay, dict)
-        or replay.get("end") != marker["end"]
-        or replay.get("target") != marker["end"]
-        or replay.get("reason") != "historical_until_close"
-    ):
-        return False
-
-    from app.tasks.stock_actions import _catalog_proof_key, _featured_proof_key
+    from app.tasks.stock_actions import (
+        _catalog_cohort_key,
+        _catalog_proof_key,
+        _featured_proof_key,
+        _terminal_witness,
+    )
 
     if catalog is not None:
-        return stage.get("completed_policy") == _catalog_proof_key(catalog, 90, segment_days)
+        policy = _catalog_proof_key(catalog, 90, segment_days)
+        if stage.get("completed_policy") != policy:
+            return False
+        single = _catalog_cohort_key([(state.coin_id, policy)])
+        # A grouped replay can start at another listing's earlier origin.
+        minimum_start = state.coverage_start if marker["policy_key"] == single else None
+        return (
+            _terminal_witness(marker.get("replay"), state.covered_until, minimum_start) is not None
+        )
+    if _terminal_witness(marker.get("replay"), state.covered_until, state.coverage_start) is None:
+        return False
     calendar = await _load_admission(db, "calendar")
     reference = await _load_admission(db, "reference")
     if evidence is None or calendar is None or reference is None:

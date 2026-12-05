@@ -498,7 +498,7 @@ async def _progress(
     authority: _Authority,
     manifest: Manifest,
     settings: SchedulerSettings,
-) -> tuple[set[Scope], dict[Scope, _ResumeEstimate | None], dict[Scope, int]]:
+) -> tuple[dict[Scope, datetime], dict[Scope, _ResumeEstimate | None], dict[Scope, int]]:
     featured = next(
         mapping for mapping in authority.featured if mapping.symbol == manifest.featured.symbol
     )
@@ -538,7 +538,7 @@ async def _progress(
             ),
         ),
     }
-    done: set[Scope] = set()
+    done: dict[Scope, datetime] = {}
     stages: dict[Scope, _ResumeEstimate | None] = {}
     counts: dict[Scope, int] = {}
     async with sessionmaker() as db:
@@ -591,7 +591,7 @@ async def _progress(
             except ActionHeld:
                 continue
             if proof is not None and proof[0].scope_key == policy_key:
-                done.add(key)
+                done[key] = proof[0].effective_expiry
     return done, stages, counts
 
 
@@ -600,24 +600,29 @@ def _collector_cycles(
     cycle_cap: int,
     max_attempts: int,
     remaining_attempts: int,
-) -> int:
-    if max_attempts == 1:
-        # The scheduler alternates cohorts with a one-attempt cycle.
-        return sum(max(1, count) for work in targets.values() for count, _ in work)
+) -> tuple[int, dict[Scope, int]]:
     cycles = 0
+    qualifying_starts: dict[Scope, int] = {}
     order: tuple[Scope, ...] = ("catalog", "featured")
+    single_next: Scope = "catalog"
     while targets:
         cycles += 1
         # _collect caps the scheduler's allocation by the current ledger.
         allocation = min(max_attempts, remaining_attempts)
         available = min(cycle_cap, allocation)
         catalog_cap = max(1, allocation // 2) if len(targets) == 2 else available
-        for cohort in order:
+        cohorts = order
+        if allocation == 1 and len(targets) == 2:
+            cohorts = (single_next,)
+            single_next = "featured" if single_next == "catalog" else "catalog"
+        for cohort in cohorts:
             if cohort not in targets:
                 continue
             queue = targets[cohort]
             remaining, replays = queue[0]
             slots = min(available, catalog_cap) if cohort == "catalog" else available
+            if len(queue) == 1 and (slots or not remaining):
+                qualifying_starts.setdefault(cohort, cycles)
             replayed = min(1, replays, slots)
             used = min(remaining - replays + replayed, slots)
             available -= used
@@ -629,7 +634,7 @@ def _collector_cycles(
                 queue.pop(0)
                 if not queue:
                     del targets[cohort]
-    return cycles
+    return cycles, qualifying_starts
 
 
 def _feasibility(
@@ -637,7 +642,7 @@ def _feasibility(
     manifest: Manifest,
     authority: _Authority,
     owner: dict[str, Any],
-    complete: set[Scope],
+    complete: dict[Scope, datetime],
     stages: dict[Scope, _ResumeEstimate | None],
     known: dict[Scope, int],
 ) -> dict[str, Any]:
@@ -731,18 +736,33 @@ def _feasibility(
             if older is None
             else [older, (attempts - older[0], replays - older[1])]
         )
-    cycles = _collector_cycles(
+    cycles, qualifying_starts = _collector_cycles(
         targets,
         cycle_cap,
         settings.stock_actions_max_attempts,
         manifest.max_attempts - consumed - probes,
     )
-    wait = max(0, cycles - 1) * settings.stock_actions_poll_interval_seconds
+    poll = settings.stock_actions_poll_interval_seconds
+    wait = max(0, cycles - 1) * poll
     if (
         minimum
         and authority.clock + timedelta(seconds=wait + minimum * 60 / rate) >= manifest.deadline
     ):
         raise ActionError("time_headroom")
+    earliest_completion = authority.clock + timedelta(seconds=wait)
+    if any(earliest_completion >= expiry for expiry in complete.values()):
+        raise ActionError("coverage_time_headroom")
+    max_age = timedelta(seconds=settings.stock_actions_health_max_age_seconds)
+    for cohort, cycle in qualifying_starts.items():
+        previous = stages[cohort]
+        target = (
+            previous.target
+            if previous is not None and previous.target >= manifest.started_at
+            else authority.clock + timedelta(seconds=(cycle - 1) * poll)
+        )
+        # Both proofs must still be current when the final cycle publishes.
+        if earliest_completion >= target + max_age:
+            raise ActionError("coverage_time_headroom")
     return {
         "status": "ready",
         "minimum_attempts": minimum,
@@ -1057,8 +1077,8 @@ async def _collect(
     required: set[Scope] = {"featured", "catalog"}
     completed, _, _ = await _progress(sessionmaker, await campaign.latest(), manifest, settings)
     if not manifest.replay:
-        return completed
-    while completed != required and campaign.attempts() < manifest.max_attempts:
+        return set(completed)
+    while completed.keys() != required and campaign.attempts() < manifest.max_attempts:
         active = await campaign.latest()
         wait_ms = await redis.pttl(WINDOW_KEY)
         if wait_ms > 0:
@@ -1102,12 +1122,14 @@ async def _collect(
                 }
             ),
             source_only=True,
-            qualification_cohorts=frozenset(required - completed),
+            qualification_cohorts=frozenset(required - completed.keys()),
         )
         completed, _, _ = await _progress(sessionmaker, await campaign.latest(), manifest, settings)
-        if before == campaign.attempts() and (result.status != "ok" or completed != required):
+        if before == campaign.attempts() and (
+            result.status != "ok" or completed.keys() != required
+        ):
             break
-    return completed
+    return set(completed)
 
 
 def _arguments(argv: list[str] | None) -> argparse.Namespace:
@@ -1178,7 +1200,7 @@ async def run_command(
             campaign = _Campaign(manifest, authority, path, owner, latest, database, configuration)
             if owner.get("result") and not args.check_only:
                 _campaign_seconds(manifest)
-                if manifest.replay and done == {"featured", "catalog"}:
+                if manifest.replay and done.keys() == {"featured", "catalog"}:
                     return cast(dict[str, Any], owner["result"])
                 return {
                     **_receipt(campaign),
@@ -1221,7 +1243,7 @@ async def run_command(
                     raise ActionError("financial_state_changed")
                 done, _, _ = await _progress(database, authority, manifest, configuration)
             _campaign_seconds(manifest)
-            complete = manifest.replay and done == {"featured", "catalog"}
+            complete = manifest.replay and done.keys() == {"featured", "catalog"}
             result = {
                 **_receipt(campaign),
                 "status": "complete" if complete else "pending",

@@ -346,7 +346,7 @@ async def test_both_cohorts_complete_qualification_within_campaign_caps(
     estimates = (
         estimated_authority,
         ready_probe_receipt,
-        set(),
+        {},
         {"featured": older, "catalog": older},
         {"featured": 128, "catalog": 128},
     )
@@ -372,7 +372,51 @@ async def test_both_cohorts_complete_qualification_within_campaign_caps(
     )
     with pytest.raises(qualification.ActionError, match="time_headroom"):
         qualification._feasibility(
-            settings, limited, estimated_authority, ready_probe_receipt, set(), remaining, {}
+            settings, limited, estimated_authority, ready_probe_receipt, {}, remaining, {}
+        )
+
+    # Five requests per qualifying target take two paired cycles. Both fixed
+    # targets expire before the next cycle at this valid 30-second health age.
+    fresh_targets = {
+        cohort: qualification._ResumeEstimate(qualifying_at, qualifying_at.date(), 1, 1)
+        for cohort in ("featured", "catalog")
+    }
+    short_health = settings.model_copy(update={"stock_actions_health_max_age_seconds": 30})
+    exact_budget = long_window.model_copy(
+        update={"max_attempts": 10, "pagination_retry_reserve": 0}
+    )
+    with pytest.raises(qualification.ActionError, match="coverage_time_headroom"):
+        qualification._feasibility(
+            short_health,
+            exact_budget,
+            estimated_authority,
+            ready_probe_receipt,
+            {},
+            fresh_targets,
+            {},
+        )
+    assert (
+        qualification._feasibility(
+            settings,
+            exact_budget,
+            estimated_authority,
+            ready_probe_receipt,
+            {},
+            fresh_targets,
+            {},
+        )["estimated_cycles"]
+        == 2
+    )
+    # A cached proof must stay usable until the remaining cohort finishes.
+    with pytest.raises(qualification.ActionError, match="coverage_time_headroom"):
+        qualification._feasibility(
+            settings,
+            exact_budget,
+            estimated_authority,
+            ready_probe_receipt,
+            {"featured": qualifying_at + timedelta(seconds=30)},
+            {"catalog": replace(fresh_targets["catalog"], remaining_ids=160)},
+            {},
         )
 
     async with factory.begin() as db:
