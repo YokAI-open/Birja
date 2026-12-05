@@ -416,7 +416,195 @@ def program(*, mode: str, database: str | None = None, expected: str | None = No
     )
 
 
-async def browser_main(operation: str, email: str, symbol: str = "AMD") -> None:
+async def review_browser_dividend(owner, engine, event_id):
+    """Record the reviewed facts and a completed recheck for a synthetic event."""
+    import json
+    import uuid
+    from datetime import date
+    from decimal import Decimal
+
+    from app.services.corporate_actions import _load_admission
+    from app.services.dividend_source_evidence import DIVIDEND_EVIDENCE_FIELDS
+    from app.services.stock_quotes import load_stock_catalog
+    from app.tasks.stock_actions import _featured_proof_key
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    row = await owner.fetchrow(
+        """SELECT r.id,r.source_id,r.normalized_terms,s.provider_event_id,
+                  c.symbol,i.provider_asset_id,i.listing_exchange,
+                  st.epoch,st.coverage_start,st.covered_until,
+                  g.generation,g.scope,g.allowed_fields,g.reviewed_at,g.valid_until,
+                  (SELECT generation FROM stock_data_admissions WHERE product='calendar')
+                    AS calendar_generation,e.coin_id
+           FROM stock_action_events e
+           JOIN stock_action_revisions r ON r.id=e.current_revision_id
+           JOIN stock_action_sources s ON s.id=r.source_id
+           JOIN stock_instruments i ON i.coin_id=e.coin_id
+           JOIN coins c ON c.id=e.coin_id
+           JOIN stock_action_state st ON st.coin_id=e.coin_id
+           JOIN stock_data_admissions g ON g.product='actions'
+           WHERE e.id=$1 AND r.classification='supported_dividend'""",
+        event_id,
+    )
+    assert row is not None
+    terms = json.loads(row["normalized_terms"])
+    cutoff = await owner.fetchval(
+        "SELECT opens_at FROM stock_sessions WHERE exchange=$1 AND session_date=$2",
+        row["listing_exchange"],
+        date.fromisoformat(terms["ex_date"]),
+    )
+    assert cutoff is not None and row["provider_asset_id"]
+    reviewed = {
+        **{
+            key: terms[key]
+            for key in (
+                "currency",
+                "subtype",
+                "foreign",
+                "special",
+                "due_bills",
+                "process_date",
+                "ex_date",
+                "record_date",
+                "payable_date",
+            )
+        },
+        "rate": format(Decimal(terms["rate"]), "f"),
+        "provider_event_id": row["provider_event_id"],
+        "provider_asset_id": row["provider_asset_id"],
+        "symbol": row["symbol"],
+        "exchange": "XNAS" if row["listing_exchange"] == "NASDAQ" else "XNYS",
+        "source": "issuer_exchange",
+        "evidence_ref": f"synthetic-browser-dividend:{row['id']}",
+        "evidence_digest": "a3" * 32,
+        "reviewed_at": row["reviewed_at"].isoformat(),
+        "valid_until": row["valid_until"].isoformat(),
+    }
+    terms.update(
+        provider_asset_id=row["provider_asset_id"],
+        dividend_evidence_ref=reviewed["evidence_ref"],
+        dividend_evidence_digest=reviewed["evidence_digest"],
+        dividend_evidence_valid_until=reviewed["valid_until"],
+    )
+    scope = json.loads(row["scope"])
+    previous = [
+        prior
+        for prior in scope.get("dividend_evidence", [])
+        if prior["provider_event_id"] != row["provider_event_id"]
+    ]
+    scope["dividend_evidence"] = [*previous, reviewed]
+    await owner.execute(
+        """UPDATE stock_action_revisions SET normalized_terms=$1::jsonb,
+             verified_cutoff=$2 WHERE id=$3""",
+        json.dumps(terms),
+        cutoff,
+        row["id"],
+    )
+    await owner.execute(
+        """UPDATE stock_data_admissions SET scope=$1::jsonb,allowed_fields=$2::jsonb
+           WHERE product='actions'""",
+        json.dumps(scope),
+        json.dumps(
+            sorted(set(json.loads(row["allowed_fields"])) | DIVIDEND_EVIDENCE_FIELDS)
+        ),
+    )
+    async with async_sessionmaker(engine)() as db:
+        grants = {
+            product: await _load_admission(db, product)
+            for product in ("actions", "reference", "calendar")
+        }
+        assert all(grants.values())
+        proof_key = _featured_proof_key(
+            grants,
+            await load_stock_catalog(db),
+            {"account": scope["account"], "server": scope["server"]},
+            row["coverage_start"],
+            31,
+        )
+    now = await owner.fetchval("SELECT clock_timestamp()")
+    sweep = uuid.uuid4().hex + uuid.uuid4().hex
+    start = row["coverage_start"].isoformat()
+    end = row["covered_until"].isoformat()
+    proof = {
+        "state_epoch": row["epoch"],
+        "policy_key": proof_key,
+        "last_completed": {
+            "policy_key": proof_key,
+            "known_sweep_key": sweep,
+            "calendar_generation": row["calendar_generation"],
+            "segment_days": 31,
+            "checked_at": now.isoformat(),
+            "start": start,
+            "end": end,
+            "replay": {
+                "start": start,
+                "terminal_start": start,
+                "end": end,
+                "target": end,
+                "reason": "historical_until_close",
+            },
+        },
+    }
+    await owner.execute(
+        """INSERT INTO stock_action_observations(event_id,revision_id,source_id,
+                admission_generation,source_kind,observed_at,cycle_id)
+           VALUES($1,$2,$3,$4,'rest',$5,$6)""",
+        event_id,
+        row["id"],
+        row["source_id"],
+        row["generation"],
+        now,
+        sweep,
+    )
+    await owner.execute(
+        """UPDATE stock_action_state SET checked_at=$1,staged_continuation=$2::jsonb
+           WHERE coin_id=$3""",
+        now,
+        json.dumps(proof),
+        row["coin_id"],
+    )
+
+
+async def browser_launch(owner, raw):
+    """Bind the browser stack's actual NY day with its authenticated migrator."""
+    from urllib.parse import urlunsplit
+
+    import asyncpg
+
+    saved = await owner.fetchval("SELECT launch_date FROM stock_dividend_launch_policy")
+    if saved is not None:
+        return saved
+    today = await owner.fetchval(
+        "SELECT (clock_timestamp() AT TIME ZONE 'America/New_York')::date"
+    )
+    await owner.execute(
+        "ALTER ROLE birja_migrator LOGIN PASSWORD 'syntheticMigratorE2E'"
+    )
+    try:
+        migrator = await asyncpg.connect(
+            urlunsplit(
+                raw._replace(
+                    scheme="postgresql",
+                    netloc="birja_migrator:syntheticMigratorE2E@postgres:5432",
+                )
+            )
+        )
+        try:
+            return await migrator.fetchval(
+                "SELECT public.bind_stock_dividend_launch($1)", today
+            )
+        finally:
+            await migrator.close()
+    finally:
+        await owner.execute("ALTER ROLE birja_migrator NOLOGIN PASSWORD NULL")
+
+
+async def browser_main(
+    operation: str,
+    email: str,
+    symbol: str = "AMD",
+    portfolio_id: str | None = None,
+) -> None:
     """Guarded local browser evidence; never imported by the application."""
     import json
     import os
@@ -426,14 +614,17 @@ async def browser_main(operation: str, email: str, symbol: str = "AMD") -> None:
     import uuid
     from datetime import timedelta
     from pathlib import Path
-    from types import SimpleNamespace
     from urllib.parse import urlsplit, urlunsplit
 
     import asyncpg
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     sys.path.insert(0, "/app")
-    from app.services.corporate_actions import derive_dividend_entitlements, persistent_action_holds
+    from app.core.config import SchedulerSettings
+    from app.services.corporate_actions import (
+        derive_dividend_entitlements,
+        persistent_action_holds,
+    )
     from app.tasks.dividends import run_dividend_cycle
 
     helper = runpy.run_path("/e2e/stock-trade-fixture.py", run_name="browser_evidence")
@@ -448,6 +639,8 @@ async def browser_main(operation: str, email: str, symbol: str = "AMD") -> None:
         "reconcile",
         "bulk",
         "preanchor",
+        "boundary",
+        "opening",
         "split",
         "inspect",
     }:
@@ -465,32 +658,51 @@ async def browser_main(operation: str, email: str, symbol: str = "AMD") -> None:
     restricted = create_async_engine(scheduler_url)
     try:
         assert await owner.fetchval("SELECT current_database()") == "birja"
+        assert await owner.fetchval("SELECT version_num FROM alembic_version") == "0029"
+        launch = await browser_launch(owner, raw)
         uid = await owner.fetchval("SELECT id FROM users WHERE email=$1", email)
         if uid is None:
             raise ValueError("Browser owner must sign in through real OTP first")
-        if operation not in {"seed", "bulk", "preanchor"}:
-            roots = await owner.fetch('SELECT id FROM accounts WHERE user_id=$1 AND closed_at IS NULL', uid)
-            if len(roots) != 1:
-                raise ValueError('This retained browser scenario requires exactly one explicit active root')
-        await owner.execute("ALTER ROLE birja_scheduler LOGIN PASSWORD 'syntheticSchedulerE2E'")
+        roots = await owner.fetch(
+            "SELECT id FROM accounts WHERE user_id=$1 AND closed_at IS NULL ORDER BY id",
+            uid,
+        )
+        if portfolio_id is None and len(roots) == 1:
+            pid = roots[0]["id"]
+        elif (
+            portfolio_id
+            and re.fullmatch(r"[1-9][0-9]{0,18}", portfolio_id)
+            and any(str(root["id"]) == portfolio_id for root in roots)
+        ):
+            pid = int(portfolio_id)
+        else:
+            raise ValueError("Requires an explicit active synthetic portfolio")
+        await owner.execute(
+            "ALTER ROLE birja_scheduler LOGIN PASSWORD 'syntheticSchedulerE2E'"
+        )
         state = Path(f"/tmp/birja-phase10-dividend-{uid}.json")
         cid = await owner.fetchval("SELECT id FROM coins WHERE symbol=$1", symbol)
-        # The approved definer's minimum owned-database rights; scheduler never
-        # receives cash UPDATE. The entire uniquely named browser DB is disposable.
-        await owner.execute("GRANT USAGE ON SCHEMA public TO birja_migrator,birja_scheduler")
-        await owner.execute(
-            "GRANT SELECT ON stock_action_events,stock_action_revisions,stock_action_observations,stock_action_resolutions,stock_action_state,stock_instruments,coins,stock_data_admissions,stock_sessions,stock_ownership_movements,stock_split_applications,stock_dividend_entitlements,stock_dividend_payments,stock_dividend_decisions,accounts TO birja_migrator"
-        )
-        await owner.execute(
-            "GRANT INSERT ON stock_dividend_payments,stock_dividend_decisions TO birja_migrator; GRANT USAGE ON SEQUENCE stock_dividend_payments_id_seq,stock_dividend_decisions_id_seq TO birja_migrator; GRANT UPDATE(cash) ON accounts TO birja_migrator"
-        )
-        await owner.execute(
-            "GRANT SELECT ON stock_dividend_entitlements,stock_action_events,stock_action_revisions,stock_dividend_payments,stock_action_state,stock_action_observations TO birja_scheduler"
-        )
+        # Use the dev bootstrap's exact 0029 authority and a restricted login.
         assert not await owner.fetchval(
             "SELECT has_column_privilege('birja_scheduler','accounts','cash','UPDATE')"
         )
-        if operation in {"seed", "bulk", "preanchor"}:
+
+        async def run_cycle():
+            result = await run_dividend_cycle(
+                sessionmaker=async_sessionmaker(restricted, expire_on_commit=False),
+                settings=SchedulerSettings(
+                    env="dev",
+                    stock_actions_enabled=True,
+                    stock_dividend_posting_enabled=True,
+                    stock_dividend_launch_date=launch,
+                    stock_actions_coverage_start="2026-01-01T00:00:00Z",
+                    alpaca_api_key="synthetic",
+                    alpaca_secret_key="synthetic",
+                ),
+            )
+            assert result.status == "ok"
+
+        if operation in {"seed", "bulk", "preanchor", "boundary", "opening"}:
             now = await owner.fetchval("SELECT clock_timestamp()")
             sessions = helper["admission"]("calendar")
             from app.services.stock_sessions import build_sessions
@@ -514,12 +726,16 @@ async def browser_main(operation: str, email: str, symbol: str = "AMD") -> None:
                     str(cid),
                 )
                 now = await owner.fetchval("SELECT clock_timestamp()")
-                roots = await owner.fetch('SELECT id FROM accounts WHERE user_id=$1 AND closed_at IS NULL', uid)
-                if len(roots) != 1:
-                    raise ValueError('This retained browser scenario requires exactly one explicit active root')
-                pid = roots[0]['id']
+                still_active = await owner.fetchval(
+                    "SELECT id FROM accounts WHERE (id,user_id)=($1,$2) AND closed_at IS NULL FOR UPDATE",
+                    pid,
+                    uid,
+                )
+                assert still_active == pid
                 held = await owner.fetchval(
-                    "SELECT quantity FROM holdings WHERE portfolio_id=$1 AND coin_id=$2", pid, cid
+                    "SELECT quantity FROM holdings WHERE portfolio_id=$1 AND coin_id=$2",
+                    pid,
+                    cid,
                 )
                 if held is None:
                     # Explicit retained opening input, not a historical executed
@@ -550,7 +766,20 @@ async def browser_main(operation: str, email: str, symbol: str = "AMD") -> None:
                     now,
                 )
             events = []
-            for index in range(28 if operation == "bulk" else 1):
+            dates = {
+                "bulk": [launch] * 28,
+                "boundary": [launch, launch - timedelta(days=1)],
+                "opening": [],
+            }.get(operation, [launch])
+            for index, payable in enumerate(dates):
+                if operation == "bulk" and index and index % 7 == 0:
+                    # The pagination fixture earns 28 original rows while
+                    # each reviewed source scope stays within its size cap.
+                    await run_cycle()
+                    await owner.execute(
+                        "UPDATE stock_data_admissions SET scope=scope-'dividend_evidence' "
+                        "WHERE product='actions'"
+                    )
                 async with owner.transaction():
                     event_key = str(uuid.uuid4())
                     eid = await owner.fetchval(
@@ -578,14 +807,18 @@ async def browser_main(operation: str, email: str, symbol: str = "AMD") -> None:
                         "symbol": symbol,
                         "coin_id": cid,
                         "process_date": str(cutoff.session_date),
-                        "rate": "5000" if operation == "seed" else "0.00000001",
+                        "rate": {"seed": "5000", "boundary": "0.125"}.get(
+                            operation, "0.00000001"
+                        ),
                         "ex_date": str(cutoff.session_date),
                         "record_date": str(cutoff.session_date),
-                        "payable_date": str(cutoff.session_date + timedelta(days=1)),
+                        "payable_date": str(payable),
                     }
                     import hashlib
 
-                    fp = hashlib.sha256(json.dumps(terms, sort_keys=True).encode()).hexdigest()
+                    fp = hashlib.sha256(
+                        json.dumps(terms, sort_keys=True).encode()
+                    ).hexdigest()
                     if operation == "preanchor":
                         terms["cancelled"] = True
                     rid = await owner.fetchval(
@@ -595,13 +828,17 @@ async def browser_main(operation: str, email: str, symbol: str = "AMD") -> None:
                         fp,
                         now,
                         json.dumps(terms),
-                        "cancelled" if operation == "preanchor" else "supported_dividend",
+                        "cancelled"
+                        if operation == "preanchor"
+                        else "supported_dividend",
                     )
                     await owner.execute(
                         "UPDATE stock_action_events SET current_revision_id=$1 WHERE id=$2",
                         rid,
                         eid,
                     )
+                if operation != "preanchor":
+                    await review_browser_dividend(owner, engine, eid)
                 async with async_sessionmaker(engine).begin() as db:
                     rows = await derive_dividend_entitlements(db, eid)
                     if operation != "preanchor":
@@ -613,23 +850,35 @@ async def browser_main(operation: str, email: str, symbol: str = "AMD") -> None:
                             for row in rows
                         ), {
                             "synthetic_entitlements": [
-                                {"root": row.portfolio_id, "state": row.state,
-                                 "quantity": str(row.eligible_quantity)}
+                                {
+                                    "root": row.portfolio_id,
+                                    "state": row.state,
+                                    "quantity": str(row.eligible_quantity),
+                                }
                                 for row in rows
                             ],
                             "health": await owner.fetchval(
-                                "SELECT health FROM stock_action_state WHERE coin_id=$1", cid
+                                "SELECT health FROM stock_action_state WHERE coin_id=$1",
+                                cid,
                             ),
                             "persistent_holds": await persistent_action_holds(db, cid),
                             "event": eid,
                         }
                 events.append(eid)
-            state.write_text(json.dumps({"event": events[0], "events": events, "symbol": symbol}))
+            if events:
+                state.write_text(
+                    json.dumps({"event": events[0], "events": events, "symbol": symbol})
+                )
         elif operation == "split":
             from decimal import Decimal
-            from app.services.corporate_action_rules import NormalizedAction
+
             from app.services.alpaca_actions import ActionBatch, ActionObservation
-            from app.services.corporate_actions import persist_action_batch, apply_due_actions
+            from app.services.corporate_action_rules import NormalizedAction
+            from app.services.corporate_actions import (
+                _load_admission,
+                apply_due_actions,
+                persist_action_batch,
+            )
             from app.services.stock_sessions import build_sessions
 
             now = await owner.fetchval("SELECT clock_timestamp()")
@@ -640,7 +889,9 @@ async def browser_main(operation: str, email: str, symbol: str = "AMD") -> None:
                 (
                     row
                     for row in build_sessions(now, helper["admission"]("calendar"))
-                    if row.exchange == exchange and row.opens_at is not None and row.opens_at <= now
+                    if row.exchange == exchange
+                    and row.opens_at is not None
+                    and row.opens_at <= now
                 ),
                 key=lambda row: row.session_date,
             )
@@ -666,18 +917,24 @@ async def browser_main(operation: str, email: str, symbol: str = "AMD") -> None:
                 units="pre_split",
             )
             async with async_sessionmaker(engine).begin() as db:
+                admission = await _load_admission(db, "actions")
+                assert admission is not None
                 await persist_action_batch(
                     db,
                     ActionBatch(
-                        records=(action,), observations=(ActionObservation(action),), complete=True
+                        records=(action,),
+                        observations=(ActionObservation(action),),
+                        complete=True,
                     ),
-                    helper["admission"]("actions"),
+                    admission,
                 )
                 applied = await apply_due_actions(db, cid)
                 assert len(applied) == 1
             assert (
                 await owner.fetchval(
-                    "SELECT quantity FROM holdings WHERE user_id=$1 AND coin_id=$2", uid, cid
+                    "SELECT quantity FROM holdings WHERE user_id=$1 AND coin_id=$2",
+                    uid,
+                    cid,
                 )
                 == 3
             )
@@ -689,6 +946,7 @@ async def browser_main(operation: str, email: str, symbol: str = "AMD") -> None:
             exec(PROGRAM.split("async def main():")[0].replace("2000", "4"), namespace)
 
             async def derive_current(event_id, expected_quantity=None):
+                await review_browser_dividend(owner, engine, event_id)
                 async with async_sessionmaker(engine).begin() as db:
                     await derive_dividend_entitlements(db, event_id)
 
@@ -696,20 +954,27 @@ async def browser_main(operation: str, email: str, symbol: str = "AMD") -> None:
             await namespace["revise"](
                 owner,
                 eid,
-                {"up": "5001", "down": "0.5", "uncertain": "5002", "reconcile": "5002"}[operation],
+                {"up": "5001", "down": "0.5", "uncertain": "5002", "reconcile": "5002"}[
+                    operation
+                ],
                 uncertain=operation == "uncertain",
                 reconcile=operation == "reconcile",
             )
             if operation == "reconcile":
                 async with async_sessionmaker(engine).begin() as db:
                     assert not await persistent_action_holds(db, cid)
-        if operation != "inspect":
-            result = await run_dividend_cycle(
-                sessionmaker=async_sessionmaker(restricted, expire_on_commit=False),
-                settings=SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=True),
-            )
-            assert result.status == "ok"
-        cash = await owner.fetchval("SELECT cash::text FROM accounts WHERE user_id=$1", uid)
+        if operation not in {"inspect", "opening"}:
+            await run_cycle()
+        cash = await owner.fetchval(
+            "SELECT cash::text FROM accounts WHERE (id,user_id)=($1,$2)", pid, uid
+        )
+        portfolios = await owner.fetch(
+            """SELECT a.id::text AS id, a.cash::text, (a.closed_at IS NOT NULL) AS closed,
+                      (SELECT count(*) FROM stock_dividend_payments p WHERE p.portfolio_id=a.id)
+                        AS paid
+               FROM accounts a WHERE a.user_id=$1 ORDER BY a.id""",
+            uid,
+        )
         rows = await owner.fetch(
             "SELECT id,original_amount::text amount FROM stock_dividend_payments WHERE user_id=$1 ORDER BY id",
             uid,
@@ -722,6 +987,7 @@ async def browser_main(operation: str, email: str, symbol: str = "AMD") -> None:
             json.dumps(
                 {
                     "cash": cash,
+                    "portfolios": [dict(book) for book in portfolios],
                     "originals": [dict(row) for row in rows],
                     "decisions": [dict(row) for row in decisions],
                 }
@@ -737,6 +1003,6 @@ if __name__ == "__main__":
     import asyncio
     import sys
 
-    if len(sys.argv) not in (3, 4):
-        raise SystemExit("Expected guarded operation, synthetic owner and optional symbol")
+    if len(sys.argv) not in (3, 4, 5):
+        raise SystemExit("Expected guarded operation, synthetic owner, optional symbol and portfolio")
     asyncio.run(browser_main(*sys.argv[1:]))
