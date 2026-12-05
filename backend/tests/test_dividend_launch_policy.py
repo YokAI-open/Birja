@@ -6,7 +6,10 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
-from tests.test_portfolio_daily_schema import run_migration, scratch_database  # noqa: F401
+from app.db.dev_bootstrap import _authorize_portfolios
+from app.db.schema_contract import require_schema
+from tests.test_portfolio_daily_schema import run_migration
+from tests.test_portfolio_daily_schema import scratch_database as scratch_database
 
 POLICY = text("SELECT launch_date, bound_at FROM public.stock_dividend_launch_policy")
 NY_DAY = text("SELECT (clock_timestamp() AT TIME ZONE 'America/New_York')::date")
@@ -20,6 +23,10 @@ EFFECTS = (
 async def test_unbound_launch_refuses_both_effects_on_fresh_head(scratch_database):
     admin, migrator = scratch_database
     await run_migration(migrator, "head")
+    async with admin.begin() as conn:
+        raw = await conn.get_raw_connection()
+        await _authorize_portfolios(raw.driver_connection, "0029")
+        assert await require_schema(conn, consumer="portfolio_daily") == "0029"
     async with migrator.connect() as conn:
         assert (await conn.execute(POLICY)).one_or_none() is None
         for effect in EFFECTS:
@@ -38,6 +45,10 @@ async def test_unbound_launch_refuses_both_effects_on_fresh_head(scratch_databas
 async def test_fixed_launch_survives_retry_and_refuses_bound_downgrade(scratch_database):
     admin, migrator = scratch_database
     await run_migration(migrator, "0028")
+    async with admin.begin() as conn:
+        raw = await conn.get_raw_connection()
+        await _authorize_portfolios(raw.driver_connection, "0028")
+        assert await require_schema(conn) == "0028"
     await run_migration(migrator, "0029")
     async with migrator.begin() as conn:
         today = await conn.scalar(NY_DAY)
@@ -53,16 +64,27 @@ async def test_fixed_launch_survives_retry_and_refuses_bound_downgrade(scratch_d
         with pytest.raises(DBAPIError, match="dividend launch date already bound"):
             async with conn.begin_nested():
                 await conn.scalar(BIND, {"launch_date": today + timedelta(days=1)})
-    async with admin.connect() as conn:
+    async with admin.begin() as conn:
+        raw = await conn.get_raw_connection()
+        await _authorize_portfolios(raw.driver_connection, "0029")
+        assert await require_schema(conn) == "0029"
         for role in ("birja_app", "birja_scheduler", "birja_action_operator"):
             assert await conn.scalar(
                 text("""
                     SELECT NOT has_table_privilege(
-                        :role, 'public.stock_dividend_launch_policy', 'INSERT,UPDATE,DELETE,TRUNCATE')
+                        :role, 'public.stock_dividend_launch_policy',
+                        'INSERT,UPDATE,DELETE,TRUNCATE')
                       AND NOT has_function_privilege(
                         :role, 'public.bind_stock_dividend_launch(date)', 'EXECUTE')
                 """),
                 {"role": role},
             )
+            assert await conn.scalar(
+                text(
+                    "SELECT has_table_privilege("
+                    ":role, 'public.stock_dividend_launch_policy', 'SELECT')"
+                ),
+                {"role": role},
+            ) is (role == "birja_scheduler")
     with pytest.raises(RuntimeError, match="dividend launch downgrade refused"):
         await run_migration(migrator, "0028", down=True)
