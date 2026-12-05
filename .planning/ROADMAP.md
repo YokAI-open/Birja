@@ -96,7 +96,7 @@ Current live qualification in 26-06 is required before production posting.
 
 **Wave 2** · Depends on 27-01
 
-- [ ] 27-02 — [Wire activation and bounded catch-up into the existing scheduler](phases/27-credit-dividends-and-verify-live-delivery/27-02-PLAN.md).
+- [x] 27-02 — [Wire activation and bounded catch-up into the existing scheduler](phases/27-credit-dividends-and-verify-live-delivery/27-02-PLAN.md).
 
 **Wave 3** · Depends on 27-01 and 27-02
 
@@ -123,6 +123,6 @@ Current live qualification in 26-06 is required before production posting.
 | Phase | Plans Complete | Status | Completed |
 |---|---|---|---|
 | 26. Restore verified dividend coverage and eligibility | 5/6 | In Progress|  |
-| 27. Credit dividends and verify live delivery | 1/6 | Local execution in progress. | — |
+| 27. Credit dividends and verify live delivery | 2/6 | Local execution in progress. | — |
 
 All eight requirements map once in [REQUIREMENTS.md](REQUIREMENTS.md).
