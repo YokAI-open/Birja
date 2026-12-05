@@ -93,7 +93,8 @@ async def strategy_events(strategy_books, engine):
 
 async def cycle(engine):
     return await worker.run_dividend_cycle(
-        sessionmaker=lambda: scheduler(engine), settings=SimpleNamespace(stock_actions_enabled=True)
+        sessionmaker=lambda: scheduler(engine),
+        settings=SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=True),
     )
 
 
@@ -257,7 +258,9 @@ async def test_created_roots_worker_pages_remain_bounded_and_restart_safe(
     for expected in (roots[0], roots[1]):
         result = await worker.run_dividend_cycle(
             sessionmaker=lambda: scheduler(engine),
-            settings=SimpleNamespace(stock_actions_enabled=True),
+            settings=SimpleNamespace(
+                stock_actions_enabled=True, stock_dividend_posting_enabled=True
+            ),
             cursor=cursor,
         )
         assert result.status == "ok" and result.accepted == 1 and not result.rejected

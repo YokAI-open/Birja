@@ -192,7 +192,7 @@ async def test_service_duplicate_workers_credit_once(dividend_books):
 
 async def test_worker_discovers_each_same_owner_root_and_duplicate_delivery(dividend_books):
     engine, factory, targets = dividend_books
-    settings = SimpleNamespace(stock_actions_enabled=True)
+    settings = SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=True)
     cursor = worker.DividendCursor()
     for _ in range(2):
         result = await worker.run_dividend_cycle(
@@ -206,7 +206,7 @@ async def test_worker_discovers_each_same_owner_root_and_duplicate_delivery(divi
 
 async def test_two_actual_worker_cycles_produce_one_effect_per_root(dividend_books):
     engine, factory, targets = dividend_books
-    settings = SimpleNamespace(stock_actions_enabled=True)
+    settings = SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=True)
     async with asyncio.timeout(20):
         results = await asyncio.gather(
             *(
@@ -290,7 +290,8 @@ async def test_closed_earned_or_correction_target_is_ignored_without_history_eff
         await pay(engine, target)
     assert exc.value.code == "portfolio_unavailable"
     result = await worker.run_dividend_cycle(
-        sessionmaker=lambda: scheduler(engine), settings=SimpleNamespace(stock_actions_enabled=True)
+        sessionmaker=lambda: scheduler(engine),
+        settings=SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=True),
     )
     assert result.status == "ok" and result.accepted == 2 and not result.rejected
     after = await books(factory, targets)
@@ -328,7 +329,9 @@ async def test_uncertain_anchor_worker_is_active_root_scoped(dividend_books, man
     for _ in range(2):
         result = await worker.run_dividend_cycle(
             sessionmaker=lambda: scheduler(engine),
-            settings=SimpleNamespace(stock_actions_enabled=True),
+            settings=SimpleNamespace(
+                stock_actions_enabled=True, stock_dividend_posting_enabled=True
+            ),
         )
         assert result.status == "ok" and result.accepted == 1 and not result.rejected
     cash, rows = await books(factory, targets)

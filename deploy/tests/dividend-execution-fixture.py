@@ -154,7 +154,7 @@ async def service_work(work,role='scheduler',hold=False):
 async def cycle():
  engine=service_engine()
  try:
-  result=await run_dividend_cycle(sessionmaker=async_sessionmaker(engine),settings=SchedulerSettings(env='test',stock_actions_enabled=True,stock_actions_coverage_start='2026-01-01T00:00:00Z',alpaca_api_key='synthetic-no-provider',alpaca_secret_key='synthetic-no-provider'))
+  result=await run_dividend_cycle(sessionmaker=async_sessionmaker(engine),settings=SchedulerSettings(env='test',stock_actions_enabled=True,stock_dividend_posting_enabled=True,stock_actions_coverage_start='2026-01-01T00:00:00Z',alpaca_api_key='synthetic-no-provider',alpaca_secret_key='synthetic-no-provider'))
   assert result.status=='ok',result
  finally:await engine.dispose()
 
@@ -706,7 +706,7 @@ async def browser_main(operation: str, email: str, symbol: str = "AMD") -> None:
         if operation != "inspect":
             result = await run_dividend_cycle(
                 sessionmaker=async_sessionmaker(restricted, expire_on_commit=False),
-                settings=SimpleNamespace(stock_actions_enabled=True),
+                settings=SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=True),
             )
             assert result.status == "ok"
         cash = await owner.fetchval("SELECT cash::text FROM accounts WHERE user_id=$1", uid)
