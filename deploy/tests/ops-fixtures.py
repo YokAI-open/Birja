@@ -38,7 +38,7 @@ def package_current_archive(archive, *, successor=False, phase=21):
     producer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(producer)
     if successor:
-        package = {21: producer.bundle_package_v7, 24: producer.bundle_package_v8}[phase]
+        package = {21: producer.bundle_package_v7, 24: producer.bundle_package_v8, 27: producer.bundle_package_v9}[phase]
         package(archive, recovery=r)
     else:
         producer.bundle_package_v4(archive, recovery=r)
@@ -54,7 +54,8 @@ def archive_profile(archive, sha):
                       ('deploy-recovery-v5', 4, '0024'),
                       ('deploy-recovery-v7', 6, '0026'),
                       ('deploy-recovery-v8', 7, '0027'),
-                      ('deploy-recovery-v9', 8, '0028')}:
+                      ('deploy-recovery-v9', 8, '0028'),
+                      ('deploy-recovery-v10', 9, '0029')}:
         raise ValueError('unsupported authenticated campaign family')
     return family[0]
 

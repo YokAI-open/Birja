@@ -49,6 +49,7 @@ CRITICAL_MODULES = (
     "app/schemas/event_history.py",
     "app/api/v1/event_history.py",
     "app/tasks/dividends.py",
+    "app/tasks/stock_dividend_activation.py",
     "app/tasks/scheduler.py",
     "app/db/dev_bootstrap.py",
     "app/db/portfolio_bootstrap.py",

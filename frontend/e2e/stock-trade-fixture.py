@@ -640,7 +640,7 @@ async def enrolled_catalog_migrator(admin):
             text("""
             SELECT current_database()='birja' AND session_user='birja'
                 AND NOT role.rolcanlogin AND NOT role.rolsuper
-                AND (SELECT version_num FROM alembic_version)='0028'
+                AND (SELECT version_num FROM alembic_version)='0029'
             FROM pg_roles role WHERE role.rolname='birja_migrator'
             """)
         )
@@ -768,7 +768,7 @@ async def enroll_financial_fixture(admin, symbol, opening_owner=None):
             if artifact == "catalog_actions":
                 scope.update(
                     rest_symbols=[listing.ticker],
-                    mutation_start=(now - timedelta(days=1)).isoformat(),
+                    mutation_start=min(now - timedelta(days=1), opening_at or now).isoformat(),
                     history_start=min(
                         now.date() - timedelta(days=1), opening_at.date() if opening_at else now.date()
                     ).isoformat(),
@@ -860,12 +860,15 @@ async def enroll_financial_fixture(admin, symbol, opening_owner=None):
 
 async def settle_catalog_fixture_action(engine, operation):
     """Exercise the ordinary action services with a synthetic session cutoff."""
+    from zoneinfo import ZoneInfo
+
     from app.models.corporate_action import StockActionRevision, StockActionState
     from app.models.stock import StockSession
     from app.models.stock_catalog_finance import (
         StockCatalogActionCoverage,
         StockCatalogInstrument,
     )
+    from app.models.stock_catalog import StockCatalogAdmission
     from app.services.alpaca_actions import ActionBatch, ActionObservation
     from app.services.corporate_action_rules import NormalizedAction
     from app.services.corporate_actions import (
@@ -875,10 +878,13 @@ async def settle_catalog_fixture_action(engine, operation):
     )
     from app.services.dividends import process_dividend
     from app.services.stock_catalog_actions import load_catalog_action_authority
-    from sqlalchemy import func, select, text, update
+    from app.tasks.stock_actions import _catalog_cohort_key, _catalog_proof_key
+    from sqlalchemy import Date, bindparam, func, select, text, update
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     sessions = async_sessionmaker(engine, expire_on_commit=False)
+    split = operation == "catalog-split"
+    review = None
     async with sessions.begin() as db:
         listing = await traded_listing(db, CATALOG_MIXED)
         binding = await db.get(StockCatalogInstrument, listing.security_id)
@@ -921,14 +927,52 @@ async def settle_catalog_fixture_action(engine, operation):
         state = await db.get(StockActionState, coin_id)
         coverage.observed_at = coverage.covered_until = checked
         state.checked_at = state.covered_until = checked
+        payment_day = day if split else checked.astimezone(ZoneInfo("America/New_York")).date()
+        event_id = str(uuid5(NAMESPACE_URL, f"birja-browser:{coin_id}:{operation}"))
+        if not split:
+            grant = await db.get(StockCatalogAdmission, coverage.admission_id)
+            if grant is None or not grant.is_fixture:
+                raise RuntimeError("Requires the synthetic catalog dividend grant")
+            review = {
+                "provider_event_id": event_id,
+                "provider_asset_id": listing.provider_asset_id,
+                "symbol": listing.ticker,
+                "exchange": "XNAS" if listing.listing_exchange == "NASDAQ" else "XNYS",
+                "catalog_id": str(listing.security_id),
+                "listing_id": str(listing.id),
+                "process_date": day.isoformat(),
+                "ex_date": day.isoformat(),
+                "record_date": day.isoformat(),
+                "payable_date": payment_day.isoformat(),
+                "rate": "0.50",
+                "currency": "USD",
+                "subtype": "ordinary",
+                "foreign": False,
+                "special": False,
+                "due_bills": False,
+                "source": "issuer_exchange",
+                "evidence_ref": "catalog-browser-dividend",
+                "evidence_digest": digest(event_id),
+                "reviewed_at": grant.reviewed_at.isoformat(),
+                "valid_until": grant.valid_until.isoformat(),
+            }
+            grant.scope = {**grant.scope, "dividend_evidence": [review]}
 
+    if review is not None:
+        async with enrolled_catalog_migrator(engine) as owner, owner.begin() as db:
+            bound = await db.scalar(
+                text("SELECT public.bind_stock_dividend_launch(:day)").bindparams(
+                    bindparam("day", type_=Date)
+                ),
+                {"day": payment_day},
+            )
+            assert bound == payment_day
     async with engine.connect() as conn:
         # Keep the runtime writes under its actual migration-installed grants.
         await conn.execute(text("SET ROLE birja_scheduler"))
         await conn.commit()
         try:
             async with AsyncSession(bind=conn, expire_on_commit=False) as db:
-                split = operation == "catalog-split"
                 async with db.begin():
                     now = await db.scalar(select(func.clock_timestamp()))
                     authority = await load_catalog_action_authority(
@@ -937,7 +981,7 @@ async def settle_catalog_fixture_action(engine, operation):
                     if authority is None:
                         raise RuntimeError("Fixture action scope unavailable")
                     action = NormalizedAction(
-                        str(uuid5(NAMESPACE_URL, f"birja-browser:{coin_id}:{operation}")),
+                        event_id,
                         coin_id,
                         authority.ticker,
                         "forward_split" if split else "cash_dividend",
@@ -947,7 +991,7 @@ async def settle_catalog_fixture_action(engine, operation):
                         rate=None if split else Decimal("0.50"),
                         ex_date=day,
                         record_date=day,
-                        payable_date=day,
+                        payable_date=payment_day,
                         subtype="ordinary",
                         foreign=False,
                         special=False,
@@ -958,6 +1002,11 @@ async def settle_catalog_fixture_action(engine, operation):
                         economic_at=cutoff if split else None,
                         new_rate=Decimal(2) if split else None,
                         old_rate=Decimal(1) if split else None,
+                        dividend_evidence_ref=review["evidence_ref"] if review else None,
+                        dividend_evidence_digest=review["evidence_digest"] if review else None,
+                        dividend_evidence_valid_until=(
+                            datetime.fromisoformat(review["valid_until"]) if review else None
+                        ),
                     )
                     (revision,) = await persist_action_batch(
                         db,
@@ -974,12 +1023,45 @@ async def settle_catalog_fixture_action(engine, operation):
                         if len(applied) != 1:
                             raise RuntimeError("Expected one verified fixture split")
                         return
+                    state = await db.get(StockActionState, coin_id, populate_existing=True)
+                    coverage = await db.get(StockCatalogActionCoverage, coin_id)
+                    observed = await db.scalar(select(func.clock_timestamp()))
+                    state.checked_at = coverage.observed_at = observed
+                    proof = _catalog_proof_key(authority, 90, 31)
+                    policy = _catalog_cohort_key([(coin_id, proof)])
+                    start = state.coverage_start.isoformat()
+                    end = state.covered_until.isoformat()
+                    state.staged_continuation = {
+                        "state_epoch": state.epoch,
+                        "policy_key": policy,
+                        "completed_policy": proof,
+                        "last_completed": {
+                            "policy_key": policy,
+                            "known_sweep_key": digest(f"{event_id}:browser-complete"),
+                            "calendar_generation": authority.calendar.generation,
+                            "segment_days": 31,
+                            "checked_at": observed.isoformat(),
+                            "start": start,
+                            "end": end,
+                            "replay": {
+                                "start": start,
+                                "terminal_start": start,
+                                "end": end,
+                                "target": end,
+                                "reason": "historical_until_close",
+                            },
+                        },
+                    }
+                    await db.flush()
                     (entitlement,) = await derive_dividend_entitlements(
                         db, revision.event_id, catalog=authority
                     )
-                    if entitlement.state != "eligible" or entitlement.eligible_quantity != 2:
-                        raise RuntimeError("Expected the fixture's two-share entitlement")
                     terms = await db.get(StockActionRevision, revision.revision_id)
+                    if entitlement.state != "eligible" or entitlement.eligible_quantity != 2:
+                        raise RuntimeError(
+                            "Expected the fixture's two-share entitlement "
+                            f"state={entitlement.state} revision={terms.classification}"
+                        )
                 payment = await process_dividend(
                     db,
                     portfolio_id=entitlement.portfolio_id,

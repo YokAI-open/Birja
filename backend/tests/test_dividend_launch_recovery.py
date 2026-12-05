@@ -3,10 +3,13 @@
 import hashlib
 import importlib.util
 import json
+import os
+import re
 import time
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -30,20 +33,29 @@ from tests.dividend_fixtures import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-DOCKER = [
-    "/usr/bin/docker",
-    "compose",
-    "--env-file",
-    "/dev/null",
-    "-p",
-    "birja-test",
-    "-f",
-    str(ROOT / "docker-compose.test.yml"),
-]
 
 
-def recovery_module(name):
-    spec = importlib.util.spec_from_file_location(name, ROOT / "deploy" / f"{name}.py")
+@pytest.fixture
+def recovery_stack():
+    source = ROOT / "docker-compose.test.yml"
+    project = "birja-test"
+    if configured := os.environ.get("BIRJA_DIVIDEND_TEST_COMPOSE"):
+        source = Path(configured).resolve(strict=True)
+        project = os.environ["BIRJA_DIVIDEND_TEST_PROJECT"]
+        assert source.parent.parent == Path("/tmp")  # noqa: S108 - owned synthetic path guard
+        assert source.parent.name.startswith("birja-backup-test-")
+        assert source.name == "dividend-replay-compose.json"
+        assert re.fullmatch(r"birja-dividend-recovery-[a-z0-9_-]+", project)
+        assert not source.stat().st_mode & 0o022
+    return (
+        ["/usr/bin/docker", "compose", "--env-file", "/dev/null", "-p", project, "-f", str(source)],
+        source,
+        project,
+    )
+
+
+def recovery_module(name, root=ROOT):
+    spec = importlib.util.spec_from_file_location(name, root / "deploy" / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -81,11 +93,25 @@ async def refresh_synthetic_observation(factory, target):
         )
 
 
+@pytest.fixture
+def recovery_tooling():
+    installed = os.environ.get("BIRJA_DIVIDEND_TEST_RECOVERY_ROOT")
+    tooling = Path(installed).resolve() if installed else ROOT
+    if installed:
+        inventory = json.loads((tooling / "INVENTORY.json").read_text())
+        assert inventory["recovery_profile"] == "deploy-recovery-v10"
+        assert inventory["portfolio_payload"]["revision"] == "0029"
+    return tooling
+
+
 async def test_restored_dividend_policy_original_and_correction_replay(
     dividend_case,
     tmp_path,
     monkeypatch,
+    recovery_tooling,
+    recovery_stack,
 ):
+    docker, source, project = recovery_stack
     factory, target = dividend_case
     expected_original = await process(factory, target)
     corrected = await revise(factory, target, rate="0.75")
@@ -97,13 +123,13 @@ async def test_restored_dividend_policy_original_and_correction_replay(
     assert expected[0] == Decimal("101.50")
     assert [len(rows) for rows in expected[1]] == [1, 1, 0]
 
-    producer = recovery_module("backup-snapshot")
-    restore = recovery_module("verify-restore")
+    producer = recovery_module("backup-snapshot", recovery_tooling)
+    restore = recovery_module("verify-restore", recovery_tooling)
     monkeypatch.setattr(restore, "BOOT", "birja_test")
     # The checked-in test compose and test harness admit only the disposable
     # owner. Keep its source database and the verifier's clone independent.
     source_identity = restore.call(
-        DOCKER
+        docker
         + ["exec", "-T", "postgres", "psql", "-XqAt", "-U", "birja_test", "-d", "birja_test"],
         b"SELECT current_database(), session_user;",
     )
@@ -112,8 +138,8 @@ async def test_restored_dividend_policy_original_and_correction_replay(
         {
             "_synthetic": True,
             "state_dir": str(tmp_path),
-            "source_compose": str(ROOT / "docker-compose.test.yml"),
-            "source_project": "birja-test",
+            "source_compose": str(source),
+            "source_project": project,
             "password_file": str(tmp_path / "unused"),
             "repository": str(tmp_path / "local"),
             "docker_binary": "/usr/bin/docker",
@@ -137,7 +163,7 @@ async def test_restored_dividend_policy_original_and_correction_replay(
     launch = settings.stock_dividend_launch_date
     assert manifest["dividend_launch_policy"]["launch_date"] == launch.isoformat()
 
-    admin = DOCKER + [
+    admin = docker + [
         "exec",
         "-T",
         "postgres",
@@ -152,8 +178,8 @@ async def test_restored_dividend_policy_original_and_correction_replay(
     ]
     restore.call(admin, b"CREATE DATABASE birja_ops_test TEMPLATE template0;")
     try:
-        with restore.restored(DOCKER, dump, manifest=manifest):
-            restore.verify(DOCKER, manifest, quarantined=False)
+        with restore.restored(docker, dump, manifest=manifest):
+            restore.verify(docker, manifest, quarantined=False)
             clone = create_async_engine(
                 factory.kw["bind"].url.set(database=restore.CLONE),
                 poolclass=NullPool,
@@ -167,7 +193,7 @@ async def test_restored_dividend_policy_original_and_correction_replay(
                 assert await books(sessions, target["user_id"]) == expected
 
                 await refresh_synthetic_observation(sessions, corrected)
-                before_replay = restore.canonical(DOCKER)
+                before_replay = restore.canonical(docker)
                 cursorless = await run_dividend_cycle(
                     sessionmaker=lambda: scheduler(sessions),
                     settings=settings,
@@ -176,7 +202,7 @@ async def test_restored_dividend_policy_original_and_correction_replay(
                 replay = await process(sessions, corrected)
                 assert replay == expected_correction
                 assert await books(sessions, target["user_id"]) == expected
-                restore.verify(DOCKER, before_replay, quarantined=False)
+                restore.verify(docker, before_replay, quarantined=False)
             finally:
                 await clone.dispose()
     finally:
