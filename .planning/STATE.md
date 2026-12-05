@@ -2,18 +2,18 @@
 gsd_state_version: 1.0
 milestone: v1.6
 milestone_name: Live Stock Dividends
-current_phase: 26
-current_phase_name: Restore verified dividend coverage and eligibility
-status: verifying
-stopped_at: Phase 27 planning complete. Phase 26 live qualification pending.
-last_updated: "2026-12-05T15:25:11Z"
-last_activity: 2026-12-05 -- Phase 27 plans passed independent review. Phase 26 live qualification is pending.
+current_phase: 27
+current_phase_name: Credit dividends and verify live delivery
+status: executing
+stopped_at: Plan 27-01 passed. Plan 27-02 is next. Phase 26 live qualification pending.
+last_updated: "2026-12-05T16:45:06Z"
+last_activity: 2026-12-05 -- Verified the 0029 dividend cash authority in isolated PostgreSQL
 progress:
   total_phases: 2
   completed_phases: 0
   total_plans: 12
-  completed_plans: 5
-  percent: 42
+  completed_plans: 6
+  percent: 50
 ---
 
 # Project State
@@ -23,22 +23,22 @@ progress:
 Core value: Make a trade at a real, recent price and see its value and
 return to the cent. [Project](PROJECT.md)
 
-Current focus: Restore verified dividend source coverage and reconstruct
-eligible shares for the launch-date policy. [Roadmap](ROADMAP.md) ·
+Current focus: Enable bounded dividend posting under the fixed launch
+policy and verify delivery on the selected portfolio. [Roadmap](ROADMAP.md) ·
 [Requirements](REQUIREMENTS.md)
 
 ## Current Position
 
-Current Phase: 26
-Current Phase Name: Restore verified dividend coverage and eligibility
+Current Phase: 27
+Current Phase Name: Credit dividends and verify live delivery
 Total Phases: 2
-Plan: 26-06 live qualification, 5 of 6 plans verified
-Status: Awaiting current live source evidence
-Last activity: 2026-12-05 -- Phase 27 plans passed independent review. Phase 26 live qualification is pending.
+Plan: 27-02 scheduler and activation, 1 of 6 plans verified
+Status: Local execution. Phase 26 remains 5 of 6 verified with live qualification pending.
+Last activity: 2026-12-05 -- Verified the 0029 dividend cash authority in isolated PostgreSQL
 
-Progress: 42% [████░░░░░░] across 12 plans. Phase 26 is 5/6 verified.
+Progress: 50% [█████░░░░░] across 12 plans. Phase 26 is 5/6 verified.
 
-## Phase 27 planning
+## Phase 27 execution
 
 Six plans across five waves passed independent plan review. Waves 1–4
 can use the locally verified Phase 26 handoff. Production will stage the
@@ -48,6 +48,11 @@ and release CI. The first live credit will be recorded when a real eligible
 position becomes due.
 [Plans](ROADMAP.md#phase-27-credit-dividends-and-verify-live-delivery) ·
 [Validation](phases/27-credit-dividends-and-verify-live-delivery/27-VALIDATION.md)
+
+Plan 27-01 passed isolated PostgreSQL verification of the fixed New York
+launch date, retained schema compatibility, current-proof cash effects,
+corrections and same-payment replay.
+[Plan 27-01 evidence](phases/27-credit-dividends-and-verify-live-delivery/27-01-SUMMARY.md)
 
 ## Performance Metrics
 
@@ -121,5 +126,5 @@ one enable flag. [Renewal recheck](phases/26-restore-verified-dividend-coverage-
 ## Session
 
 Last Date: 2026-12-05
-Stopped at: Phase 27 planning complete. Phase 26 live qualification pending.
+Stopped at: Plan 27-01 passed. Plan 27-02 is next. Phase 26 live qualification pending.
 Resume file: None

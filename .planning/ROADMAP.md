@@ -92,7 +92,7 @@ Current live qualification in 26-06 is required before production posting.
 
 **Wave 1** · Protected dividend authority
 
-- [ ] 27-01 — [Bind the launch policy and verify restricted PostgreSQL credits and corrections](phases/27-credit-dividends-and-verify-live-delivery/27-01-PLAN.md).
+- [x] 27-01 — [Bind the launch policy and verify restricted PostgreSQL credits and corrections](phases/27-credit-dividends-and-verify-live-delivery/27-01-PLAN.md).
 
 **Wave 2** · Depends on 27-01
 
@@ -123,6 +123,6 @@ Current live qualification in 26-06 is required before production posting.
 | Phase | Plans Complete | Status | Completed |
 |---|---|---|---|
 | 26. Restore verified dividend coverage and eligibility | 5/6 | In Progress|  |
-| 27. Credit dividends and verify live delivery | 0/6 | Planned. Local execution ready. | — |
+| 27. Credit dividends and verify live delivery | 1/6 | Local execution in progress. | — |
 
 All eight requirements map once in [REQUIREMENTS.md](REQUIREMENTS.md).
