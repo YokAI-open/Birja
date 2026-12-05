@@ -317,6 +317,81 @@ under the account's available quota.
 Keep catalog discovery available within its separate rights while a listing
 waits for renewed quote, mark, status, execution or action scope.
 
+## Recurring action source review
+
+Use the private operator shell and verified PostgreSQL TLS described above.
+The status command uses the existing restricted operator connection
+`BIRJA_CATALOG_DATABASE_URL` and `DATABASE_SSL_CA_FILE`. Supply the deployed
+nonsecret `STOCK_DATA_ACCOUNT`, `STOCK_DATA_SERVER` and `STOCK_ACTIONS_*`
+controls used by the scheduler. Those include its enable flag, coverage
+start, segment size, polling interval and source freshness threshold.
+Keep the operator connection outside the API and scheduler containers.
+
+```sh
+python -m app.tasks.stock_action_status featured
+python -m app.tasks.stock_action_status catalog --coin-id "$selected_coin_id"
+python -m app.tasks.stock_action_status catalog --limit 20
+python -m app.tasks.stock_action_status catalog --after "$next_after" --limit 20
+```
+
+Each invocation reads one cohort in a read-only PostgreSQL transaction,
+with a 30-second timeout and no provider requests. The featured cohort has
+20 instruments. A catalog page has up to 20 stable coin IDs and includes
+bound instruments with incomplete, missing or expired coverage. Continue
+from the returned `next_after` only when it is present.
+
+The report separates the limiting admission deadline, source freshness,
+retained lease deadline, last completed interval and latest attempt. A
+completed quiet interval has zero recorded observations. A recent attempt,
+including an advancing partial attempt, leaves that interval unchanged.
+When progress stops for the configured polling/freshness threshold, the
+activity reports `stalled`. Configured dispatch readiness describes the
+reviewed prerequisites. Process and timer liveness come from the monitored
+operator schedule.
+
+In the candidate schedule, run every 15 minutes, including weekends. Check
+the featured cohort and at most one catalog page or selected issue per
+run. Keep the next catalog cursor across runs and prioritize selected or
+affected issues when reviewing an expiry. Record the safe start and end
+times, checked cohort and IDs, disposition and reason. Alert the responsible
+operator on a missed or failed check, observation stall, denied or expired
+scope or an expiring authority. Keep the default six-hour review lead or
+set the approved lead with `--review-lead-hours` (1–48). Inspect promptly
+after a missed or failed run. Allow one retry of a transient failure at the
+next scheduled check. Stop a retry on stale predecessors, expired packets or
+loss of authority.
+
+For renewal, collect fresh private review evidence for the same account,
+server, issuers, capabilities and retention scope. Use the existing featured
+dry-run and predecessor generation check before applying the exact approved
+replacement. Use calendar `inspect`, `review --packet … --nyse-evidence …
+--nasdaq-evidence …`, then `apply` with the same files and
+`--expected-packet-sha`. Review the calendar before its limiting expiry on
+weekends as well as trading days. Apply and verify its derived sessions in
+the same transaction.
+
+For a corroborated catalog issue, use the exact `stock_catalog_import admit`
+review and digest-bound apply above. Carry `dividend_evidence` into the
+renewed listing scope with freshly reviewed terms, exact event identity,
+private proof reference and applicable validity bounds. Bulk enrollment
+regenerates this scope and drops `dividend_evidence`. Match any
+`revoke_ids` to still-current grants only. An expired predecessor remains
+retained with its original expired window. The reviewed replacement always
+has its own validity and authority.
+
+After replacement, let the bounded collector exhaust discovery and exact
+known-ID rechecks and complete replay under the new authority. Confirm the
+new scope publishes completed coverage, the expected historical origin and
+the retained event/revision and entitlement. A fresh grant alone is
+insufficient evidence of source recovery. New cash posting requires the
+Phase 27 cash authority and rollout.
+
+The read-only first-renewal evidence and isolated replacement rehearsal are
+recorded in [the Phase 26 renewal report](../.planning/phases/26-restore-verified-dividend-coverage-and-eligibility/26-RENEWAL-REHEARSAL.md).
+Phase 27 can adopt the recurrence through the separately authorized
+release and operator procedure. Any scheduled apply requires a still-valid
+reviewed packet, existing apply approval and an exact predecessor.
+
 The production candidate routes catalog quote demand, outcomes and display
 values through the private `catalog-quote-redis` service. It disables AOF
 and periodic snapshots and keeps its data directory on tmpfs. Account quota,
