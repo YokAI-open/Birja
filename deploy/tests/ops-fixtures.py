@@ -2991,9 +2991,15 @@ def tls(fresh_bootstrap=False):
 def dividend_sql():
     """Fast genuine SQL/restore proof on the fixed disposable ops target."""
     dc = r.compose()
+    if r.call(dc + ["ps", "--all", "-q"]).strip():
+        raise ValueError("dividend SQL proof requires an unused disposable ops project")
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix='birja-backup-test-') as tmp:
         root = Path(tmp)
+        # Authenticate the retained 0014 fixture from the current 0028 bundle.
+        archive = root / 'recovery.tar'
+        package_current_archive(archive, successor=True, phase=24)
+        bind_source_archive(archive, r.digest(archive))
         config = root / 'roles.json'
         config.write_text(json.dumps({'project':'birja-ops-test',
             'db_name':'birja_source_test','bootstrap':r.BOOT,
