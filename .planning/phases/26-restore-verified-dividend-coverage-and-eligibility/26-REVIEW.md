@@ -1,11 +1,11 @@
 ---
 phase: 26-restore-verified-dividend-coverage-and-eligibility
-reviewed: 2026-12-05T10:19:10Z
+reviewed: 2026-12-05T10:29:11Z
 depth: standard
-source_head: 26dcf66349ba656d9b5b8122bbaab12b01f35b2f
-source_tree: a1cd5dbe9916913de20a2011739e593c7fa59be8
+source_head: f3a7be5cc175b289ecb15f11ba1a613985123bf2
+source_tree: 9097225e0243db6a12ac5771a99ece5a6c10e278
 diff_base: fadd9a3
-recheck_base: 37dd021
+recheck_base: 827bf5e
 files_reviewed: 35
 files_reviewed_list:
   - .env.example
@@ -55,7 +55,7 @@ status: issues_found
 
 ## Summary
 
-The original review is retained at `37dd021`. The recheck read all fix hunks and their regression tests through `26dcf66`. Qualification now verifies the exact current event and completed scope before issuing or reusing success. A changed featured scope restarts replay at the admitted baseline. One deadline bounds exchange reads and final proof validation. The reserved persistence time addresses the prior loss of an accepted segment when a later REST request times out. Two remaining cases affect bounded qualification and replay below.
+The original review is retained at `37dd021` and the first recheck at `827bf5e`. The second recheck covered the fix hunks and regression tests through `f3a7be5`. The estimate now counts qualifying requests after an older target. The replay adapter preserves its interval when cadence or an HTTPX request hook exhausts the request window. Two cases remain where the estimate or replay classification diverges from the qualification path.
 
 Live qualification remains pending. The recorded action and reference grants have expired, and current private provider authority and qualifying measurements remain outstanding. [Live qualification record](26-LIVE-QUALIFICATION.md)
 
@@ -63,22 +63,22 @@ Live qualification remains pending. The recorded action and reference grants hav
 
 ### Warnings
 
-#### WR-01 — WARNING — The estimate omits work needed after an older campaign target
+#### WR-01 — WARNING — The estimate can miss a polling interval when both cohorts have older targets
 
-**File** `backend/app/tasks/stock_action_qualification.py:453`
+**File** `backend/app/tasks/stock_action_qualification.py:689`
 
-**Related** `backend/app/tasks/stock_action_qualification.py:567`, `backend/app/tasks/stock_action_qualification.py:632`, `backend/app/tasks/stock_actions.py:705`, `backend/app/tasks/stock_actions.py:1219`
+**Related** `backend/app/tasks/stock_action_qualification.py:695`, `backend/app/tasks/stock_action_qualification.py:706`, `backend/app/tasks/stock_actions.py:1840`
 
-**Issue** The estimator now validates shared continuation, yet credits a matching pending target from before the current manifest started. The collectors will finish that fixed target, and qualification explicitly requires a completed frontier at or after `started_at`. A replacement campaign following an interrupted or expired campaign can therefore be judged feasible on the old work alone. After finishing it, the command still needs a fresh replay and known-ID sweep, plus any newly opened REST segment or polling wait. The hard caps stop a run that exceeds its allowance, after it has spent requests that the feasibility check omitted.
+**Issue** The estimate computes separate cycle counts for the old and qualifying targets using the full cycle cap. Its paired-cohort calculation applies the split cap to the sum of both targets. That sum can credit spare capacity from one target to the other even though the collector publishes at most one target per cohort per cycle. For example, each cohort can need one replay to finish its older target and five requests for its qualifying target, consisting of a replay and four known-ID chunks. With an eight-attempt cycle and both cohorts pending, the estimate counts two cycles. The collectors need one cycle for the older targets and at least two more because catalog can spend only four attempts in the first qualifying cycle. A deadline with room for one polling interval can pass preflight even though two are required.
 
-**Fix** Include the minimum follow-up traversal and cadence when an older target must finish before the qualifying target, or explicitly advance the target through a safe collector transition that both the estimate and execution use. Test a replacement manifest where the existing target predates it and the available quota covers only the old continuation.
+**Fix** Account for separate target boundaries when estimating the minimum cycles under the paired scheduler’s allocation. Include an estimate regression where both cohorts have old targets, the total attempts fit, and the deadline permits only one polling interval.
 
-#### WR-02 — WARNING — A replay window shrinks when there was no request
+#### WR-02 — WARNING — Qualification can shrink a replay range during local admission checks
 
-**File** `backend/app/tasks/stock_actions.py:580`
+**File** `backend/app/services/alpaca_actions.py:1246`
 
-**Related** `backend/app/services/alpaca_actions.py:591`, `backend/app/services/alpaca_actions.py:1239`, `backend/app/tasks/stock_actions.py:861`, `backend/app/tasks/stock_actions.py:1586`
+**Related** `backend/app/services/alpaca_actions.py:1355`, `backend/app/tasks/stock_action_qualification.py:867`, `backend/app/tasks/stock_action_qualification.py:897`, `backend/app/tasks/stock_actions.py:587`
 
-**Issue** Discovery can finish with insufficient time for replay cadence or for starting another request. The adapter returns `cycle_budget` before sending an SSE request. `_replay_progress` interprets that as evidence to halve the replay window. The new persistence reserve allows saving the narrower window. The next cycle needs more replay attempts even though the provider never received the expected interval. This can consume a scarce replay allowance during otherwise routine continuation.
+**Issue** The final HTTPX request hook marks dispatch before `_QualifiedTransport` starts its database-backed scope and deadline checks. The upstream request begins only after those checks and the durable attempt record. If the adapter’s attempt timeout expires while the wrapper awaits current authority, the adapter returns `replay_timeout` and the collector halves its interval. The provider has received zero requests for that interval. The new adapter regression covers a slow request hook, which runs earlier than this wrapper.
 
-**Fix** Preserve the replay interval on pre-request time exhaustion. Reduce it only after an attempted replay reaches a relevant size or processing limit. Test a REST page that consumes the remaining request window and verify that the next cycle requests the original replay interval.
+**Fix** Have the guarded qualification transport mark the request immediately before it calls the upstream transport. Preserve the attempted-transport distinction for clients that send directly. Add a benign mock timeout in the wrapper’s authority check, and verify zero upstream calls and the original saved replay interval.
