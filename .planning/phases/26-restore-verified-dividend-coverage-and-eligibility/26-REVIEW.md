@@ -1,11 +1,11 @@
 ---
 phase: 26-restore-verified-dividend-coverage-and-eligibility
-reviewed: 2026-12-05T10:29:11Z
+reviewed: 2026-12-05T10:37:35Z
 depth: standard
-source_head: f3a7be5cc175b289ecb15f11ba1a613985123bf2
-source_tree: 9097225e0243db6a12ac5771a99ece5a6c10e278
+source_head: 381ce1db04236f18a0113ed2b40943a387ed7b53
+source_tree: 32a692ba0fbee964df407e14ea081320c5074f1f
 diff_base: fadd9a3
-recheck_base: 827bf5e
+recheck_base: d69dba9
 files_reviewed: 35
 files_reviewed_list:
   - .env.example
@@ -45,9 +45,9 @@ files_reviewed_list:
   - docker-compose.yml
 findings:
   critical: 0
-  warning: 2
+  warning: 1
   info: 0
-  total: 2
+  total: 1
 status: issues_found
 ---
 
@@ -55,7 +55,7 @@ status: issues_found
 
 ## Summary
 
-The original review is retained at `37dd021` and the first recheck at `827bf5e`. The second recheck covered the fix hunks and regression tests through `f3a7be5`. The estimate now counts qualifying requests after an older target. The replay adapter preserves its interval when cadence or an HTTPX request hook exhausts the request window. Two cases remain where the estimate or replay classification diverges from the qualification path.
+The original review is retained at `37dd021`, with earlier rechecks at `827bf5e` and `d69dba9`. Review of the final fix hunks and regressions at `381ce1d` confirmed that the paired one-plus-five request case requires three cycles. A timeout inside qualification admission now preserves the replay interval, with dispatch recorded immediately before the upstream call. The remaining estimate edge below concerns the last few attempts in a campaign.
 
 Live qualification remains pending. The recorded action and reference grants have expired, and current private provider authority and qualifying measurements remain outstanding. [Live qualification record](26-LIVE-QUALIFICATION.md)
 
@@ -63,22 +63,12 @@ Live qualification remains pending. The recorded action and reference grants hav
 
 ### Warnings
 
-#### WR-01 — WARNING — The estimate can miss a polling interval when both cohorts have older targets
+#### WR-01 — WARNING — The estimate can miss a poll near the campaign attempt cap
 
-**File** `backend/app/tasks/stock_action_qualification.py:689`
+**File** `backend/app/tasks/stock_action_qualification.py:728`
 
-**Related** `backend/app/tasks/stock_action_qualification.py:695`, `backend/app/tasks/stock_action_qualification.py:706`, `backend/app/tasks/stock_actions.py:1840`
+**Related** `backend/app/tasks/stock_action_qualification.py:609`, `backend/app/tasks/stock_action_qualification.py:1076`, `backend/app/tasks/stock_action_qualification.py:1087`, `backend/app/tasks/stock_actions.py:1840`
 
-**Issue** The estimate computes separate cycle counts for the old and qualifying targets using the full cycle cap. Its paired-cohort calculation applies the split cap to the sum of both targets. That sum can credit spare capacity from one target to the other even though the collector publishes at most one target per cohort per cycle. For example, each cohort can need one replay to finish its older target and five requests for its qualifying target, consisting of a replay and four known-ID chunks. With an eight-attempt cycle and both cohorts pending, the estimate counts two cycles. The collectors need one cycle for the older targets and at least two more because catalog can spend only four attempts in the first qualifying cycle. A deadline with room for one polling interval can pass preflight even though two are required.
+**Issue** The cadence simulator uses the configured cycle cap throughout. The actual command reduces the cycle cap to the campaign’s remaining attempts before the scheduler divides those attempts between cohorts. For a resumed campaign with completed probes, four attempts left, and three catalog requests plus one featured request left, the configured eight-attempt simulation fits the work in one cycle. The actual four-attempt cycle allows catalog two requests while both cohorts are pending. It takes one more poll to finish the third catalog request. Preflight can return `ready` on a deadline shorter than that interval. The execution cap still bounds provider attempts.
 
-**Fix** Account for separate target boundaries when estimating the minimum cycles under the paired scheduler’s allocation. Include an estimate regression where both cohorts have old targets, the total attempts fit, and the deadline permits only one polling interval.
-
-#### WR-02 — WARNING — Qualification can shrink a replay range during local admission checks
-
-**File** `backend/app/services/alpaca_actions.py:1246`
-
-**Related** `backend/app/services/alpaca_actions.py:1355`, `backend/app/tasks/stock_action_qualification.py:867`, `backend/app/tasks/stock_action_qualification.py:897`, `backend/app/tasks/stock_actions.py:587`
-
-**Issue** The final HTTPX request hook marks dispatch before `_QualifiedTransport` starts its database-backed scope and deadline checks. The upstream request begins only after those checks and the durable attempt record. If the adapter’s attempt timeout expires while the wrapper awaits current authority, the adapter returns `replay_timeout` and the collector halves its interval. The provider has received zero requests for that interval. The new adapter regression covers a slow request hook, which runs earlier than this wrapper.
-
-**Fix** Have the guarded qualification transport mark the request immediately before it calls the upstream transport. Preserve the attempted-transport distinction for clients that send directly. Add a benign mock timeout in the wrapper’s authority check, and verify zero upstream calls and the original saved replay interval.
+**Fix** Simulate the remaining campaign allowance after the outstanding probes and decrement it as each estimated cycle spends attempts. Derive the paired allocation from the resulting per-cycle cap. Add a resumed low-headroom case where requests fit but the extra poll does not.
