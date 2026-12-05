@@ -120,7 +120,7 @@ def recovery_policy(ops, runner_source=None):
         'records.get("current" + profile[2] + "-image-binding.json")',
         'PREDECESSOR_LANES = {24: "portfolio0027", 27: "portfolio0028"}',
         'Path("/tmp/birja-backup-test-phase27-proof/recovery.tar.gz")',
-        "dividend_replay()", "tests/test_dividend_launch_recovery.py",
+        "dividend_replay(ops, archive)", "tests/test_dividend_launch_recovery.py",
         "successor_identity=identity, phase=phase",
         "execute_stages(selected, guard, stages=stages)", "recovery-successor",
         "Path(\"/tmp/birja-phase14-proof/recovery.tar.gz\")",
