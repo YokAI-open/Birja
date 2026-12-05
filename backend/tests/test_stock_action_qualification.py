@@ -7,14 +7,17 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import httpx
+import pytest
 from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.models.stock import StockDataAdmission, StockInstrument
 from app.models.stock_catalog import StockCatalogAdmission
 from app.services.dividend_source_evidence import DIVIDEND_EVIDENCE_FIELDS
 from app.tasks import stock_action_qualification as qualification
+from app.tasks import stock_actions
 from app.tasks.stock_actions import WINDOW_KEY
-from tests.test_migrations import run_test_migration
+from tests.test_migrations import install_current_test_grants, run_test_migration
 from tests.test_stock_action_monitoring import (
     catalog_monitor as catalog_monitor,
 )
@@ -34,12 +37,14 @@ from tests.test_stock_admission import action_admitted, admitted
 
 
 async def test_both_cohorts_complete_qualification_within_campaign_caps(
-    catalog_monitor, redis_client, tmp_path
+    catalog_monitor, redis_client, tmp_path, engine, monkeypatch
 ):
-    factory, settings, origin, binding, admission_id = catalog_monitor
+    _, settings, origin, binding, admission_id = catalog_monitor
     await asyncio.to_thread(run_test_migration, "head")
+    await install_current_test_grants()
+    factory = async_sessionmaker(engine, expire_on_commit=False)
     now = datetime.now(UTC)
-    owner_email = "phase26-qualification@example.test"
+    owner_email = qualification.SYNTHETIC_OWNER
     allowed = tmp_path / "allowlist"
     allowed.write_text(owner_email + "\n")
     allowed.chmod(0o600)
@@ -149,8 +154,10 @@ async def test_both_cohorts_complete_qualification_within_campaign_caps(
 
     calls = []
     seen_collector_pages = set()
+    token_refused = False
 
     def respond(request):
+        nonlocal token_refused
         params = dict(request.url.params)
         calls.append((request.url.host, params))
         if request.url.host == "stream.data.alpaca.markets":
@@ -160,6 +167,9 @@ async def test_both_cohorts_complete_qualification_within_campaign_caps(
             cursor = None
         else:
             symbols = params["symbols"].split(",")
+            if params.get("page_token") and not token_refused:
+                token_refused = True
+                return httpx.Response(400, json={"message": "Expired page token"})
             events = [
                 row
                 for row in (featured_wire, catalog_wire)
@@ -181,6 +191,18 @@ async def test_both_cohorts_complete_qualification_within_campaign_caps(
     async def advance_cycle(_seconds):
         await redis_client.delete(WINDOW_KEY)
 
+    class InterruptedCampaign(Exception):
+        pass
+
+    async def interrupted(_seconds):
+        raise InterruptedCampaign
+
+    async def financial_effect(*_args, **_kwargs):
+        pytest.fail("qualification reached a financial effect")
+
+    monkeypatch.setattr(stock_actions, "apply_due_actions", financial_effect)
+    monkeypatch.setattr(stock_actions, "_monitor_dividend_entitlements", financial_effect)
+
     write_manifest()
     options = dict(
         settings=settings,
@@ -192,13 +214,21 @@ async def test_both_cohorts_complete_qualification_within_campaign_caps(
     check = await qualification.run_command(
         ["--manifest", str(manifest), "--check-only"], **options
     )
-    assert check["status"] == "ready" and not calls
-    assert check["minimum_attempts"] >= 12
+    assert check["status"] == "ready" and not calls, check
+    assert check["minimum_attempts"] == 14
+    assert check["rest_segments"] == {"featured": 3, "catalog": 3}
+    with pytest.raises(InterruptedCampaign):
+        await qualification.run_command(
+            ["--manifest", str(manifest), "--run"], **(options | {"sleep": interrupted})
+        )
+    assert token_refused
     run = await qualification.run_command(["--manifest", str(manifest), "--run"], **options)
-    assert run["status"] == "complete" and run["financial_noop"]
+    assert run["status"] == "complete" and run["financial_noop"], run
     assert run["attempts"] == len(calls) <= 24
     assert run["replay_attempts"] == 2
     assert run["max_cycle_attempts"] <= 8 and run["cycles"] > 1
+    assert len(run["probes"]) == 4
+    assert all(run["attempts_by_stage"][stage] == 1 for stage in run["probes"])
     resumed = await qualification.run_command(["--manifest", str(manifest), "--run"], **options)
     assert resumed == run and resumed["attempts"] == len(calls)
 
@@ -210,3 +240,19 @@ async def test_both_cohorts_complete_qualification_within_campaign_caps(
     )
     assert refused["status"] == "pending" and refused["reason"] == "attempt_headroom"
     assert len(calls) == run["attempts"]
+
+    campaign["max_attempts"] = 8
+    campaign["replay"] = False
+    write_manifest()
+    rest_only = await qualification.run_command(["--manifest", str(manifest), "--run"], **options)
+    assert rest_only["status"] == "pending" and rest_only["reason"] == "replay_not_requested"
+    assert rest_only["attempts"] == 4 and rest_only["replay_attempts"] == 0
+
+    campaign["postgres_identity"] = "0"
+    campaign["campaign_id"] = str(uuid4())
+    write_manifest()
+    before_refusal = len(calls)
+    mismatch = await qualification.run_command(
+        ["--manifest", str(manifest), "--check-only"], **options
+    )
+    assert mismatch["reason"] == "fixture_identity" and len(calls) == before_refusal

@@ -110,6 +110,7 @@ class ActionBatch:
     reason: str = "source_gap"
     uncertain_coin_ids: frozenset[int] = frozenset()
     known_continuation: KnownIDContinuation | None = None
+    known_matches: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -756,6 +757,7 @@ def _batch(
     reason: str,
     uncertain_coin_ids: set[int] | None = None,
     known_continuation: KnownIDContinuation | None = None,
+    known_matches: tuple[tuple[str, str], ...] = (),
 ) -> ActionBatch:
     return ActionBatch(
         tuple(row.action for row in rows),
@@ -767,6 +769,7 @@ def _batch(
         reason,
         frozenset(uncertain_coin_ids or ()),
         known_continuation,
+        known_matches,
     )
 
 
@@ -949,6 +952,7 @@ async def _rest(
                         ctx.budget,
                         "missing_or_uncertain" if missing or uncertain else "pages_exhausted",
                         ctx.uncertain_coin_ids,
+                        known_matches=tuple(sorted(matches.items())),
                     )
     except ActionError as exc:
         reason = str(exc)
@@ -976,6 +980,7 @@ async def _rest(
         reason,
         ctx.uncertain_coin_ids,
         continuation,
+        tuple(sorted(matches.items())),
     )
 
 

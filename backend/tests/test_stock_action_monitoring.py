@@ -1504,6 +1504,18 @@ async def test_known_id_sweep_resumes_frozen_set_after_restart(action_scope_moni
                 fingerprint = fingerprint or sweep["key"]
                 assert sweep["key"] == fingerprint
     assert known_tokens == [None, "rejected", None, "valid"]
+    async with factory() as db:
+        repeated_observations = (
+            await db.scalars(
+                select(StockActionObservation.id)
+                .join(StockActionSource, StockActionSource.id == StockActionObservation.source_id)
+                .where(
+                    StockActionSource.provider_event_id == originals[0]["id"],
+                    StockActionObservation.source_kind == "rest",
+                )
+            )
+        ).all()
+    assert len(repeated_observations) == 2  # Discovery and the first accepted known-ID page.
 
 
 @pytest.mark.parametrize("product", ["actions", "calendar", "reference"])

@@ -84,6 +84,10 @@ class _Scope(TypedDict):
     server: str
 
 
+class _CollectionPolicy(TypedDict, total=False):
+    source_only: bool
+
+
 def _cycle_budget(settings: SchedulerSettings) -> ActionBudget:
     return ActionBudget(
         max_attempts=settings.stock_actions_max_attempts,
@@ -139,6 +143,7 @@ class _KnownSweep:
     retried: bool = False
     stalled: bool = False
     gaps_recorded: bool = False
+    retry_matches: tuple[tuple[str, str], ...] = ()
 
     @property
     def complete(self) -> bool:
@@ -155,6 +160,7 @@ class _KnownSweep:
             "retried": self.retried,
             "stalled": self.stalled,
             "gaps_recorded": self.gaps_recorded,
+            "retry_matches": [list(item) for item in self.retry_matches],
         }
         return {
             **data,
@@ -238,10 +244,16 @@ async def _load_known_sweep(
             else None
         )
         missing, uncertain = tuple(saved["missing"]), tuple(saved["uncertain"])
+        retry_matches = tuple(
+            (identity, digest) for identity, digest in saved.get("retry_matches", [])
+        )
         if (
             set(missing) - {s.key for s in sources[:offset]}
             or set(uncertain) - {s.key for s in sources[: offset + KNOWN_ID_CHUNK]}
             or len(missing) + len(uncertain) > KNOWN_ID_LIMIT
+            or len(retry_matches) > KNOWN_ID_CHUNK
+            or set(dict(retry_matches))
+            - {source.identity for source in sources[offset : offset + KNOWN_ID_CHUNK]}
         ):
             raise ValueError("unbound source key")
     except AttributeError, KeyError, TypeError, ValueError:
@@ -257,6 +269,7 @@ async def _load_known_sweep(
         saved.get("retried") is True,
         saved.get("stalled") is True,
         saved.get("gaps_recorded") is True,
+        retry_matches,
     )
 
 
@@ -287,8 +300,24 @@ async def _advance_known_sweep(
             for c in batch.coverage
             if c.reason == "matched" or c.start in newly_uncertain
         )
+        matched = dict(batch.known_matches)
+        retry_matches = dict(sweep.retry_matches)
+        observations = tuple(
+            row
+            for row in batch.observations
+            if row.action.provider_event_id not in retry_matches
+            or retry_matches[row.action.provider_event_id]
+            != matched.get(row.action.provider_event_id)
+        )
         if accepted or batch.uncertain_coin_ids:
-            batches.append(replace(batch, coverage=accepted))
+            batches.append(
+                replace(
+                    batch,
+                    coverage=accepted,
+                    observations=observations,
+                    records=tuple(row.action for row in observations),
+                )
+            )
         sweep = replace(
             sweep,
             uncertain=tuple(
@@ -308,11 +337,28 @@ async def _advance_known_sweep(
                 continuation=None,
                 missing=tuple(sorted((*sweep.missing, *unseen))),
                 retried=False,
+                retry_matches=(),
             )
         elif reason in CURSOR_REJECTIONS:
-            sweep = replace(sweep, continuation=None, retried=True, stalled=sweep.retried)
+            sweep = replace(
+                sweep,
+                continuation=None,
+                retried=True,
+                stalled=sweep.retried,
+                retry_matches=tuple(sorted((retry_matches | matched).items())),
+            )
         else:
-            sweep = replace(sweep, continuation=batch.known_continuation or sweep.continuation)
+            sweep = replace(
+                sweep,
+                continuation=batch.known_continuation or sweep.continuation,
+                retry_matches=tuple(
+                    sorted(
+                        (identity, digest)
+                        for identity, digest in retry_matches.items()
+                        if identity not in matched
+                    )
+                ),
+            )
             break
     if sweep.complete and not sweep.gaps_recorded:
         missing = tuple(
@@ -325,7 +371,7 @@ async def _advance_known_sweep(
         if missing:
             batches.append(ActionBatch(coverage=missing, reason="missing_or_uncertain"))
         sweep = replace(sweep, gaps_recorded=True)
-    return sweep, batches, reason
+    return sweep, batches, "known_id_stalled" if sweep.stalled else reason
 
 
 def _action_fragment(
@@ -493,6 +539,8 @@ async def _refresh(
     token: str,
     now: Callable[[], datetime],
     budget: ActionBudget | None = None,
+    *,
+    source_only: bool = False,
 ) -> CycleResult:
     baseline = getattr(settings, "stock_actions_coverage_start", None)
     if not isinstance(baseline, datetime) or baseline.tzinfo != UTC:
@@ -947,14 +995,15 @@ async def _refresh(
                 expected_units=state.unit_epoch,
             )
         await guard()
-    for mapping in mappings:
-        if mapping.coin_id not in current_ids:
-            continue
-        await guard()
-        async with sessionmaker.begin() as db:
-            await apply_due_actions(db, mapping.coin_id, **scope)
-            await _monitor_dividend_entitlements(db, mapping.coin_id, scope)
+    if not source_only:
+        for mapping in mappings:
+            if mapping.coin_id not in current_ids:
+                continue
             await guard()
+            async with sessionmaker.begin() as db:
+                await apply_due_actions(db, mapping.coin_id, **scope)
+                await _monitor_dividend_entitlements(db, mapping.coin_id, scope)
+                await guard()
     return CycleResult("source_error" if blocked else "ok")
 
 
@@ -1183,6 +1232,8 @@ async def _publish_catalog_action_window(
     blocked: set[int],
     settings: SchedulerSettings,
     sweep: _KnownSweep | None = None,
+    *,
+    source_only: bool = False,
 ) -> None:
     coin_id = authority.binding.coin_id
     await lock_catalog_action_scope(db)
@@ -1280,7 +1331,7 @@ async def _publish_catalog_action_window(
         }
         state.health = "current" if checked < deadline else "reconciling"
         state.valid_until = coverage.valid_until = deadline if checked < deadline else None
-        if state.valid_until is not None:
+        if state.valid_until is not None and not source_only:
             await db.flush()
             await _catalog_effects(db, authority, scope)
     else:
@@ -1311,6 +1362,8 @@ async def _refresh_catalog(
     now: Callable[[], datetime],
     budget: ActionBudget,
     authorities: tuple[CatalogActionAuthority, ...],
+    *,
+    source_only: bool = False,
 ) -> CycleResult:
     scope: _Scope = {"account": settings.stock_data_account, "server": settings.stock_data_server}
     policies = [a.policy for a in authorities if a.policy is not None]
@@ -1502,6 +1555,7 @@ async def _refresh_catalog(
                     blocked,
                     settings,
                     sweep=sweep,
+                    source_only=source_only,
                 )
                 state = cast(
                     StockActionState, await db.get(StockActionState, authority.binding.coin_id)
@@ -1628,9 +1682,20 @@ async def run_stock_action_cycle(
     settings: SchedulerSettings,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     catalog_redis: Redis | None = None,
+    source_only: bool = False,
+    qualification_cohorts: frozenset[str] | None = None,
 ) -> CycleResult:
     if not getattr(settings, "stock_actions_enabled", False):
         return CycleResult("ok")
+    if source_only and (settings.env != "test" or settings.stock_dividend_posting_enabled):
+        return CycleResult("source_error")
+    if qualification_cohorts is not None and (
+        not source_only
+        or not qualification_cohorts
+        or qualification_cohorts - {"featured", "catalog"}
+    ):
+        return CycleResult("source_error")
+    policy: _CollectionPolicy = {"source_only": True} if source_only else {}
     token = secrets.token_hex(16)
     try:
         if not await redis.set(LOCK_KEY, token, nx=True, px=45000):
@@ -1657,23 +1722,33 @@ async def run_stock_action_cycle(
             )
             async with sessionmaker() as db:
                 at = await _clock(db)
-                authorities = await catalog_action_candidates(
-                    db,
-                    at,
-                    allow_fixture=settings.env == "test",
-                    selected=selected,
-                    max_age_seconds=settings.stock_actions_health_max_age_seconds,
-                    **scope,
+                authorities = (
+                    await catalog_action_candidates(
+                        db,
+                        at,
+                        allow_fixture=settings.env == "test",
+                        selected=selected,
+                        max_age_seconds=settings.stock_actions_health_max_age_seconds,
+                        **scope,
+                    )
+                    if qualification_cohorts is None or "catalog" in qualification_cohorts
+                    else ()
                 )
-                legacy_approved = _allowed(await _admissions(db), settings, at)
+                legacy_approved = (
+                    qualification_cohorts is None or "featured" in qualification_cohorts
+                ) and _allowed(await _admissions(db), settings, at)
             if not authorities:
-                return await _refresh(sessionmaker, redis, http, settings, token, now)
+                if qualification_cohorts is not None and not legacy_approved:
+                    return CycleResult("source_error")
+                return await _refresh(sessionmaker, redis, http, settings, token, now, **policy)
             budget = _cycle_budget(settings)
             original_attempts = budget.max_attempts
             if legacy_approved and original_attempts == 1:
                 if await redis.get(NEXT_COHORT_KEY) == "featured":
                     await redis.set(NEXT_COHORT_KEY, "catalog", ex=300)
-                    return await _refresh(sessionmaker, redis, http, settings, token, now, budget)
+                    return await _refresh(
+                        sessionmaker, redis, http, settings, token, now, budget, **policy
+                    )
                 await redis.set(NEXT_COHORT_KEY, "featured", ex=300)
                 return await _refresh_catalog(
                     sessionmaker,
@@ -1684,6 +1759,7 @@ async def run_stock_action_cycle(
                     now,
                     budget,
                     authorities,
+                    **policy,
                 )
             if legacy_approved and original_attempts > 1:
                 budget.max_attempts = max(1, original_attempts // 2)
@@ -1697,6 +1773,7 @@ async def run_stock_action_cycle(
                     now,
                     budget,
                     authorities,
+                    **policy,
                 )
             except ActionError as exc:
                 logger.warning("catalog action cycle incomplete: %s", str(exc))
@@ -1705,7 +1782,7 @@ async def run_stock_action_cycle(
                 budget.max_attempts = original_attempts
             if legacy_approved:
                 legacy_result = await _refresh(
-                    sessionmaker, redis, http, settings, token, now, budget
+                    sessionmaker, redis, http, settings, token, now, budget, **policy
                 )
                 if legacy_result.status != "ok":
                     return legacy_result
