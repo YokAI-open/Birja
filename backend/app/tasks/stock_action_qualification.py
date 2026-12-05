@@ -34,7 +34,7 @@ from app.models.corporate_action import (
     StockActionSource,
     StockActionState,
 )
-from app.models.stock_catalog_finance import StockCatalogInstrument
+from app.models.stock_catalog_finance import StockCatalogActionCoverage, StockCatalogInstrument
 from app.models.user import User
 from app.services.access_list import personal_stock_collection_allowed
 from app.services.alpaca_actions import (
@@ -69,9 +69,13 @@ from app.tasks.stock_actions import (
     _catalog_cohort_key,
     _catalog_proof_key,
     _completed_frontier,
+    _cycle_budget,
     _featured_proof_key,
     _known_sources,
+    _load_known_sweep,
+    _retained_terminal,
     _Scope,
+    _shared_progress,
     run_stock_action_cycle,
 )
 from app.tasks.stock_scheduler import _admissions, account_request_ceiling, reserve_account_attempt
@@ -397,12 +401,103 @@ async def _inspection(
     return authority, _digest(financial)
 
 
+@dataclass(frozen=True)
+class _ResumeEstimate:
+    target: datetime
+    next_date: date
+    remaining_ids: int | None
+    replay_attempts: int
+
+
+async def _resume_estimate(
+    db: AsyncSession,
+    states: dict[int, StockActionState],
+    coins: list[int],
+    scope: Scope,
+    generation: int,
+    policy_key: str,
+    origin: datetime,
+    authority: _Authority,
+    settings: SchedulerSettings,
+) -> _ResumeEstimate | None:
+    if len(states) != len(coins):
+        return None
+    stages = []
+    for state in states.values():
+        stage = state.staged_continuation or {}
+        if (
+            state.admission_generation != generation
+            or stage.get("state_epoch", state.epoch) != state.epoch
+        ):
+            return None
+        stages.append(stage)
+    if scope == "catalog":
+        binding = authority.catalog.binding
+        coverage = await db.get(StockCatalogActionCoverage, binding.coin_id)
+        if coverage is None or (
+            coverage.catalog_id,
+            coverage.listing_id,
+            coverage.admission_id,
+            coverage.journal_origin,
+        ) != (binding.catalog_id, binding.listing_id, generation, origin):
+            return None
+
+    previous = _shared_progress(stages, policy_key)
+    if not previous.get("target_until") or previous.get("rest_stalled"):
+        return None
+    replay_origin = min(
+        _completed_frontier(state, policy_key, origin, authority.clock) or origin
+        for state in states.values()
+    )
+    try:
+        target = datetime.fromisoformat(previous["target_until"])
+        next_date = date.fromisoformat(previous["next_date"])
+        frontier = datetime.fromisoformat(
+            previous["replay_frontier" if scope == "featured" else "replay_at"]
+        )
+        replay_end = datetime.fromisoformat(previous["replay_end"])
+        horizon = target.date() + timedelta(days=settings.stock_actions_future_days)
+        if not (
+            replay_origin <= frontier <= replay_end <= target <= authority.clock
+            and origin.date() <= next_date <= horizon + timedelta(days=1)
+        ):
+            return None
+    except KeyError, TypeError, ValueError:
+        return None
+    saved = previous.get("known_sweep")
+    remaining_ids = None
+    if saved is not None:
+        if next_date <= horizon or not isinstance(saved, dict):
+            return None
+        try:
+            sweep = await _load_known_sweep(db, coins, policy_key, target, saved)
+        except ActionError as exc:
+            if str(exc) != "known_membership_changed":
+                raise
+            return None
+        if sweep.stalled:
+            return None
+        remaining_ids = len(sweep.sources) - sweep.offset
+    replay_complete = (
+        frontier == target == replay_end
+        and _retained_terminal(previous, policy_key, target, replay_origin) is not None
+    )
+    if replay_complete:
+        replay_attempts = 0
+    elif replay_end > frontier:
+        # A successful bounded interval leaves the same interval width for the next replay.
+        replay_attempts = ceil((target - frontier) / (replay_end - frontier))
+    else:
+        replay_attempts = 1
+    return _ResumeEstimate(target, next_date, remaining_ids, replay_attempts)
+
+
 async def _progress(
     sessionmaker: async_sessionmaker[AsyncSession],
     authority: _Authority,
     manifest: Manifest,
     settings: SchedulerSettings,
-) -> tuple[set[Scope], dict[Scope, dict[str, Any]], dict[Scope, int]]:
+) -> tuple[set[Scope], dict[Scope, _ResumeEstimate | None], dict[Scope, int]]:
     featured = next(
         mapping for mapping in authority.featured if mapping.symbol == manifest.featured.symbol
     )
@@ -443,7 +538,7 @@ async def _progress(
         ),
     }
     done: set[Scope] = set()
-    stages: dict[Scope, dict[str, Any]] = {}
+    stages: dict[Scope, _ResumeEstimate | None] = {}
     counts: dict[Scope, int] = {}
     async with sessionmaker() as db:
         for key, (coin_id, event_id, generation, origin, policy_key) in representatives.items():
@@ -452,17 +547,20 @@ async def _progress(
                 if key == "featured"
                 else [coin_id]
             )
-            state = await db.get(StockActionState, coin_id)
-            stage = (
-                state.staged_continuation or {}
-                if state is not None and state.admission_generation == generation
-                else {}
+            states = {
+                row.coin_id: row
+                for row in await db.scalars(
+                    select(StockActionState).where(StockActionState.coin_id.in_(coins))
+                )
+            }
+            stages[key] = await _resume_estimate(
+                db, states, coins, key, generation, policy_key, origin, authority, settings
             )
-            stages[key] = stage
             counts[key] = len(await _known_sources(db, coins, None))
+            state = states.get(coin_id)
             if (
                 state is None
-                or not stage
+                or state.admission_generation != generation
                 or (frontier := _completed_frontier(state, policy_key, origin, authority.clock))
                 is None
                 or state.checked_at is None
@@ -502,7 +600,7 @@ def _feasibility(
     authority: _Authority,
     owner: dict[str, Any],
     complete: set[Scope],
-    stages: dict[Scope, dict[str, Any]],
+    stages: dict[Scope, _ResumeEstimate | None],
     known: dict[Scope, int],
 ) -> dict[str, Any]:
     policy = authority.catalog.policy
@@ -519,9 +617,9 @@ def _feasibility(
         for cohort in phases
         for stage in ("discovery", "known")
     )
-    segments: dict[str, int] = {}
-    chunk_counts: dict[str, int] = {}
-    replay = 0
+    segments: dict[Scope, int] = {}
+    chunk_counts: dict[Scope, int] = {}
+    replay_by_cohort: dict[Scope, int] = {}
     for cohort in cast(tuple[Scope, ...], phases):
         if not manifest.replay or cohort in complete:
             continue
@@ -531,11 +629,7 @@ def _feasibility(
             if cohort == "featured"
             else authority.catalog.journal_origin
         )
-        target = (
-            datetime.fromisoformat(previous["target_until"])
-            if previous.get("target_until")
-            else authority.clock
-        )
+        target = previous.target if previous is not None else authority.clock
         end = target.date() + timedelta(days=settings.stock_actions_future_days)
         if (
             cohort == "catalog"
@@ -543,22 +637,18 @@ def _feasibility(
             and (not policy.history_start <= baseline.date() or end > policy.future_through)
         ):
             raise ActionError("coverage_window")
-        # A partial marker can reduce the estimate only under the current review.
-        start = (
-            date.fromisoformat(previous["next_date"])
-            if previous.get("policy_key") and previous.get("next_date")
-            else baseline.date()
-        )
+        start = previous.next_date if previous is not None else baseline.date()
         segments[cohort] = ceil(
             max(0, (end - start).days + 1) / settings.stock_actions_segment_days
         )
-        sweep = previous.get("known_sweep") if previous.get("target_until") else None
         remaining_ids = (
-            max(1, known[cohort]) if not sweep else max(0, sweep["count"] - sweep["offset"])
+            previous.remaining_ids
+            if previous is not None and previous.remaining_ids is not None
+            else max(1, known[cohort])
         )
         chunk_counts[cohort] = ceil(remaining_ids / KNOWN_ID_CHUNK)
-        terminal = previous.get("replay_terminal")
-        replay += int(not isinstance(terminal, dict) or terminal.get("end") != target.isoformat())
+        replay_by_cohort[cohort] = previous.replay_attempts if previous is not None else 1
+    replay = sum(replay_by_cohort.values())
     minimum = probes + sum(segments.values()) + sum(chunk_counts.values()) + replay
     consumed = len(owner["attempts"])
     used_replay = sum(attempt["kind"] == "replay" for attempt in owner["attempts"])
@@ -566,17 +656,22 @@ def _feasibility(
         raise ActionError("attempt_headroom")
     if used_replay + replay > manifest.max_replay_attempts:
         raise ActionError("replay_headroom")
+    budget = _cycle_budget(settings)
+    io_seconds = budget.total_seconds - budget.persistence_reserve_seconds
     cycle_cap = min(
         settings.stock_actions_max_attempts,
-        max(1, int(1 + rate * settings.stock_actions_cycle_budget_seconds / 60)),
+        max(1, int(1 + rate * io_seconds / 60)),
     )
     collector_work = minimum - probes
-    cycles = ceil(collector_work / cycle_cap)
+    cycles = max(ceil(collector_work / cycle_cap), max(replay_by_cohort.values(), default=0))
     if collector_work and len(segments) == 2:
         cycles = max(
             cycles,
             *(
-                ceil((segments[name] + chunk_counts[name] + 1) / max(1, cycle_cap // 2))
+                ceil(
+                    (segments[name] + chunk_counts[name] + replay_by_cohort[name])
+                    / max(1, cycle_cap // 2)
+                )
                 for name in segments
             ),
         )

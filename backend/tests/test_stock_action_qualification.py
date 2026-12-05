@@ -218,6 +218,85 @@ async def test_both_cohorts_complete_qualification_within_campaign_caps(
     assert check["status"] == "ready" and not calls, check
     assert check["minimum_attempts"] == 14
     assert check["rest_segments"] == {"featured": 3, "catalog": 3}
+
+    reviewed = qualification.Manifest.model_validate_json(json.dumps(campaign))
+    authority, _ = await qualification._inspection(factory, redis_client, settings, reviewed)
+    policy_key = stock_actions._featured_proof_key(
+        authority.grants,
+        list(authority.featured),
+        {"account": settings.stock_data_account, "server": settings.stock_data_server},
+        origin,
+        settings.stock_actions_segment_days,
+    )
+    target = authority.clock
+    coins = [mapping.coin_id for mapping in authority.featured]
+    split_window = {
+        "policy_key": policy_key,
+        "state_epoch": 1,
+        "target_until": target.isoformat(),
+        "next_date": origin.date().isoformat(),
+        "replay_frontier": origin.isoformat(),
+        "replay_end": (origin + (target - origin) * 0.6).isoformat(),
+    }
+    split_states = {
+        coin: StockActionState(
+            coin_id=coin,
+            admission_generation=authority.grants["actions"].generation,
+            epoch=1,
+            staged_continuation=split_window,
+        )
+        for coin in coins
+    }
+    async with factory() as db:
+        estimate = await qualification._resume_estimate(
+            db,
+            split_states,
+            coins,
+            "featured",
+            action_grant.generation,
+            policy_key,
+            origin,
+            authority,
+            settings,
+        )
+    assert estimate is not None and estimate.replay_attempts == 2
+
+    async with factory.begin() as db:
+        isolated = StockActionState(
+            coin_id=featured.coin_id,
+            admission_generation=authority.grants["actions"].generation,
+            epoch=1,
+            journal_start_at=origin,
+            complete_from=origin,
+            staged_continuation={
+                "policy_key": policy_key,
+                "state_epoch": 1,
+                "target_until": target.isoformat(),
+                "next_date": (target.date() + timedelta(days=91)).isoformat(),
+                "replay_frontier": target.isoformat(),
+                "replay_end": target.isoformat(),
+                "replay_terminal": {
+                    "start": origin.isoformat(),
+                    "terminal_start": origin.isoformat(),
+                    "end": target.isoformat(),
+                    "target": target.isoformat(),
+                    "reason": "historical_until_close",
+                },
+            },
+        )
+        db.add(isolated)
+    campaign["max_attempts"] = 12
+    write_manifest()
+    interrupted_progress = await qualification.run_command(
+        ["--manifest", str(manifest), "--run"], **options
+    )
+    assert interrupted_progress["status"] == "pending"
+    assert interrupted_progress["reason"] == "attempt_headroom" and not calls
+    async with factory.begin() as db:
+        await db.delete(await db.get_one(StockActionState, featured.coin_id))
+    campaign["max_attempts"] = 24
+    write_manifest()
+
     with pytest.raises(InterruptedCampaign):
         await qualification.run_command(
             ["--manifest", str(manifest), "--run"], **(options | {"sleep": interrupted})
