@@ -35,6 +35,7 @@ from app.services.alpaca_actions import (
     replay_action_mutations,
 )
 from app.services.corporate_action_rules import classify_action
+from app.services.dividend_source_evidence import DIVIDEND_EVIDENCE_FIELDS
 from app.services.stock_catalog_action_demand import _key, record_catalog_action_interest
 from app.services.stock_catalog_actions import (
     catalog_action_candidates,
@@ -45,6 +46,7 @@ from app.services.stock_ownership import acquire_stock_gate
 from app.services.stock_quote_rules import StockMapping
 from app.services.stock_sessions import build_sessions
 from app.tasks import stock_actions, stock_catalog_import, stock_scheduler
+from tests.test_dividend_source_evidence import REVIEWED_DIVIDEND
 from tests.test_stock_admission import action_admitted, admitted
 from tests.test_stock_catalog_promotion import (
     ACCOUNT,
@@ -183,6 +185,14 @@ async def test_reviewed_operator_action_scope_is_usable_by_scheduler(
         "listing_id": str(binding.listing_id),
         "provider_asset_id": binding.provider_asset_id,
     }
+    terms, reviewed = dividend_wire_facts(
+        origin,
+        now,
+        binding.provider_symbol,
+        binding.provider_asset_id,
+        binding.listing_exchange,
+        catalog=(binding.catalog_id, binding.listing_id),
+    )
     scope = {
         **base_scope,
         "all_us_replay_ingress": True,
@@ -195,6 +205,7 @@ async def test_reviewed_operator_action_scope_is_usable_by_scheduler(
         "requests_per_minute": 12,
         "symbols_per_request": 1,
         "max_response_bytes": 65536,
+        "dividend_evidence": [reviewed],
     }
 
     def packet_with(scope):
@@ -248,6 +259,48 @@ async def test_reviewed_operator_action_scope_is_usable_by_scheduler(
     assert authority.policy.rest_symbols == (binding.provider_symbol,)
     assert authority.policy.requests_per_minute == 12
     assert authority.policy.mutation_start == origin
+    assert authority.dividend_evidence[0].provider_event_id == terms["id"]
+
+
+def dividend_wire_facts(origin, now, symbol, asset, exchange, *, catalog=None):
+    day = next(
+        session.session_date.isoformat()
+        for session in build_sessions(now, evidence(now))
+        if session.exchange == exchange and session.opens_at and session.opens_at > now
+    )
+    reviewed = {
+        key: value
+        for key, value in REVIEWED_DIVIDEND.items()
+        if key not in {"catalog_id", "listing_id"}
+    }
+    reviewed.update(
+        provider_event_id=str(uuid4()),
+        provider_asset_id=asset,
+        symbol=symbol,
+        exchange="XNYS" if exchange == "NYSE" else "XNAS",
+        process_date=now.date().isoformat(),
+        ex_date=day,
+        record_date=day,
+        payable_date=day,
+        rate="0.25000001",
+        reviewed_at=origin.isoformat(),
+        valid_until=(now + timedelta(hours=1)).isoformat(),
+    )
+    if catalog:
+        reviewed.update(catalog_id=str(catalog[0]), listing_id=str(catalog[1]))
+    wire = {
+        "id": reviewed["provider_event_id"],
+        "symbol": symbol,
+        "process_date": reviewed["process_date"],
+        "ex_date": day,
+        "record_date": day,
+        "payable_date": day,
+        "currency": "",
+        "rate": 0.25000001,
+        "foreign": False,
+        "special": False,
+    }
+    return wire, reviewed
 
 
 @pytest_asyncio.fixture
@@ -880,7 +933,7 @@ async def test_catalog_monitor_refuses_truncated_work_sets(
     catalog_monitor, redis_client, monkeypatch, limit
 ):
     factory, settings, origin, binding, _ = catalog_monitor
-    real_execute, real_scalars = AsyncSession.execute, AsyncSession.scalars
+    real_execute = AsyncSession.execute
 
     async def known_or_actual(db, stmt, *args, **kwargs):
         if "SELECT stock_action_sources.provider_event_id, stock_action_events.coin_id" in str(
@@ -890,14 +943,14 @@ async def test_catalog_monitor_refuses_truncated_work_sets(
         return await real_execute(db, stmt, *args, **kwargs)
 
     async def events_or_actual(db, stmt, *args, **kwargs):
-        if "SELECT stock_action_events.id" in str(stmt):
-            return SimpleNamespace(all=lambda: list(range(1001)))
-        return await real_scalars(db, stmt, *args, **kwargs)
+        if "AS entitlement_ready" in str(stmt):
+            return SimpleNamespace(all=lambda: [(i, False) for i in range(1001)])
+        return await real_execute(db, stmt, *args, **kwargs)
 
     if limit == "known_ids":
         monkeypatch.setattr(AsyncSession, "execute", known_or_actual)
     else:
-        monkeypatch.setattr(AsyncSession, "scalars", events_or_actual)
+        monkeypatch.setattr(AsyncSession, "execute", events_or_actual)
     with respx.mock(assert_all_called=False) as router:
         rest = router.get("https://data.alpaca.markets/v1/corporate-actions").respond(
             200, json={"corporate_actions": {}, "next_page_token": None}
@@ -1190,6 +1243,72 @@ async def test_complete_snapshot_and_replay_publish_twenty_durable_current_state
     ]
     assert all(row.covered_until > monitor[2] for row in rows)
     assert result.status == "ok"
+
+
+async def test_featured_collector_persists_reviewed_forecast_without_first_entitlement(
+    monitor, redis_client
+):
+    factory, _, origin = monitor
+    now = datetime.now(UTC)
+    async with factory.begin() as db:
+        featured = next(
+            mapping
+            for mapping in await stock_actions.load_stock_catalog(db)
+            if mapping.symbol == "AAPL"
+        )
+        wire, reviewed = dividend_wire_facts(
+            origin, now, featured.symbol, featured.provider_asset_id, featured.listing_exchange
+        )
+        grant = await db.scalar(
+            select(StockDataAdmission).where(StockDataAdmission.product == "actions")
+        )
+        grant.scope = {**grant.scope, "dividend_evidence": [reviewed]}
+        grant.allowed_fields = sorted(set(grant.allowed_fields) | DIVIDEND_EVIDENCE_FIELDS)
+    await assert_collector_retains_forecast(monitor, redis_client, wire)
+
+
+async def test_catalog_collector_persists_reviewed_forecast_without_first_entitlement(
+    catalog_monitor, redis_client
+):
+    factory, settings, origin, binding, admission_id = catalog_monitor
+    now = datetime.now(UTC)
+    wire, reviewed = dividend_wire_facts(
+        origin,
+        now,
+        binding.provider_symbol,
+        binding.provider_asset_id,
+        binding.listing_exchange,
+        catalog=(binding.catalog_id, binding.listing_id),
+    )
+    async with factory.begin() as db:
+        grant = await db.get(StockCatalogAdmission, admission_id)
+        grant.scope = {**grant.scope, "dividend_evidence": [reviewed]}
+    await assert_collector_retains_forecast((factory, settings, origin), redis_client, wire)
+
+
+async def assert_collector_retains_forecast(monitor, redis_client, wire):
+    with respx.mock() as router:
+        routes(
+            router, body={"corporate_actions": {"cash_dividends": [wire]}, "next_page_token": None}
+        )
+        async with httpx.AsyncClient(trust_env=False) as http:
+            assert (await cycle(monitor, redis_client, http)).status == "ok"
+    async with monitor[0]() as db:
+        source = await db.scalar(
+            select(StockActionSource).where(StockActionSource.provider_event_id == wire["id"])
+        )
+        revision = await db.scalar(
+            select(StockActionRevision).where(StockActionRevision.source_id == source.id)
+        )
+        assert revision.classification == "supported_dividend"
+        assert revision.normalized_terms["rate"] == "0.25000001"
+        assert revision.normalized_terms["dividend_evidence_digest"] == "a" * 64
+        assert revision.verified_cutoff > datetime.now(UTC)
+        assert not await db.scalar(
+            select(StockDividendEntitlement.id).where(
+                StockDividendEntitlement.event_id == source.event_id
+            )
+        )
 
 
 def routes(router, *, rest_status=200, replay_status=200, body=None):

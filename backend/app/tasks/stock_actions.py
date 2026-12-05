@@ -18,7 +18,7 @@ from typing import Any, Literal, TypedDict, cast
 import httpx
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import SchedulerSettings
@@ -27,6 +27,7 @@ from app.models.corporate_action import (
     StockActionRevision,
     StockActionSource,
     StockActionState,
+    StockDividendEntitlement,
     StockOwnershipMovement,
 )
 from app.models.stock_catalog_finance import StockCatalogActionCoverage
@@ -296,6 +297,7 @@ async def _refresh(
                 end=end,
                 lease=lease,
                 page_token=page_token,
+                featured_calendar=original["calendar"],
                 **scope,
             )
             batches.append(snapshot)
@@ -303,7 +305,15 @@ async def _refresh(
         if ids:
             batches.append(
                 await recheck_action_ids(
-                    http, mappings, evidence, now, budget, ids=ids, lease=lease, **scope
+                    http,
+                    mappings,
+                    evidence,
+                    now,
+                    budget,
+                    ids=ids,
+                    lease=lease,
+                    featured_calendar=original["calendar"],
+                    **scope,
                 )
             )
         replay = await replay_action_mutations(
@@ -315,6 +325,7 @@ async def _refresh(
             since=since,
             until=replay_end,
             lease=lease,
+            featured_calendar=original["calendar"],
             **scope,
         )
         batches.append(replay)
@@ -465,28 +476,7 @@ async def _refresh(
         await guard()
         async with sessionmaker.begin() as db:
             await apply_due_actions(db, mapping.coin_id, **scope)
-            event_ids = list(
-                (
-                    await db.execute(
-                        select(StockActionEvent.id)
-                        .join(
-                            StockActionRevision,
-                            StockActionRevision.id == StockActionEvent.current_revision_id,
-                        )
-                        .where(
-                            StockActionEvent.coin_id == mapping.coin_id,
-                            StockActionRevision.normalized_terms["event_type"].as_string()
-                            == "cash_dividend",
-                        )
-                        .order_by(StockActionEvent.id)
-                        .limit(1001)
-                    )
-                ).scalars()
-            )
-            if len(event_ids) > 1000:
-                raise ActionError("entitlement_budget")
-            for event_id in event_ids:
-                await derive_dividend_entitlements(db, event_id, **scope)
+            await _monitor_dividend_entitlements(db, mapping.coin_id, scope)
             await guard()
     return CycleResult("ok")
 
@@ -677,28 +667,42 @@ async def _catalog_effects(
 ) -> None:
     coin_id = authority.binding.coin_id
     await apply_due_actions(db, coin_id, catalog=authority, **scope)
-    event_ids = list(
-        (
-            await db.scalars(
-                select(StockActionEvent.id)
-                .join(
-                    StockActionRevision,
-                    StockActionRevision.id == StockActionEvent.current_revision_id,
-                )
-                .where(
-                    StockActionEvent.coin_id == coin_id,
-                    StockActionRevision.normalized_terms["event_type"].as_string()
-                    == "cash_dividend",
-                )
-                .order_by(StockActionEvent.id)
-                .limit(1001)
-            )
-        ).all()
+    await _monitor_dividend_entitlements(db, coin_id, scope, catalog=authority)
+
+
+async def _monitor_dividend_entitlements(
+    db: AsyncSession,
+    coin_id: int,
+    scope: _Scope,
+    *,
+    catalog: CatalogActionAuthority | None = None,
+) -> None:
+    """Keep forecasts and unresolved terms in event history until a first cutoff is proved."""
+    may_derive = or_(
+        (StockActionRevision.classification == "supported_dividend")
+        & (StockActionRevision.verified_cutoff <= func.clock_timestamp()),
+        exists().where(StockDividendEntitlement.event_id == StockActionEvent.id),
     )
-    if len(event_ids) > 1000:
+    events = (
+        await db.execute(
+            select(StockActionEvent.id, may_derive.label("entitlement_ready"))
+            .join(
+                StockActionRevision,
+                StockActionRevision.id == StockActionEvent.current_revision_id,
+            )
+            .where(
+                StockActionEvent.coin_id == coin_id,
+                StockActionRevision.normalized_terms["event_type"].as_string() == "cash_dividend",
+            )
+            .order_by(StockActionEvent.id)
+            .limit(1001)
+        )
+    ).all()
+    if len(events) > 1000:
         raise ActionError("entitlement_budget")
-    for event_id in event_ids:
-        await derive_dividend_entitlements(db, event_id, catalog=authority, **scope)
+    for event_id, ready in events:
+        if ready:
+            await derive_dividend_entitlements(db, event_id, catalog=catalog, **scope)
 
 
 async def _publish_catalog_action_window(

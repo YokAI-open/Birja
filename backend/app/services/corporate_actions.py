@@ -317,6 +317,7 @@ def _terms(action: NormalizedAction) -> dict[str, Any]:
         else value
         for key, value in asdict(action).items()
         if key not in ("provider_event_id", "observed_at", "source_event_at")
+        and (value is not None or not key.startswith("dividend_evidence_"))
     }
 
 
@@ -331,8 +332,9 @@ def _action(
     for key in ("process_date", "declaration_date", "ex_date", "record_date", "payable_date"):
         if data.get(key) is not None:
             data[key] = date.fromisoformat(data[key])
-    if data.get("economic_at") is not None:
-        data["economic_at"] = datetime.fromisoformat(data["economic_at"])
+    for key in ("economic_at", "dividend_evidence_valid_until"):
+        if data.get(key) is not None:
+            data[key] = datetime.fromisoformat(data[key])
     for key in ("rate", "new_rate", "old_rate"):
         if data.get(key) is not None:
             data[key] = Decimal(data[key])
@@ -423,6 +425,7 @@ async def persist_action_batch(
     now = await _clock(db)
     mapping: StockMapping | None = None
     evidence: ProductAdmission | None = None
+    calendar: ProductAdmission | None = None
     if catalog is None:
         if authority is None:
             raise ActionHeld("admission")
@@ -478,6 +481,20 @@ async def persist_action_batch(
         classification = classify_action(action, catalog_symbol=catalog_symbol)
         kind, reason = classification.kind, classification.reason
         verified_cutoff = action.economic_at if kind == "supported_forward_split" else None
+        if catalog is None and kind == "supported_dividend":
+            # Retained internal fixtures predate the reviewed wire evidence.
+            calendar = await _load_admission(db, "calendar")
+            cutoff = dividend_cutoff(
+                action,
+                cast(StockMapping, mapping).listing_exchange,
+                now,
+                calendar,
+                account=account,
+                server=server,
+            )
+            verified_cutoff = cutoff.cutoff if cutoff is not None else None
+            if action.dividend_evidence_ref is not None and verified_cutoff is None:
+                kind, reason = "uncertain", "conflicting"
         if catalog is not None and kind in ("supported_dividend", "supported_forward_split"):
             if kind == "supported_dividend":
                 cutoff = dividend_cutoff(
@@ -731,7 +748,9 @@ async def persist_action_batch(
     if catalog is not None:
         await _check_catalog_action(db, catalog)
     else:
-        await _guard(db, cid, cast(ProductAdmission, evidence), cast(StockMapping, mapping))
+        await _guard(
+            db, cid, cast(ProductAdmission, evidence), cast(StockMapping, mapping), calendar
+        )
     return tuple(results)
 
 

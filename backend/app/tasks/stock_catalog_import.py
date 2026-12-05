@@ -55,6 +55,7 @@ from app.services.stock_catalog_quotes import (
     CatalogIexQuoteScope,
     load_catalog_asset_mapping,
 )
+from app.services.stock_sessions import EXCHANGES
 from app.tasks.stock_catalog_inventory import (
     _CLASSIFICATION_FIELDS,
     _DIRECTORY_FIELDS,
@@ -423,7 +424,7 @@ async def _check_listing_scope(
         ):
             raise CatalogPublishError("Admission action policy differs from the reviewed listing")
         if any(
-            item.exchange != listing.listing_exchange
+            item.exchange != EXCHANGES.get(listing.listing_exchange)
             or not item.reviewed_at <= row.reviewed_at <= now < item.valid_until
             or not policy.history_start <= item.process_date <= policy.future_through
             for item in scope.dividend_evidence

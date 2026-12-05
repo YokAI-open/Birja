@@ -15,7 +15,7 @@ import random
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal, cast
@@ -24,10 +24,11 @@ from uuid import UUID
 import httpx
 
 from app.services.corporate_action_rules import NormalizedAction
+from app.services.dividend_source_evidence import ReviewedDividend, featured_dividend_evidence
 from app.services.stock_admission import ProductAdmission, evaluate_admission
 from app.services.stock_catalog_actions import CatalogActionAuthority, matches_catalog_action_symbol
 from app.services.stock_quote_rules import StockMapping, utc, verified_mapping
-from app.services.stock_sessions import build_sessions
+from app.services.stock_sessions import EXCHANGES, build_sessions
 
 REST_URL = "https://data.alpaca.markets/v1/corporate-actions"
 REPLAY_URL = "https://stream.data.alpaca.markets/v1beta1/events/corporate-actions"
@@ -165,7 +166,9 @@ class _Context:
     server: str
     capability: Capability
     catalog: tuple[CatalogActionAuthority, ...] = ()
+    featured_calendar: ProductAdmission | None = None
     initial: ProductAdmission | None = None
+    dividend_evidence: tuple[ReviewedDividend, ...] = ()
     uncertain_coin_ids: set[int] = field(default_factory=set)
 
     async def guard(self) -> tuple[int, int]:
@@ -207,6 +210,9 @@ class _Context:
             raise ActionError("admission")
         if self.initial is None:
             self.initial = copy.deepcopy(value)
+            self.dividend_evidence = featured_dividend_evidence(
+                self.initial, at=self.now(), account=self.account, server=self.server
+            )
         elif value != self.initial:
             raise ActionError("admission_changed")
         return cast(int, value.quota["requests_per_minute"]), cast(
@@ -312,6 +318,49 @@ def _rate(value: Any, *, replay: bool) -> Decimal | None:
         raise ActionError("invalid_rate") from None
 
 
+def _review_matches_wire(review: ReviewedDividend, entry: dict[str, Any]) -> bool:
+    """Source identifiers provided by the review must be present in the wire record."""
+    return all(
+        expected is None or entry.get(key) == expected
+        for key, expected in (("cusip", review.cusip), ("isin", review.isin))
+    )
+
+
+def _reviewed_terms(
+    action: NormalizedAction, review: ReviewedDividend, valid_until: datetime
+) -> NormalizedAction:
+    facts = {
+        "process_date": review.process_date,
+        "ex_date": review.ex_date,
+        "record_date": review.record_date,
+        "payable_date": review.payable_date,
+        "rate": review.rate,
+        "currency": review.currency,
+        "subtype": review.subtype,
+        "foreign": review.foreign,
+        "special": review.special,
+        "due_bills": review.due_bills,
+    }
+    if any(getattr(action, key) not in (None, value) for key, value in facts.items()):
+        return replace(action, identity_verified=False)
+    return replace(
+        action,
+        process_date=review.process_date,
+        ex_date=review.ex_date,
+        record_date=review.record_date,
+        payable_date=review.payable_date,
+        rate=review.rate,
+        currency=review.currency,
+        subtype=review.subtype,
+        foreign=review.foreign,
+        special=review.special,
+        due_bills=review.due_bills,
+        dividend_evidence_ref=review.evidence_ref,
+        dividend_evidence_digest=review.evidence_digest,
+        dividend_evidence_valid_until=min(review.valid_until, valid_until),
+    )
+
+
 def _normalize(
     entry: Any,
     event_type: str,
@@ -375,7 +424,33 @@ def _normalize(
         return ()
     for mapping in ctx.mappings:
         target = catalog.get(mapping.coin_id)
-        cutoff = None
+        at = ctx.now()
+        grant_expiry = (
+            target.valid_until if target else ctx.initial.valid_until if ctx.initial else None
+        )
+        records = target.dividend_evidence if target else ctx.dividend_evidence
+        review = (
+            next(
+                (
+                    item
+                    for item in records
+                    if item.provider_event_id == identity and at < item.valid_until
+                ),
+                None,
+            )
+            if event_type == "cash_dividend"
+            else None
+        )
+        review_identity = review is not None and (
+            review.symbol in symbols
+            and review.matches_listing(
+                mapping.provider_asset_id,
+                EXCHANGES.get(mapping.listing_exchange, ""),
+                str(target.binding.catalog_id) if target else None,
+                str(target.binding.listing_id) if target else None,
+            )
+            and _review_matches_wire(review, entry)
+        )
         due_bills = (
             True
             if any(
@@ -384,65 +459,83 @@ def _normalize(
             )
             else None
         )
-        units = None
+        fixture = target is not None and target.is_fixture
+        if (
+            due_bills is None
+            and type(entry.get("due_bills")) is bool
+            and (
+                entry["due_bills"]
+                or fixture
+                or target is not None
+                and event_type != "cash_dividend"
+            )
+        ):
+            due_bills = entry["due_bills"]
         if target is not None:
             matched = target.known_symbols & symbols
             if not matched:
                 continue
             if any(
-                not matches_catalog_action_symbol(target, symbol, dates["process_date"], ctx.now())
+                not matches_catalog_action_symbol(
+                    target,
+                    symbol,
+                    dates["process_date"],
+                    at,
+                    corroborated=bool(review_identity and review and (review.cusip or review.isin)),
+                )
                 for symbol in matched
             ):
                 ctx.uncertain_coin_ids.add(mapping.coin_id)
                 continue
-            if due_bills is None and type(entry.get("due_bills")) is bool:
-                due_bills = entry["due_bills"]
-            units = "pre_split" if entry.get("units") == "pre_split" else None
-            if all(dates[name] is not None for name in ("ex_date", "record_date", "payable_date")):
-                cutoff = next(
-                    (
-                        row.opens_at
-                        for row in build_sessions(
-                            ctx.now(),
-                            target.calendar,
-                            account=ctx.account,
-                            server=ctx.server,
-                        )
-                        if row.exchange == target.binding.listing_exchange
-                        and row.session_date == dates["ex_date"]
-                    ),
-                    None,
-                )
         elif mapping.symbol not in symbols:
             continue
-        result.append(
-            NormalizedAction(
-                identity,
-                mapping.coin_id,
-                mapping.symbol,
-                event_type,
-                dates["process_date"],
-                ctx.now(),
-                source_event_at=source_at,
-                economic_at=cutoff if event_type == "forward_split" else None,
-                currency=currency or None,
-                rate=rate,
-                new_rate=new_rate,
-                old_rate=old_rate,
-                ex_date=dates["ex_date"],
-                record_date=dates["record_date"],
-                payable_date=dates["payable_date"],
-                subtype=subtype,
-                foreign=entry.get("foreign"),
-                special=entry.get("special"),
-                due_bills=due_bills,
-                identity_verified=not changed,
-                dates_verified=cutoff is not None,
-                identity_changed=changed,
-                cancelled=cancelled,
-                units=units,
-            )
+        action = NormalizedAction(
+            identity,
+            mapping.coin_id,
+            mapping.symbol,
+            event_type,
+            dates["process_date"],
+            at,
+            source_event_at=source_at,
+            currency=currency or None,
+            rate=rate,
+            new_rate=new_rate,
+            old_rate=old_rate,
+            ex_date=dates["ex_date"],
+            record_date=dates["record_date"],
+            payable_date=dates["payable_date"],
+            subtype=subtype if fixture or subtype != "ordinary" else None,
+            foreign=entry.get("foreign"),
+            special=entry.get("special"),
+            due_bills=due_bills,
+            identity_verified=not changed,
+            identity_changed=changed,
+            cancelled=cancelled,
+            units="pre_split" if target is not None and entry.get("units") == "pre_split" else None,
         )
+        if review is not None and not review_identity:
+            action = replace(action, identity_verified=False)
+        elif review is not None and grant_expiry is not None:
+            action = _reviewed_terms(action, review, grant_expiry)
+        calendar = target.calendar if target else ctx.featured_calendar
+        if (target is not None or event_type == "cash_dividend") and all(
+            value is not None for value in (action.ex_date, action.record_date, action.payable_date)
+        ):
+            cutoff = next(
+                (
+                    row.opens_at
+                    for row in build_sessions(at, calendar, account=ctx.account, server=ctx.server)
+                    if row.exchange == mapping.listing_exchange
+                    and row.session_date == action.ex_date
+                ),
+                None,
+            )
+            action = replace(
+                action,
+                dates_verified=cutoff is not None,
+                economic_at=cutoff if event_type == "forward_split" else None,
+            )
+        result.append(action)
     return tuple(result)
 
 
@@ -539,6 +632,7 @@ def _context(
     server: str,
     capability: Capability,
     catalog: tuple[CatalogActionAuthority, ...] = (),
+    featured_calendar: ProductAdmission | None = None,
 ) -> _Context:
     budget.validate()
     if budget._busy:
@@ -580,6 +674,7 @@ def _context(
         server,
         capability,
         catalog,
+        featured_calendar,
     )
 
 
@@ -746,6 +841,7 @@ async def fetch_action_snapshot(
     server: str = "birja",
     page_token: str | None = None,
     catalog: tuple[CatalogActionAuthority, ...] = (),
+    featured_calendar: ProductAdmission | None = None,
 ) -> ActionBatch:
     """Exhaust inclusive process-date pages; this does not prove financial health."""
     try:
@@ -759,7 +855,18 @@ async def fetch_action_snapshot(
         ):
             raise ActionError("unreviewed_window")
         ctx = _context(
-            http, mappings, evidence, now, budget, lease, sleep, account, server, "rest", catalog
+            http,
+            mappings,
+            evidence,
+            now,
+            budget,
+            lease,
+            sleep,
+            account,
+            server,
+            "rest",
+            catalog,
+            featured_calendar,
         )
     except ActionError as exc:
         return ActionBatch(attempt_count=budget.attempts, reason=str(exc))
@@ -801,6 +908,7 @@ async def recheck_action_ids(
     account: str = "birja",
     server: str = "birja",
     catalog: tuple[CatalogActionAuthority, ...] = (),
+    featured_calendar: ProductAdmission | None = None,
 ) -> ActionBatch:
     """Known-ID absence is uncertain; never fabricate deletion/cancellation."""
     try:
@@ -812,7 +920,18 @@ async def recheck_action_ids(
             if symbol not in symbols:
                 raise ActionError("invalid_ids")
         ctx = _context(
-            http, mappings, evidence, now, budget, lease, sleep, account, server, "rest", catalog
+            http,
+            mappings,
+            evidence,
+            now,
+            budget,
+            lease,
+            sleep,
+            account,
+            server,
+            "rest",
+            catalog,
+            featured_calendar,
         )
     except ActionError as exc:
         return ActionBatch(attempt_count=budget.attempts, reason=str(exc))
@@ -1049,6 +1168,7 @@ async def replay_action_mutations(
     account: str = "birja",
     server: str = "birja",
     catalog: tuple[CatalogActionAuthority, ...] = (),
+    featured_calendar: ProductAdmission | None = None,
 ) -> ActionBatch:
     """One finite, separately admitted all-US historical replay; no live worker.
 
@@ -1089,7 +1209,18 @@ async def replay_action_mutations(
             first, final = cast(datetime, since).isoformat(), cast(datetime, until).isoformat()
             params = {"since": first, "until": final, "region": "us"}
         ctx = _context(
-            http, mappings, evidence, now, budget, lease, sleep, account, server, "replay", catalog
+            http,
+            mappings,
+            evidence,
+            now,
+            budget,
+            lease,
+            sleep,
+            account,
+            server,
+            "replay",
+            catalog,
+            featured_calendar,
         )
     except ActionError as exc:
         return ActionBatch(attempt_count=budget.attempts, reason=str(exc))

@@ -26,6 +26,7 @@ from app.services.stock_catalog_promotion import (
     CatalogFinancialBinding,
     load_catalog_action_binding,
 )
+from app.services.stock_sessions import EXCHANGES
 
 
 @dataclass(frozen=True)
@@ -58,9 +59,14 @@ class CatalogActionAuthority:
 
 
 def matches_catalog_action_symbol(
-    authority: CatalogActionAuthority, symbol: str, process_date: date | None, at: datetime
+    authority: CatalogActionAuthority,
+    symbol: str,
+    process_date: date | None,
+    at: datetime,
+    *,
+    corroborated: bool = False,
 ) -> bool:
-    if symbol in authority.ambiguous_symbols:
+    if symbol in authority.ambiguous_symbols and not corroborated:
         return False
     if symbol in (authority.ticker, authority.binding.provider_symbol):
         return True
@@ -222,7 +228,7 @@ async def load_catalog_action_authority(
         )
         if item.matches_listing(
             binding.provider_asset_id,
-            binding.listing_exchange,
+            EXCHANGES.get(binding.listing_exchange, ""),
             str(binding.catalog_id),
             str(binding.listing_id),
         )

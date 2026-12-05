@@ -60,6 +60,9 @@ class NormalizedAction:
     same_boundary_split: bool = False
     economic_order: int | None = None
     due_bill_mapping_verified: bool = False
+    dividend_evidence_ref: str | None = None
+    dividend_evidence_digest: str | None = None
+    dividend_evidence_valid_until: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -118,7 +121,6 @@ def classify_action(
         or (action.source_event_at is not None and not utc(action.source_event_at))
         or (action.economic_at is not None and not utc(action.economic_at))
         or action.identity_verified is not True
-        or action.dates_verified is not True
         or type(action.cancelled) is not bool
         or type(action.identity_changed) is not bool
     ):
@@ -127,6 +129,8 @@ def classify_action(
         return ActionClassification("unsupported", "identity_change")
     if action.cancelled:
         return ActionClassification("cancelled", "conflicting")
+    if action.dates_verified is not True:
+        return uncertain
     if action.event_type not in ("cash_dividend", "forward_split"):
         return ActionClassification("unsupported", "unsupported")
     if (
