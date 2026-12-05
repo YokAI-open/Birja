@@ -263,6 +263,68 @@ async def test_rest_known_ids_are_exclusive_missing_is_uncertain():
     assert batch.coverage[-1].start == EVENT_ID
 
 
+async def test_known_id_recheck_exhaustion_uses_resumed_membership_witnesses():
+    second_id = "1dbc7685-9517-4a77-a236-8527d49cefd1"
+    uncertain_id = "1dbc7685-9517-4a77-a236-8527d49cefd2"
+    missing_id = "1dbc7685-9517-4a77-a236-8527d49cefd3"
+    ids = {identity: "AAPL" for identity in (EVENT_ID, second_id, uncertain_id, missing_id)}
+    original = json.loads(BODY)["corporate_actions"]["cash_dividends"][0]
+    with respx.mock() as router:
+        route = router.get(REST_URL).mock(
+            side_effect=[
+                httpx.Response(
+                    200,
+                    json={
+                        "corporate_actions": {"cash_dividends": [original]},
+                        "next_page_token": "second-page",
+                    },
+                ),
+                httpx.Response(
+                    200,
+                    json={
+                        "corporate_actions": {
+                            "cash_dividends": [
+                                original,
+                                original | {"id": second_id},
+                                original | {"id": uncertain_id, "symbol": "MSFT"},
+                            ]
+                        },
+                        "next_page_token": None,
+                    },
+                ),
+            ]
+        )
+        async with httpx.AsyncClient(trust_env=False) as http:
+            first = await recheck_action_ids(
+                http,
+                [MAPPING],
+                action_admitted,
+                lambda: NOW,
+                ActionBudget(max_attempts=1),
+                ids=ids,
+            )
+            assert not first.complete
+            assert not any(w.reason == "missing_or_uncertain" for w in first.coverage)
+            resumed = await recheck_action_ids(
+                http,
+                [MAPPING],
+                action_admitted,
+                lambda: NOW,
+                ActionBudget(),
+                ids=ids,
+                resume=first.known_continuation,
+            )
+    assert route.calls.last.request.url.params["page_token"] == "second-page"
+    assert {row.provider_event_id for row in resumed.records} == {second_id}
+    assert not resumed.complete and resumed.reason == "missing_or_uncertain"
+    assert {(w.start, w.reason) for w in resumed.coverage if w.start} == {
+        (EVENT_ID, "matched"),
+        (second_id, "matched"),
+        (uncertain_id, "identity_uncertain"),
+        (missing_id, "missing_or_uncertain"),
+    }
+
+
 async def test_rest_pagination_inclusive_bounds_and_opaque_cursor():
     clock = Clock()
     with respx.mock() as router:
@@ -533,6 +595,21 @@ async def test_replay_unrelated_terminal_witness_discarded_and_update_retained()
     assert batch.observations[0].mutation == "update"
     assert "ZZZZ" not in repr(batch)
     assert route.calls.last.request.headers["accept"] == "text/event-stream"
+
+
+async def test_replay_inclusive_terminal_witness_deduplicates_but_preserves_mutations():
+    body = frame() + frame() + frame(LAST, "update")
+    with respx.mock() as router:
+        router.get(REPLAY_URL).respond(
+            200, content=body, headers={"Content-Type": "text/event-stream"}
+        )
+        async with httpx.AsyncClient(trust_env=False) as http:
+            batch = await replay(http)
+    assert [(row.cursor, row.mutation) for row in batch.observations] == [
+        (CURSOR, "insert"),
+        (LAST, "update"),
+    ]
+    assert [(w.start, w.end, w.reason) for w in batch.coverage] == [(CURSOR, LAST, "terminal_id")]
 
 
 @pytest.mark.parametrize(
