@@ -1,34 +1,22 @@
 ---
 phase: 26-restore-verified-dividend-coverage-and-eligibility
-fixed_at: 2026-12-05T10:16:00Z
+fixed_at: 2026-12-05T10:26:33Z
 review_path: .planning/phases/26-restore-verified-dividend-coverage-and-eligibility/26-REVIEW.md
-iteration: 1
-findings_in_scope: 5
-fixed: 5
+iteration: 2
+findings_in_scope: 2
+fixed: 2
 skipped: 0
 status: all_fixed
 ---
 
 # Phase 26 review fixes
 
-The five fixes are ready for independent review on the integrated candidate. The regression checks used HTTP mocks and disposable PostgreSQL and Redis. Python parsing, Ruff checking and formatting, mypy on all three changed application modules, and `git diff --check` passed.
+Both warnings from the independent recheck have local fixes. Iteration 1 remains in Git history at `827bf5e`. The regression checks used HTTP mocks and disposable PostgreSQL and Redis. Python parsing, Ruff checking and formatting, mypy on the three changed application files, and `git diff --check` passed.
 
-## CR-01 Fresh qualification proof
+## WR-01 Qualification after an older staged target
 
-`6a47523` updates `stock_action_qualification.py`, `stock_actions.py`, and `test_stock_action_qualification.py`. Qualification checks campaign coverage and the exact selected dividend using the existing launch proof reader. It rechecks completion before returning a stored success. The regression rejected a cached receipt with an invalid replay interval and a completion under a changed reference review with the same actions generation. The original attempt count was preserved.
+`b864e18` updates `stock_action_qualification.py` and `test_stock_action_qualification.py`. The feasibility estimate counts the additional REST segments, known-ID sweep, replay, and polling cadence required after publishing an older target. It checks catalog bounds through the qualifying horizon. The qualification regression passed. With a request cap that covered only the old traversal, the replacement manifest returned `attempt_headroom` before any mock request. With more headroom it included the follow-up work. The original two-cohort run still completed within the campaign caps.
 
-## CR-02 Featured replay origin
+## WR-02 Replay interval on request-window exhaustion
 
-`1c7a593` updates `stock_actions.py` and `test_stock_action_monitoring.py`. A featured cycle reuses a stored replay frontier only when its completion matches the current scope and interval. The raw stored frontier still participates in publication checks. Four focused test cases passed, including a reference-only renewal restarting from the baseline and a same-scope renewal continuing from the prior frontier.
-
-## CR-03 Campaign deadline
-
-`8807b31` updates `stock_action_qualification.py` and `test_stock_action_qualification.py`. A single campaign deadline covers the exchange and final proof. Delayed response headers and a delayed response body each returned a pending receipt with one durable attempt and zero completed results.
-
-## WR-01 Resumable work estimate
-
-`47c5114` updates `stock_action_qualification.py` and `test_stock_action_qualification.py`. The estimate uses the agreed cohort marker, validates the known-ID sweep, and counts the remaining replay intervals. The qualification regression rejected an interrupted cohort with insufficient headroom before its first mock request. It also checked the estimate for a partially resized replay and completed a valid two-cohort campaign within the original limits.
-
-## WR-02 Persistence time within the cycle
-
-`3ce6bba` updates `alpaca_actions.py`, `stock_actions.py`, and `test_stock_action_monitoring.py`. The request window ends before the cycle deadline, leaving bounded time to persist accepted results with current authority and lease checks. Ten focused adapter and collector cases passed. The two collector timeout cases resumed at the next segment after a later request timed out.
+`4e61fb5` updates `alpaca_actions.py`, `stock_actions.py`, `test_alpaca_actions.py`, and `test_stock_action_monitoring.py`. Replay distinguishes a request that reaches dispatch from time spent in the caller's pre-request checks. Exhausting the request window before dispatch preserves the staged interval. An in-flight timeout still qualifies for interval reduction. Ten focused adapter and collector cases passed. Both collectors resumed the original interval after an accepted REST segment used the remaining request window. A separate adapter case exercised timeout inside a pre-request guard, with zero traffic reaching the mock transport.
