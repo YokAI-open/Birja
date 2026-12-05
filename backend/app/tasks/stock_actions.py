@@ -120,6 +120,32 @@ def _allowed(
     )
 
 
+def _featured_proof_key(
+    authority: dict[str, ProductAdmission],
+    mappings: list[StockMapping],
+    scope: _Scope,
+    baseline: datetime,
+    segment_days: int,
+) -> str:
+    return sha256(
+        json.dumps(
+            {
+                "authority": {
+                    k: asdict(v)
+                    for k, v in authority.items()
+                    if k in ("actions", "calendar", "reference")
+                },
+                "scope": scope,
+                "mappings": [asdict(m) for m in mappings],
+                "baseline": baseline,
+                "segment_days": segment_days,
+            },
+            default=str,
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
+
+
 async def _clock(db: AsyncSession) -> datetime:
     return cast(datetime, (await db.execute(select(func.clock_timestamp()))).scalar_one())
 
@@ -559,23 +585,9 @@ async def _refresh(
     ):
         raise ActionError("mapping")
     scope: _Scope = {"account": settings.stock_data_account, "server": settings.stock_data_server}
-    policy_key = sha256(
-        json.dumps(
-            {
-                "authority": {
-                    k: asdict(v)
-                    for k, v in original.items()
-                    if k in ("actions", "calendar", "reference")
-                },
-                "scope": scope,
-                "mappings": [asdict(m) for m in mappings],
-                "baseline": baseline,
-                "segment_days": settings.stock_actions_segment_days,
-            },
-            default=str,
-            sort_keys=True,
-        ).encode()
-    ).hexdigest()
+    policy_key = _featured_proof_key(
+        original, mappings, scope, baseline, settings.stock_actions_segment_days
+    )
     budget = budget or _cycle_budget(settings)
 
     async def lease() -> bool:
@@ -1016,7 +1028,9 @@ class _CatalogCheckpoint:
     proof_key: str
 
 
-def _catalog_proof_key(authority: CatalogActionAuthority, settings: SchedulerSettings) -> str:
+def _catalog_proof_key(
+    authority: CatalogActionAuthority, future_days: int, segment_days: int
+) -> str:
     return sha256(
         json.dumps(
             [
@@ -1030,8 +1044,8 @@ def _catalog_proof_key(authority: CatalogActionAuthority, settings: SchedulerSet
                     for alias in authority.aliases
                 ],
                 sorted(authority.ambiguous_symbols),
-                settings.stock_actions_future_days,
-                settings.stock_actions_segment_days,
+                future_days,
+                segment_days,
             ],
         ).encode()
     ).hexdigest()
@@ -1399,7 +1413,12 @@ async def _refresh_catalog(
             raise ActionError("admission_changed")
 
     stages = []
-    proof_keys = [_catalog_proof_key(authority, settings) for authority in authorities]
+    proof_keys = [
+        _catalog_proof_key(
+            authority, settings.stock_actions_future_days, settings.stock_actions_segment_days
+        )
+        for authority in authorities
+    ]
     for authority, proof_key in zip(authorities, proof_keys, strict=True):
         await guard()
         async with sessionmaker.begin() as db:

@@ -21,10 +21,7 @@ from tests.test_stock_action_monitoring import monitor as monitor
 
 def settings_for(scheduler):
     return status._StatusSettings(
-        **{
-            key: getattr(scheduler, key)
-            for key in status._StatusSettings.model_fields
-        }
+        **{key: getattr(scheduler, key) for key in status._StatusSettings.model_fields}
     )
 
 
@@ -35,10 +32,17 @@ async def inspect(factory, scheduler, at, **options):
         return await status._inspect(db, settings_for(scheduler), now=at, **options)
 
 
-async def test_featured_quiet_is_distinct_from_stalled_or_changed_authority(
-    monitor, redis_client
-):
+async def test_featured_quiet_is_distinct_from_stalled_or_changed_authority(monitor, redis_client):
     factory, scheduler, origin = monitor
+    async with factory.begin() as db:
+        calendar = await db.scalar(
+            select(StockDataAdmission).where(StockDataAdmission.product == "calendar")
+        )
+        assert calendar is not None
+        calendar.calendar = {
+            **calendar.calendar,
+            "review_valid_until": (datetime.now(UTC) + timedelta(minutes=30)).isoformat(),
+        }
     with respx.mock() as router:
         routes(router)
         async with httpx.AsyncClient(trust_env=False) as http:
@@ -105,7 +109,7 @@ async def test_expired_catalog_row_is_pageable_with_no_dispatch_or_completed_sta
     scheduler.stock_actions_enabled = False
     report = await inspect(factory, scheduler, checked, cohort="catalog", limit=1)
     assert report["next_after"] is None
-    row, = report["instruments"]
+    (row,) = report["instruments"]
     assert row["coin_id"] == binding.coin_id
     assert row["authority"]["status"] == "expired"
     assert row["authority"]["limiting"] == "actions"
@@ -118,9 +122,31 @@ async def test_expired_catalog_row_is_pageable_with_no_dispatch_or_completed_sta
     assert after["instruments"] == []
 
 
-def test_private_command_refuses_wrong_role_and_omits_connection_details(
-    monkeypatch, capsys
-):
+async def test_catalog_diagnostics_use_the_exact_completed_lease(catalog_monitor, redis_client):
+    factory, scheduler, origin, binding, admission_id = catalog_monitor
+    with respx.mock() as router:
+        routes(router)
+        async with httpx.AsyncClient(trust_env=False) as http:
+            assert (await cycle((factory, scheduler, origin), redis_client, http)).status == "ok"
+
+    checked = datetime.now(UTC)
+    report = await inspect(factory, scheduler, checked, cohort="catalog", coin_id=binding.coin_id)
+    (row,) = report["instruments"]
+    assert row["authority"]["status"] == "expiring"
+    assert row["coverage"] == "current" and row["last_completed"]["status"] == "quiet"
+    assert row["lease_until"] <= row["fresh_until"]
+    async with factory.begin() as db:
+        admission = await db.get(StockCatalogAdmission, admission_id)
+        assert admission is not None
+        admission.revoked_at = checked
+    denied = await inspect(factory, scheduler, checked, cohort="catalog")
+    (row,) = denied["instruments"]
+    assert row["authority"]["status"] == "denied"
+    assert row["coverage"] == "stale" and row["dispatch"] == "blocked"
+    assert row["last_completed"]["status"] == "quiet"
+
+
+def test_private_command_refuses_wrong_role_and_omits_connection_details(monkeypatch, capsys):
     monkeypatch.setenv(
         "BIRJA_CATALOG_DATABASE_URL",
         "postgresql+asyncpg://birja_scheduler:private-value@localhost:55432/birja_test",
