@@ -1,7 +1,11 @@
 ---
 phase: 26-restore-verified-dividend-coverage-and-eligibility
-reviewed: 2026-12-05T09:56:57Z
+reviewed: 2026-12-05T10:19:10Z
 depth: standard
+source_head: 26dcf66349ba656d9b5b8122bbaab12b01f35b2f
+source_tree: a1cd5dbe9916913de20a2011739e593c7fa59be8
+diff_base: fadd9a3
+recheck_base: 37dd021
 files_reviewed: 35
 files_reviewed_list:
   - .env.example
@@ -40,10 +44,10 @@ files_reviewed_list:
   - docker-compose.prod.yml
   - docker-compose.yml
 findings:
-  critical: 3
+  critical: 0
   warning: 2
   info: 0
-  total: 5
+  total: 2
 status: issues_found
 ---
 
@@ -51,55 +55,30 @@ status: issues_found
 
 ## Summary
 
-Static review of `fadd9a3..0b685ba` found gaps in the qualification receipt, featured proof renewal, and campaign time limit. The inspected qualification call paths skip split application and entitlement dispatch, and the posting switch defaults to off. Live provider rights and measurements require separate evidence.
+The original review is retained at `37dd021`. The recheck read all fix hunks and their regression tests through `26dcf66`. Qualification now verifies the exact current event and completed scope before issuing or reusing success. A changed featured scope restarts replay at the admitted baseline. One deadline bounds exchange reads and final proof validation. The reserved persistence time addresses the prior loss of an accepted segment when a later REST request times out. Two remaining cases affect bounded qualification and replay below.
+
+Live qualification remains pending. The recorded action and reference grants have expired, and current private provider authority and qualifying measurements remain outstanding. [Live qualification record](26-LIVE-QUALIFICATION.md)
 
 ## Narrative Findings (AI reviewer)
 
-### Critical issues
-
-#### CR-01 — BLOCKER — Qualification can complete with a stale coverage witness
-
-**File** `backend/app/tasks/stock_action_qualification.py:426`  
-**Related** `backend/app/tasks/stock_action_qualification.py:855`, `backend/app/tasks/stock_action_qualification.py:974`, `backend/app/services/corporate_actions.py:1314`
-
-**Issue** `_progress` credits a cohort based on a current lease, a replay-shaped dictionary, and a retained supported revision whose cutoff follows the journal origin. It leaves out the current coverage fingerprint, calendar generation, replay terminal and interval, and exact current event review. A reference, calendar or binding update can leave the action generation unchanged while invalidating the completed marker. The direct probes can pass under the current review while the collector skips that cohort using the older marker. A repeat `--run` also returns its saved complete result before checking whether the required proof is still current.
-
-**Fix** Validate completion against the current cohort fingerprint and the exact selected event and observation, reusing the completed-scope and current-revision checks from the eligibility path. Require the collector witness to bind to the campaign and return a pending result when required coverage or review is stale. Keep the durable attempt ledger for idempotent restart and revalidate coverage before issuing a fresh complete result from a saved receipt. Add a mock case where a calendar or reference review changes while the actions grant generation stays fixed.
-
-#### CR-02 — BLOCKER — Featured renewal inherits replay coverage from an invalidated scope
-
-**File** `backend/app/tasks/stock_actions.py:642`  
-**Related** `backend/app/tasks/stock_actions.py:682`, `backend/app/tasks/stock_actions.py:967`, `backend/app/tasks/stock_actions.py:1109`
-
-**Issue** A change to the featured mapping, admission or policy discards the staged continuation, while the checkpoint carries the old `covered_until` into the new replay range. A successful discovery and known-ID sweep can then publish a fresh completion from the baseline even though replay before the old frontier was never checked under the replacement scope. A mutation relevant to newly admitted coverage can be missed if its event is absent from both current discovery and the retained-ID set. The catalog collector already checks the old completion policy before reusing a frontier.
-
-**Fix** Carry a separate reusable replay frontier for featured instruments only when the retained completion proves the exact current scope and interval. For an incompatible scope replay from the admitted baseline and preserve the old marker for diagnostics. Keep the actual stored frontier available for the optimistic publication check. Extend renewal tests to assert the replay bounds on a reference or calendar update.
-
-#### CR-03 — BLOCKER — A live campaign can finish outside its declared deadline
-
-**File** `backend/app/tasks/stock_action_qualification.py:704`  
-**Related** `backend/app/tasks/stock_action_qualification.py:732`, `backend/app/tasks/stock_action_qualification.py:1002`, `backend/app/services/alpaca_actions.py:1231`
-
-**Issue** The transport tests the campaign deadline before accounting for the attempt and starting the upstream request. Header and body reads then use the adapter’s cycle and attempt timeouts, which extend past the manifest deadline if a request starts near the boundary. The final collector verification and receipt can still set `status: complete` after that deadline. The finite provider approval needs to bound the exchange for its full duration.
-
-**Fix** Apply the remaining campaign time as an outer deadline covering both headers and stream consumption. Keep the pre-send durable attempt record and require completion before the same deadline. For a timeout return a bounded pending receipt with the consumed attempts. Test a delayed mocked response ending after the deadline.
-
 ### Warnings
 
-#### WR-01 — WARNING — The feasibility check credits progress the collector may discard
+#### WR-01 — WARNING — The estimate omits work needed after an older campaign target
 
-**File** `backend/app/tasks/stock_action_qualification.py:494`  
-**Related** `backend/app/tasks/stock_action_qualification.py:515`, `backend/app/tasks/stock_actions.py:420`, `backend/app/tasks/stock_actions.py:491`
+**File** `backend/app/tasks/stock_action_qualification.py:453`
 
-**Issue** The estimator uses the selected instrument’s stored target, `next_date`, and known-ID offset without verifying the current policy and shared cohort progress. It also subtracts a replay attempt when a saved dictionary merely has the expected `end`. The real collectors require the current policy, agreement across all instruments, and exact terminal validation. A normal restart after partial per-instrument commits can therefore receive `ready` while the real remaining minimum exceeds the campaign cap. The hard transport cap still stops the run, after spending requests that should have been ruled out in preflight.
+**Related** `backend/app/tasks/stock_action_qualification.py:567`, `backend/app/tasks/stock_action_qualification.py:632`, `backend/app/tasks/stock_actions.py:705`, `backend/app/tasks/stock_actions.py:1219`
 
-**Fix** Derive estimates from the same validated continuation and replay witnesses as the collector. Calculate from the safe boundary when per-instrument markers disagree or the policy has changed. Check a benign interrupted staging case with a low request cap and verify that it returns `attempt_headroom` before provider I/O.
+**Issue** The estimator now validates shared continuation, yet credits a matching pending target from before the current manifest started. The collectors will finish that fixed target, and qualification explicitly requires a completed frontier at or after `started_at`. A replacement campaign following an interrupted or expired campaign can therefore be judged feasible on the old work alone. After finishing it, the command still needs a fresh replay and known-ID sweep, plus any newly opened REST segment or polling wait. The hard caps stop a run that exceeds its allowance, after it has spent requests that the feasibility check omitted.
 
-#### WR-02 — WARNING — Network timeouts can repeatedly discard accepted traversal progress
+**Fix** Include the minimum follow-up traversal and cadence when an older target must finish before the qualifying target, or explicitly advance the target through a safe collector transition that both the estimate and execution use. Test a replacement manifest where the existing target predates it and the available quota covers only the old continuation.
 
-**File** `backend/app/tasks/stock_actions.py:722`  
-**Related** `backend/app/tasks/stock_actions.py:833`, `backend/app/tasks/stock_actions.py:1395`, `backend/app/tasks/stock_actions.py:1598`, `backend/app/tasks/stock_actions.py:1736`
+#### WR-02 — WARNING — A replay window shrinks when there was no request
 
-**Issue** Both collectors accumulate accepted pages and replay work in memory before saving. Their save guards use the same time budget as provider I/O and operate inside the cycle-wide timeout. When a later request consumes the remaining time, the command can lose all earlier accepted progress for that cycle. Repeating the same slow segment keeps consuming attempts from the same saved boundary even when earlier responses are consistently valid.
+**File** `backend/app/tasks/stock_actions.py:580`
 
-**Fix** Checkpoint accepted observations and their markers before further network work, or reserve a bounded portion of the cycle for persistence. Retain the current authority and lease checks during checkpointing. Use a mocked cycle where a later request exhausts its time and confirm the next cycle resumes after the last committed page or segment.
+**Related** `backend/app/services/alpaca_actions.py:591`, `backend/app/services/alpaca_actions.py:1239`, `backend/app/tasks/stock_actions.py:861`, `backend/app/tasks/stock_actions.py:1586`
+
+**Issue** Discovery can finish with insufficient time for replay cadence or for starting another request. The adapter returns `cycle_budget` before sending an SSE request. `_replay_progress` interprets that as evidence to halve the replay window. The new persistence reserve allows saving the narrower window. The next cycle needs more replay attempts even though the provider never received the expected interval. This can consume a scarce replay allowance during otherwise routine continuation.
+
+**Fix** Preserve the replay interval on pre-request time exhaustion. Reduce it only after an attempted replay reaches a relevant size or processing limit. Test a REST page that consumes the remaining request window and verify that the next cycle requests the original replay interval.
