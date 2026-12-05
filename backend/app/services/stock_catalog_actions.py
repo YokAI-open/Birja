@@ -14,6 +14,7 @@ from app.models.stock_catalog import (
     StockCatalogAlias,
     StockCatalogListing,
 )
+from app.services.dividend_source_evidence import ReviewedDividend, current_dividend_evidence
 from app.services.stock_admission import (
     CatalogActionPolicy,
     ProductAdmission,
@@ -47,6 +48,7 @@ class CatalogActionAuthority:
     is_fixture: bool = False
     aliases: tuple[CatalogActionAlias, ...] = ()
     ambiguous_symbols: frozenset[str] = frozenset()
+    dividend_evidence: tuple[ReviewedDividend, ...] = ()
 
     @property
     def known_symbols(self) -> frozenset[str]:
@@ -213,6 +215,21 @@ async def load_catalog_action_authority(
             [row.id, row.reviewed_at.isoformat(), row.fields, row.scope], sort_keys=True
         ).encode()
     ).hexdigest()
+    dividend_evidence = tuple(
+        item
+        for item in current_dividend_evidence(
+            row.scope.get("dividend_evidence"), reviewed_at=row.reviewed_at, at=at
+        )
+        if item.matches_listing(
+            binding.provider_asset_id,
+            binding.listing_exchange,
+            str(binding.catalog_id),
+            str(binding.listing_id),
+        )
+        and policy is not None
+        and item.symbol in policy.rest_symbols
+        and policy.history_start <= item.process_date <= policy.future_through
+    )
     return CatalogActionAuthority(
         binding,
         row.id,
@@ -225,6 +242,7 @@ async def load_catalog_action_authority(
         row.is_fixture,
         aliases,
         collisions,
+        dividend_evidence,
     )
 
 

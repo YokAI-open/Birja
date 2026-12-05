@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
-from pydantic import AwareDatetime, Field, SecretStr, StrictBool, TypeAdapter
+from pydantic import AwareDatetime, Field, SecretStr, StrictBool, TypeAdapter, model_validator
 from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
@@ -22,6 +22,7 @@ from sqlalchemy.orm import aliased
 from app.db.connection import database_connect_args
 from app.db.portfolio_migrate import require_migrator, require_source
 from app.models.stock_catalog import StockCatalogAdmission, StockCatalogAlias, StockCatalogListing
+from app.services.dividend_source_evidence import MAX_DIVIDEND_EVIDENCE, ReviewedDividend
 from app.services.stock_admission import catalog_action_policy
 from app.services.stock_catalog_classification import CatalogModel
 from app.services.stock_catalog_promotion import _REQUIRED_FIELDS, promote_catalog_instrument
@@ -130,6 +131,23 @@ class _CatalogActionsScope(_ExactListingScope):
     requests_per_minute: int = Field(ge=1, le=200)
     symbols_per_request: int = Field(ge=1, le=8)
     max_response_bytes: int = Field(ge=1, le=262144)
+    dividend_evidence: list[ReviewedDividend] = Field(
+        default_factory=list, max_length=MAX_DIVIDEND_EVIDENCE
+    )
+
+    @model_validator(mode="after")
+    def exact_dividend_issues(self) -> _CatalogActionsScope:
+        if len({item.provider_event_id for item in self.dividend_evidence}) != len(
+            self.dividend_evidence
+        ) or any(
+            item.provider_asset_id != self.provider_asset_id
+            or item.catalog_id != self.catalog_id
+            or item.listing_id != self.listing_id
+            or item.symbol not in self.rest_symbols
+            for item in self.dividend_evidence
+        ):
+            raise ValueError("Dividend evidence must match the unique reviewed issue and event")
+        return self
 
 
 _LISTING_SCOPES: dict[str, type[_ExactListingScope]] = {
@@ -393,7 +411,7 @@ async def _check_listing_scope(
     )
     if listing is None or mapping is None:
         raise CatalogPublishError("Admission listing or provider mapping is no longer current")
-    if row.artifact == "catalog_actions":
+    if isinstance(scope, _CatalogActionsScope):
         provider_symbol = mapping[0].target.provider_symbol
         policy = catalog_action_policy(row.scope)
         if (
@@ -404,6 +422,13 @@ async def _check_listing_scope(
             or policy.mutation_start > now
         ):
             raise CatalogPublishError("Admission action policy differs from the reviewed listing")
+        if any(
+            item.exchange != listing.listing_exchange
+            or not item.reviewed_at <= row.reviewed_at <= now < item.valid_until
+            or not policy.history_start <= item.process_date <= policy.future_through
+            for item in scope.dividend_evidence
+        ):
+            raise CatalogPublishError("Dividend evidence is outside the reviewed session or scope")
         former_symbols = set(policy.rest_symbols) - {provider_symbol, listing.ticker}
         if former_symbols:
             alias, prior = StockCatalogAlias, aliased(StockCatalogListing)

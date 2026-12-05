@@ -1,9 +1,17 @@
 from copy import deepcopy
+from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 from pydantic import ValidationError
 
+from app.services.dividend_source_evidence import (
+    DIVIDEND_EVIDENCE_FIELDS,
+    current_dividend_evidence,
+    featured_dividend_evidence,
+)
 from app.tasks.stock_catalog_import import _CatalogActionsScope
+from tests.test_stock_admission import NOW, action_admitted
 
 REVIEWED_DIVIDEND = {
     "provider_event_id": "74b0b51a-bc38-4a2d-84eb-363df900ce24",
@@ -63,6 +71,7 @@ def test_catalog_review_packet_can_carry_exact_ordinary_dividend_evidence():
     ("field", "value"),
     [
         ("due_bills", True),
+        ("due_bills", 0),
         ("currency", ""),
         ("rate", "1e-99"),
         ("rate", 0.5),
@@ -80,3 +89,52 @@ def test_catalog_review_packet_rejects_bad_terms_and_other_issue(field, value):
     scope["dividend_evidence"][0][field] = value
     with pytest.raises(ValidationError):
         _CatalogActionsScope.model_validate(scope)
+
+
+def test_current_review_is_event_scoped_and_excludes_expired_or_duplicate_evidence():
+    entry = deepcopy(REVIEWED_DIVIDEND)
+    entry.update(
+        reviewed_at=(NOW - timedelta(days=1)).isoformat(),
+        valid_until=(NOW + timedelta(days=1)).isoformat(),
+    )
+    duplicate = entry | {"provider_event_id": "74b0b51a-bc38-4a2d-84eb-363df900ce25"}
+    expired = REVIEWED_DIVIDEND | {"provider_event_id": "74b0b51a-bc38-4a2d-84eb-363df900ce26"}
+    records = [entry, expired, duplicate, duplicate | {"due_bills": True}, None]
+    current = current_dividend_evidence(records, reviewed_at=NOW, at=NOW)
+    assert tuple(item.provider_event_id for item in current) == (entry["provider_event_id"],)
+    assert not current_dividend_evidence(records * 30, reviewed_at=NOW, at=NOW)
+
+
+def test_featured_review_requires_current_account_and_exact_retained_fields():
+    authority = action_admitted()
+    entry = {
+        key: value
+        for key, value in REVIEWED_DIVIDEND.items()
+        if key
+        not in {
+            "catalog_id",
+            "listing_id",
+        }
+    }
+    entry.update(
+        symbol="AAPL",
+        exchange="XNAS",
+        reviewed_at=(NOW - timedelta(days=1)).isoformat(),
+        valid_until=(NOW + timedelta(days=1)).isoformat(),
+    )
+    selected = replace(
+        authority,
+        scope={**authority.scope, "dividend_evidence": [entry]},
+        allowed_fields=sorted(set(authority.allowed_fields) | DIVIDEND_EVIDENCE_FIELDS),
+    )
+    opts = {"account": "birja", "server": "birja", "at": NOW}
+    assert len(featured_dividend_evidence(selected, **opts)) == 1
+    assert not featured_dividend_evidence(selected, **(opts | {"account": "another"}))
+    for changed in (
+        replace(selected, derived_allowed=False),
+        replace(selected, retention_allowed=False),
+        replace(selected, valid_until=NOW),
+        replace(selected, scope={**selected.scope, "backup_restore": False}),
+        replace(selected, allowed_fields=authority.allowed_fields),
+    ):
+        assert not featured_dividend_evidence(changed, **opts)
