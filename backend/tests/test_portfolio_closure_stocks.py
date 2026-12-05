@@ -67,6 +67,17 @@ async def test_sold_out_multiple_stocks_successive_public_sibling_splits(strateg
             (api.uid, roots[1], 5, 50),
         ],
     )
+    # These synthetic pre-cutoff movements were added after the initial
+    # dividend snapshot. Prove the new owners before authorizing a sale.
+    async with scheduler(engine) as db:
+        entitlements = await actions.derive_dividend_entitlements(db, event_id)
+        assert any(
+            item.portfolio_id == int(zero)
+            and item.eligible_quantity == Decimal(1)
+            and item.state == "eligible"
+            for item in entitlements
+        )
+        await db.commit()
     sold = await trade(api, roots[0], stock=True, side="sell", quantity="2")
     assert sold.status_code == 201, sold.text
     zero_sale = await trade(api, zero, stock=True, side="sell", quantity="1")
