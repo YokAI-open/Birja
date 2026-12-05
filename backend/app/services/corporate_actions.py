@@ -11,7 +11,7 @@ import re
 from dataclasses import asdict, dataclass, fields
 from datetime import date, datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
 from sqlalchemy import (
@@ -21,6 +21,7 @@ from sqlalchemy import (
     exists,
     func,
     literal,
+    or_,
     select,
     text,
     true,
@@ -1342,6 +1343,7 @@ async def _completed_dividend_scope(
         or marker.get("checked_at") != state.checked_at.isoformat()
         or not _sweep_key(marker.get("known_sweep_key"))
         or not _sweep_key(marker.get("policy_key"))
+        or stage.get("policy_key") != marker.get("policy_key")
     ):
         return False
     replay = marker.get("replay")
@@ -1368,7 +1370,7 @@ async def _completed_dividend_scope(
         state.coverage_start,
         segment_days,
     )
-    return bool(policy == stage.get("policy_key") == marker["policy_key"])
+    return policy == stage.get("policy_key")
 
 
 async def current_dividend_revision(
@@ -1497,23 +1499,36 @@ async def current_dividend_revision(
     )
     if not _sweep_key(key) or state.checked_at is None:
         return False
-    return bool(
-        await db.scalar(
-            select(StockActionObservation.id)
-            .where(
-                StockActionObservation.event_id == revision.event_id,
-                StockActionObservation.revision_id == revision.id,
-                StockActionObservation.source_id == source.id,
-                StockActionObservation.source_kind == "rest",
-                StockActionObservation.mutation_id.is_(None),
-                StockActionObservation.admission_generation == generation,
-                StockActionObservation.cycle_id == key,
-                StockActionObservation.observed_at > revision.observed_at,
-                StockActionObservation.observed_at <= state.checked_at,
-            )
-            .limit(1)
-        )
+    return bool(await _revision_observation(db, revision, state, known_sweep=key))
+
+
+async def _revision_observation(
+    db: AsyncSession,
+    revision: StockActionRevision,
+    state: StockActionState,
+    *,
+    known_sweep: str | None,
+) -> int | None:
+    if state.checked_at is None:
+        return None
+    observation = StockActionObservation
+    query = select(observation.id).where(
+        observation.event_id == revision.event_id,
+        observation.revision_id == revision.id,
+        observation.source_id == revision.source_id,
+        observation.admission_generation == state.admission_generation,
+        observation.observed_at <= state.checked_at,
     )
+    if known_sweep is None:
+        query = query.where(observation.source_kind.in_(("rest", "replay")))
+    else:
+        query = query.where(
+            observation.source_kind == "rest",
+            observation.mutation_id.is_(None),
+            observation.cycle_id == known_sweep,
+            observation.observed_at > revision.observed_at,
+        )
+    return cast(int | None, await db.scalar(query.order_by(observation.id.desc()).limit(1)))
 
 
 async def _verified_dividend_history(
@@ -1551,6 +1566,42 @@ async def _verified_dividend_history(
             historical=historical,
         )
     )
+
+
+async def _dividend_cutoff_units(
+    db: AsyncSession, coin_id: int, action: NormalizedAction, cutoff: CutoffEvidence
+) -> tuple[int, bool]:
+    applications = list(
+        (
+            await db.scalars(
+                select(StockSplitApplication)
+                .where(StockSplitApplication.coin_id == coin_id)
+                .order_by(StockSplitApplication.new_unit_epoch)
+            )
+        ).all()
+    )
+    units = sum(application.cutoff < cutoff.cutoff for application in applications)
+    boundary = [application for application in applications if application.cutoff == cutoff.cutoff]
+    if bool(boundary) != bool(action.same_boundary_split):
+        return units, False
+    if boundary and action.units == "post_split" and action.economic_order == 2:
+        units = boundary[0].new_unit_epoch
+    unresolved = await db.scalar(
+        select(StockActionRevision.id)
+        .join(StockActionEvent, StockActionEvent.current_revision_id == StockActionRevision.id)
+        .where(
+            StockActionEvent.coin_id == coin_id,
+            StockActionRevision.classification == "supported_forward_split",
+            StockActionRevision.verified_cutoff <= cutoff.cutoff,
+            ~exists(
+                select(StockSplitApplication.id).where(
+                    StockSplitApplication.economic_event_id == StockActionEvent.id
+                )
+            ),
+        )
+        .limit(1)
+    )
+    return units, unresolved is None
 
 
 async def derive_dividend_entitlements(
@@ -1650,15 +1701,6 @@ async def derive_dividend_entitlements(
         ).scalars()
     )
     await db.refresh(state)
-    applications = list(
-        (
-            await db.execute(
-                select(StockSplitApplication)
-                .where(StockSplitApplication.coin_id == event.coin_id)
-                .order_by(StockSplitApplication.new_unit_epoch)
-            )
-        ).scalars()
-    )
     now = await _clock(db)
     verified = cutoff is not None and await _verified_dividend_history(
         db,
@@ -1675,36 +1717,8 @@ async def derive_dividend_entitlements(
     )
     units = 0
     if cutoff is not None:
-        units = sum(a.cutoff < cutoff.cutoff for a in applications)
-        boundary = [a for a in applications if a.cutoff == cutoff.cutoff]
-        if boundary:
-            if not action.same_boundary_split:
-                verified = False
-            elif action.units == "post_split" and action.economic_order == 2:
-                units = boundary[0].new_unit_epoch
-        elif action.same_boundary_split:
-            verified = False
-        unresolved_split = (
-            await db.execute(
-                select(StockActionRevision.id)
-                .join(
-                    StockActionEvent, StockActionEvent.current_revision_id == StockActionRevision.id
-                )
-                .where(
-                    StockActionEvent.coin_id == event.coin_id,
-                    StockActionRevision.classification == "supported_forward_split",
-                    StockActionRevision.verified_cutoff <= cutoff.cutoff,
-                    ~exists(
-                        select(StockSplitApplication.id).where(
-                            StockSplitApplication.economic_event_id == StockActionEvent.id
-                        )
-                    ),
-                )
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-        if unresolved_split is not None:
-            verified = False
+        units, units_verified = await _dividend_cutoff_units(db, event.coin_id, action, cutoff)
+        verified = verified and units_verified
     if classification != "cancelled" and not verified:
         classification = "held"
     quantities = {}
@@ -1772,28 +1786,32 @@ async def derive_dividend_entitlements(
         db.add(existing)
         await db.flush()
         result.append(_snapshot(existing))
+    if catalog is not None and not await _check_catalog_action(
+        db, catalog, state=state if verified else None
+    ):
+        raise ActionHeld("monitor_unavailable")
     if (
         verified
         and cutoff is not None
-        and not await _verified_dividend_history(
-            db,
-            revision,
-            action,
-            cutoff,
-            state,
-            await _clock(db),
-            evidence=evidence,
-            mapping=mapping,
-            catalog=catalog,
-            account=account,
-            server=server,
+        and (
+            await persistent_action_holds(db, state.coin_id)
+            or not await current_dividend_revision(
+                db,
+                revision,
+                action,
+                cutoff,
+                state,
+                await _clock(db),
+                evidence=evidence,
+                mapping=mapping,
+                catalog=catalog,
+                account=account,
+                server=server,
+            )
         )
     ):
         raise ActionHeld("dividend_proof_changed")
-    if catalog is not None:
-        if not await _check_catalog_action(db, catalog, state=state if verified else None):
-            raise ActionHeld("monitor_unavailable")
-    else:
+    if catalog is None:
         await _authority(db, evidence, account=account, server=server)
         await _guard(
             db,
@@ -1807,3 +1825,270 @@ async def derive_dividend_entitlements(
             expected_monitor=state if verified else None,
         )
     return tuple(result)
+
+
+@dataclass(frozen=True)
+class DividendLaunchProof:
+    event_id: int
+    source_id: int
+    provider_event_id: str
+    account: str
+    server: str
+    coin_id: int
+    provider_asset_id: str
+    catalog_id: int | None
+    listing_id: int | None
+    revision_id: int
+    revision_fingerprint: str
+    observation_id: int
+    admission_generation: int
+    calendar_generation: int
+    monitoring_epoch: int
+    current_unit_epoch: int
+    scope_key: str
+    known_sweep_key: str
+    effective_expiry: datetime
+    cutoff: CutoffEvidence
+    payable_date: date
+    rate: Decimal
+
+
+@dataclass(frozen=True)
+class DividendLaunchEligibility:
+    status: Literal["held", "forecast", "launch_excluded", "verified_empty", "verified"]
+    reason: str
+    payable_date: date | None = None
+    cutoff: CutoffEvidence | None = None
+    proof: DividendLaunchProof | None = None
+    candidates: tuple[EntitlementSnapshot, ...] = ()
+
+
+async def _launch_proof(
+    db: AsyncSession,
+    event_id: int,
+    *,
+    account: str,
+    server: str,
+    catalog: CatalogActionAuthority | None,
+) -> tuple[DividendLaunchProof, NormalizedAction, bool] | None:
+    event = await db.get(StockActionEvent, event_id, populate_existing=True)
+    if event is None or event.current_revision_id is None:
+        return None
+    revision = await db.get(StockActionRevision, event.current_revision_id, populate_existing=True)
+    state = await db.get(StockActionState, event.coin_id, populate_existing=True)
+    if revision is None or state is None or state.valid_until is None:
+        return None
+    action = _action(revision)
+    if action.event_type != "cash_dividend" or action.payable_date is None or action.rate is None:
+        return None
+    evidence: ProductAdmission | None = None
+    mapping: StockMapping | None = None
+    if catalog is None:
+        evidence = await _authority(db, account=account, server=server)
+        mapping = await _mapping(db, event.coin_id)
+        calendar = await _load_admission(db, "calendar")
+        exchange = mapping.listing_exchange
+        asset = mapping.provider_asset_id
+    else:
+        if (account, server) != (catalog.binding.account, catalog.binding.server):
+            return None
+        calendar = catalog.calendar
+        exchange = catalog.binding.listing_exchange
+        asset = catalog.binding.provider_asset_id
+    now = await _clock(db)
+    cutoff = dividend_cutoff(
+        action,
+        exchange,
+        now,
+        calendar,
+        account=account,
+        server=server,
+        catalog_symbol=catalog.ticker if catalog is not None else None,
+    )
+    if cutoff is None or asset is None:
+        return None
+    historical = cutoff.cutoff <= now
+    if not await _verified_dividend_history(
+        db,
+        revision,
+        action,
+        cutoff,
+        state,
+        now,
+        evidence=evidence,
+        mapping=mapping,
+        catalog=catalog,
+        account=account,
+        server=server,
+        require_completed=True,
+        historical=historical,
+    ):
+        return None
+    source = await db.get(StockActionSource, revision.source_id)
+    if source is None:
+        return None
+    review = _review_of_dividend(
+        action,
+        source.provider_event_id,
+        now,
+        evidence=evidence,
+        mapping=mapping,
+        catalog=catalog,
+        account=account,
+        server=server,
+    )
+    if review is None:
+        return None
+
+    marker = cast(dict[str, Any], state.staged_continuation)["last_completed"]
+    sweep_key = cast(str, marker["known_sweep_key"])
+    revision_current = revision.admission_generation == state.admission_generation and (
+        catalog is None or _current_catalog_revision(revision, catalog)
+    )
+    direct = (
+        revision_current
+        and (review.evidence_ref, review.evidence_digest)
+        == (action.dividend_evidence_ref, action.dividend_evidence_digest)
+        and action.dividend_evidence_valid_until is not None
+        and now < action.dividend_evidence_valid_until <= review.valid_until
+    )
+    observation_id = await _revision_observation(
+        db, revision, state, known_sweep=None if direct else sweep_key
+    )
+    if observation_id is None:
+        return None
+    expiry = min(
+        state.valid_until,
+        cast(datetime, action.dividend_evidence_valid_until) if direct else review.valid_until,
+    )
+    return (
+        DividendLaunchProof(
+            event_id=event.id,
+            source_id=source.id,
+            provider_event_id=source.provider_event_id,
+            account=account,
+            server=server,
+            coin_id=event.coin_id,
+            provider_asset_id=asset,
+            catalog_id=catalog.binding.catalog_id if catalog is not None else None,
+            listing_id=catalog.binding.listing_id if catalog is not None else None,
+            revision_id=revision.id,
+            revision_fingerprint=revision.fingerprint,
+            observation_id=observation_id,
+            admission_generation=state.admission_generation,
+            calendar_generation=cutoff.calendar_generation,
+            monitoring_epoch=state.epoch,
+            current_unit_epoch=state.unit_epoch,
+            scope_key=marker["policy_key"],
+            known_sweep_key=sweep_key,
+            effective_expiry=expiry,
+            cutoff=cutoff,
+            payable_date=action.payable_date,
+            rate=action.rate,
+        ),
+        action,
+        historical,
+    )
+
+
+async def _launch_snapshots(
+    db: AsyncSession, proof: DividendLaunchProof, action: NormalizedAction
+) -> tuple[EntitlementSnapshot, ...] | None:
+    units, proved = await _dividend_cutoff_units(db, proof.coin_id, action, proof.cutoff)
+    if not proved:
+        return None
+    roots = set(
+        (
+            await db.scalars(
+                select(Account.id).where(
+                    Account.closed_at.is_(None),
+                    or_(
+                        exists().where(
+                            StockOwnershipMovement.portfolio_id == Account.id,
+                            StockOwnershipMovement.coin_id == proof.coin_id,
+                        ),
+                        exists().where(
+                            Holding.portfolio_id == Account.id, Holding.coin_id == proof.coin_id
+                        ),
+                        exists().where(
+                            StockDividendEntitlement.portfolio_id == Account.id,
+                            StockDividendEntitlement.event_id == proof.event_id,
+                        ),
+                    ),
+                )
+            )
+        ).all()
+    )
+    snapshots = await latest_verified_entitlements(db, proof.event_id)
+    if roots != {snapshot.portfolio_id for snapshot in snapshots}:
+        return None
+    for snapshot in snapshots:
+        quantity = await reconstruct_stock_quantity(
+            db, snapshot.portfolio_id, proof.coin_id, proof.cutoff, units
+        )
+        if (
+            snapshot.revision_id != proof.revision_id
+            or snapshot.cutoff != proof.cutoff.cutoff
+            or snapshot.cutoff_rule != proof.cutoff.rule
+            or snapshot.units_basis != f"unit_epoch:{units}"
+            or snapshot.unit_epoch != units
+            or snapshot.eligible_quantity != quantity.quantity
+            or snapshot.last_movement_sequence != quantity.last_movement_sequence
+        ):
+            return None
+    return tuple(snapshot for snapshot in snapshots if snapshot.eligible_quantity > 0)
+
+
+async def dividend_launch_eligibility(
+    db: AsyncSession,
+    event_id: int,
+    *,
+    launch_date: date | None,
+    account: str = "birja",
+    server: str = "birja",
+    catalog: CatalogActionAuthority | None = None,
+) -> DividendLaunchEligibility:
+    """Project launch eligibility within a caller-owned transaction."""
+    if type(launch_date) is not date:
+        return DividendLaunchEligibility("held", "launch_date_required")
+    event = await db.get(StockActionEvent, event_id, populate_existing=True)
+    if event is None:
+        return DividendLaunchEligibility("held", "unknown_event")
+    try:
+        await _action_gate(db, event.coin_id, catalog)
+        await db.execute(
+            text("SELECT public.lock_stock_portfolio_roots(:coin)"), {"coin": event.coin_id}
+        )
+        scope = {"account": account, "server": server}
+        result = await _launch_proof(db, event_id, catalog=catalog, **scope)
+        if result is None:
+            return DividendLaunchEligibility("held", "source_proof_unavailable")
+        proof, action, historical = result
+        if not historical:
+            return DividendLaunchEligibility(
+                "forecast", "cutoff_future", proof.payable_date, proof.cutoff
+            )
+        if proof.payable_date < launch_date:
+            return DividendLaunchEligibility(
+                "launch_excluded", "payable_before_launch", proof.payable_date, proof.cutoff
+            )
+        candidates = await _launch_snapshots(db, proof, action)
+        if candidates is None:
+            return DividendLaunchEligibility(
+                "held", "historical_snapshot_unavailable", proof.payable_date, proof.cutoff
+            )
+        latest = await _launch_proof(db, event_id, catalog=catalog, **scope)
+        if latest is None or latest[0] != proof:
+            return DividendLaunchEligibility(
+                "held", "source_proof_changed", proof.payable_date, proof.cutoff
+            )
+    except ActionHeld, OwnershipHeld:
+        return DividendLaunchEligibility("held", "scope_or_ownership_unavailable")
+    return DividendLaunchEligibility(
+        "verified" if candidates else "verified_empty",
+        "eligible" if candidates else "no_eligible_shares",
+        proof.payable_date,
+        proof.cutoff,
+        proof,
+        candidates,
+    )
