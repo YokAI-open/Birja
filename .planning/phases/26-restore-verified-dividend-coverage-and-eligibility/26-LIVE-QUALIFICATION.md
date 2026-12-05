@@ -48,4 +48,27 @@ manifest is pending those inputs. The command limits the campaign to
 15 minutes, 24 combined attempts, eight per cycle and four replay attempts,
 subject to any lower currently admitted limit. [Qualification command and contract](26-03-SUMMARY.md#qualification-handoff)
 
+## Renewal recheck on December 5
+
+The operator located the retained renewal tooling and the November 25
+owner attestation and measured provider receipt. The previous packet
+builder limits local validity to the reviewed rights window and the recent
+official directory material. The paper account returned HTTP 200 on a
+read-only status check and reported active, unblocked access. The live
+Birja scheduler matched the existing deployment and sole-owner scope.
+[Prior scope and provider receipt](../21-verify-release-and-activate-stock-trading/21-LIVE-QUALIFICATION.md)
+
+The public reference refresh stopped at the NYSE request. The Nasdaq and
+CAT files independently validated for December 4 in New York. The matching
+NYSE production file returned HTTP 404. The official index listed
+`NYSESymbolMapping_20261205.txt`, which validated for its own date. The
+same-date reference check remains pending. [NYSE production index](https://ftp.nyse.com/NYSESymbolMapping/)
+
+The deployed `ad67c34` scheduler runs both ingestion and cash posting under
+its enabled stock-actions setting. It lacks the Phase 26 independent
+posting switch. The reviewed renewal remains scoped to isolated qualification
+until the launch-date policy and cash authority are available in the
+deployment. This recheck used one account status read and zero
+corporate-action data requests. No new grant was applied.
+
 Production deployment and cash activation belong to Phase 27.

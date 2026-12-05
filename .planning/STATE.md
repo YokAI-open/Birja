@@ -6,8 +6,8 @@ current_phase: 26
 current_phase_name: Restore verified dividend coverage and eligibility
 status: verifying
 stopped_at: Phase 26 local checks passed and live qualification is pending
-last_updated: "2026-12-05T12:06:16Z"
-last_activity: 2026-12-05 -- Phase 26 verified exact local coverage and seven recovery stages
+last_updated: "2026-12-05T14:58:01Z"
+last_activity: 2026-12-05 -- Rechecked the existing stock account and source windows for renewal
 progress:
   total_phases: 2
   completed_phases: 0
@@ -34,7 +34,7 @@ Current Phase Name: Restore verified dividend coverage and eligibility
 Total Phases: 2
 Plan: 26-06 live qualification, 5 of 6 plans verified
 Status: Awaiting current live source evidence
-Last activity: 2026-12-05 -- Wave 4 candidate passed local tests, coverage and recovery
+Last activity: 2026-12-05 -- Active paper account verified and same-date reference renewal blocked
 
 Progress: 83% [████████░░]
 
@@ -78,6 +78,12 @@ reference grants and a guarded restore failure in the first renewal
 attempt. A later restore succeeded. Current attribution of the underlying
 failure and a live source run remain pending. The launch date awaits
 Phase 27 production configuration. [Project baseline](PROJECT.md#current-milestone-v16-live-stock-dividends)
+
+The renewal recheck verified the existing paper account and sole-owner
+scope. The matching NYSE December 4 file returned HTTP 404. Nasdaq and
+CAT validated for December 4 while the published NYSE file validated for
+December 5. The deployed scheduler combines collection and posting under
+one enable flag. [Renewal recheck](phases/26-restore-verified-dividend-coverage-and-eligibility/26-LIVE-QUALIFICATION.md#renewal-recheck-on-december-5)
 
 ## Carried Context
 
