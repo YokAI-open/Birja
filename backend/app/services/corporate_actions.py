@@ -7,6 +7,7 @@ completeness supplies observations, never monitoring authority or permission.
 
 import hashlib
 import json
+import re
 from dataclasses import asdict, dataclass, fields
 from datetime import date, datetime
 from decimal import Decimal
@@ -55,6 +56,7 @@ from app.services.corporate_action_rules import (
     dividend_cutoff,
     plan_forward_split,
 )
+from app.services.dividend_source_evidence import ReviewedDividend, featured_dividend_evidence
 from app.services.stock_admission import ProductAdmission, evaluate_admission
 from app.services.stock_ownership import (
     OwnershipHeld,
@@ -69,7 +71,7 @@ from app.services.stock_ownership import (
 )
 from app.services.stock_quote_rules import StockMapping, utc, verified_mapping
 from app.services.stock_quotes import load_stock_catalog
-from app.services.stock_sessions import build_sessions
+from app.services.stock_sessions import EXCHANGES, build_sessions
 
 if TYPE_CHECKING:
     from app.services.stock_catalog_actions import CatalogActionAuthority
@@ -176,6 +178,93 @@ def _current_catalog_revision(
         and terms.get("provider_asset_id") == binding.provider_asset_id
         and terms.get("symbol") == catalog.ticker
     )
+
+
+_REVIEWED_TERMS = (
+    "process_date",
+    "ex_date",
+    "record_date",
+    "payable_date",
+    "rate",
+    "currency",
+    "subtype",
+    "foreign",
+    "special",
+    "due_bills",
+)
+
+
+def _review_of_dividend(
+    action: NormalizedAction,
+    provider_id: str,
+    at: datetime,
+    *,
+    evidence: ProductAdmission | None,
+    mapping: StockMapping | None,
+    catalog: CatalogActionAuthority | None,
+    account: str,
+    server: str,
+) -> ReviewedDividend | None:
+    issue: tuple[str | None, str, str | None, str | None]
+    if catalog is not None:
+        from app.services.stock_catalog_actions import matches_catalog_action_symbol
+
+        binding = catalog.binding
+        issue = (
+            binding.provider_asset_id,
+            EXCHANGES.get(binding.listing_exchange, ""),
+            str(binding.catalog_id),
+            str(binding.listing_id),
+        )
+        reviews = tuple(
+            item
+            for item in catalog.dividend_evidence
+            if matches_catalog_action_symbol(
+                catalog,
+                item.symbol,
+                action.process_date,
+                at,
+                corroborated=bool(item.cusip or item.isin),
+            )
+        )
+    elif evidence is not None and mapping is not None and verified_mapping(mapping, at):
+        issue = (mapping.provider_asset_id, EXCHANGES.get(mapping.listing_exchange, ""), None, None)
+        reviews = tuple(
+            item
+            for item in featured_dividend_evidence(evidence, at=at, account=account, server=server)
+            if item.symbol == mapping.symbol
+        )
+    else:
+        return None
+    return next(
+        (
+            item
+            for item in reviews
+            if item.provider_event_id == provider_id
+            and item.matches_listing(*issue)
+            and at < item.valid_until
+            and all(getattr(item, field) == getattr(action, field) for field in _REVIEWED_TERMS)
+        ),
+        None,
+    )
+
+
+def _same_dividend_economics(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    """Keep the original issue, listing and recorded terms when only evidence is renewed."""
+    excluded = {"catalog_admission_id", "ingest_hold", "rate"}
+    return Decimal(before["rate"]) == Decimal(after["rate"]) and {
+        key: value
+        for key, value in before.items()
+        if key not in excluded and not key.startswith("dividend_evidence_")
+    } == {
+        key: value
+        for key, value in after.items()
+        if key not in excluded and not key.startswith("dividend_evidence_")
+    }
+
+
+def _sweep_key(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) is not None
 
 
 async def _load_admission(db: AsyncSession, product: str) -> ProductAdmission | None:
@@ -387,6 +476,7 @@ async def persist_action_batch(
     account: str = "birja",
     server: str = "birja",
     catalog: CatalogActionAuthority | None = None,
+    known_sweep_key: str | None = None,
 ) -> tuple[PersistedAction, ...]:
     if (
         not isinstance(batch, ActionBatch)
@@ -394,6 +484,11 @@ async def persist_action_batch(
         or len(batch.coverage) > 1024
     ):
         raise ActionHeld("invalid_batch")
+    if known_sweep_key is not None and (
+        not _sweep_key(known_sweep_key)
+        or not any(fragment.kind == "known_id" for fragment in batch.coverage)
+    ):
+        raise ActionHeld("invalid_known_id_proof")
     cids = {row.action.coin_id for row in batch.observations}
     missing = []
     for coverage in batch.coverage:
@@ -477,6 +572,8 @@ async def persist_action_batch(
                     "catalog_admission_id": str(generation),
                 }
             )
+        elif action.dividend_evidence_ref is not None and mapping is not None:
+            terms["provider_asset_id"] = mapping.provider_asset_id
         catalog_symbol = symbol if catalog is not None else None
         classification = classify_action(action, catalog_symbol=catalog_symbol)
         kind, reason = classification.kind, classification.reason
@@ -516,6 +613,28 @@ async def persist_action_batch(
                 verified_cutoff = None
             if verified_cutoff is None:
                 kind, reason = "uncertain", "conflicting"
+        review = None
+        if kind == "supported_dividend" and action.dividend_evidence_ref is not None:
+            review = _review_of_dividend(
+                action,
+                action.provider_event_id,
+                now,
+                evidence=evidence,
+                mapping=mapping,
+                catalog=catalog,
+                account=account,
+                server=server,
+            )
+            if (
+                review is None
+                or review.evidence_ref != action.dividend_evidence_ref
+                or review.evidence_digest != action.dividend_evidence_digest
+                or action.dividend_evidence_valid_until is None
+                or not now < action.dividend_evidence_valid_until <= review.valid_until
+            ):
+                kind, reason = "uncertain", "conflicting"
+                review = None
+                terms["ingest_hold"] = "dividend_evidence_unavailable"
         if source is None:
             candidates = (
                 (
@@ -593,7 +712,12 @@ async def persist_action_batch(
                         k: v for k, v in recorded.normalized_terms.items() if k != "ingest_hold"
                     }
                     if recorded_terms != terms and not (
-                        catalog is not None and _same_catalog_terms(recorded_terms, terms)
+                        catalog is not None
+                        and _same_catalog_terms(recorded_terms, terms)
+                        or kind == recorded.classification == "supported_dividend"
+                        and review is not None
+                        and recorded.verified_cutoff == verified_cutoff
+                        and _same_dividend_economics(recorded_terms, terms)
                     ):
                         raise ActionHeld("mutation_conflict")
                     results.append(
@@ -607,11 +731,67 @@ async def persist_action_batch(
             if event.current_revision_id
             else None
         )
+        if (
+            previous is not None
+            and kind == "supported_dividend"
+            and review is not None
+            and previous.normalized_terms.get("dividend_evidence_ref") is not None
+            and any(
+                previous.normalized_terms.get(field) is not None
+                and previous.normalized_terms[field] != terms.get(field)
+                for field in ("catalog_id", "listing_id", "provider_asset_id")
+            )
+        ):
+            kind, reason = "uncertain", "identity_change"
+            review = None
+            terms["ingest_hold"] = "dividend_identity_changed"
         fingerprint = _digest(terms)
         identical = (
             previous is not None
             and {k: v for k, v in previous.normalized_terms.items() if k != "ingest_hold"} == terms
         )
+        renewed_unchanged = (
+            previous is not None
+            and previous.source_id == source.id
+            and review is not None
+            and previous.classification == "supported_dividend"
+            and previous.verified_cutoff == verified_cutoff
+            and _same_dividend_economics(previous.normalized_terms, terms)
+        )
+        if renewed_unchanged:
+            identical = True
+        cycle_id = None
+        if (
+            known_sweep_key is not None
+            and renewed_unchanged
+            and previous is not None
+            and previous.observed_at < action.observed_at
+            and observation.mutation == "snapshot"
+            and observation.cursor is None
+            and any(
+                fragment.kind == "known_id"
+                and fragment.start == fragment.end == action.provider_event_id
+                and fragment.complete
+                for fragment in batch.coverage
+            )
+        ):
+            cycle_id = known_sweep_key
+            found = await db.scalar(
+                select(StockActionObservation.id)
+                .where(
+                    StockActionObservation.source_id == source.id,
+                    StockActionObservation.revision_id == previous.id,
+                    StockActionObservation.admission_generation == generation,
+                    StockActionObservation.cycle_id == cycle_id,
+                    StockActionObservation.source_kind == "rest",
+                )
+                .limit(1)
+            )
+            if found is not None:
+                results.append(
+                    PersistedAction(event.id, previous.id, previous.classification, previous.reason)
+                )
+                continue
         applied = None
         if not identical:
             applied = (
@@ -720,7 +900,7 @@ async def persist_action_batch(
                 observed_at=action.observed_at,
                 admission_generation=generation,
                 source_kind="replay" if observation.mutation != "snapshot" else "rest",
-                cycle_id=str(uuid4()),
+                cycle_id=cycle_id or str(uuid4()),
             )
         )
         results.append(
@@ -1115,6 +1295,133 @@ async def latest_verified_entitlements(
     return tuple(result)
 
 
+async def current_dividend_revision(
+    db: AsyncSession,
+    revision: StockActionRevision,
+    action: NormalizedAction,
+    cutoff: CutoffEvidence,
+    state: StockActionState,
+    at: datetime,
+    *,
+    evidence: ProductAdmission | None,
+    mapping: StockMapping | None,
+    catalog: CatalogActionAuthority | None,
+    account: str,
+    server: str,
+) -> bool:
+    """Prove current rights for the exact revision without rewriting its economic history."""
+    generation = (
+        catalog.admission_id if catalog is not None else evidence.generation if evidence else None
+    )
+    if (
+        revision.classification != "supported_dividend"
+        or cutoff.cutoff > at
+        or state.admission_generation != generation
+        or state.health != "current"
+        or state.valid_until is None
+        or at >= state.valid_until
+        or state.covered_until is None
+        or cutoff.cutoff > state.covered_until
+    ):
+        return False
+    revision_current = revision.admission_generation == generation and (
+        catalog is None or _current_catalog_revision(revision, catalog)
+    )
+    if action.dividend_evidence_ref is None:
+        # Retained internal and catalog fixture proof precedes reviewed wire terms.
+        return revision_current and (catalog is None or cutoff.cutoff == revision.verified_cutoff)
+    terms = revision.normalized_terms
+    if (
+        cutoff.cutoff != revision.verified_cutoff
+        or state.coverage_start is None
+        or state.covered_until is None
+        or not state.coverage_start <= cutoff.cutoff <= state.covered_until
+        or (
+            catalog is None
+            and (mapping is None or terms.get("provider_asset_id") != mapping.provider_asset_id)
+        )
+        or (
+            catalog is not None
+            and (
+                terms.get("catalog_id"),
+                terms.get("listing_id"),
+                terms.get("provider_asset_id"),
+                action.symbol,
+            )
+            != (
+                str(catalog.binding.catalog_id),
+                str(catalog.binding.listing_id),
+                catalog.binding.provider_asset_id,
+                catalog.ticker,
+            )
+        )
+    ):
+        return False
+    source = await db.get(StockActionSource, revision.source_id)
+    if source is None or (source.event_id, source.provider, source.product) != (
+        revision.event_id,
+        "alpaca",
+        "actions",
+    ):
+        return False
+    review = _review_of_dividend(
+        action,
+        source.provider_event_id,
+        at,
+        evidence=evidence,
+        mapping=mapping,
+        catalog=catalog,
+        account=account,
+        server=server,
+    )
+    if review is None:
+        return False
+    if catalog is None:
+        reference = await _load_admission(db, "reference")
+        if not all(
+            evaluate_admission(
+                reference, "reference", purpose, at, account=account, server=server
+            ).allowed
+            for purpose in ("collection", "derived", "retention")
+        ):
+            return False
+    if (
+        revision_current
+        and (review.evidence_ref, review.evidence_digest)
+        == (action.dividend_evidence_ref, action.dividend_evidence_digest)
+        and action.dividend_evidence_valid_until is not None
+        and at < action.dividend_evidence_valid_until <= review.valid_until
+    ):
+        return True
+    stage = state.staged_continuation or {}
+    completed = stage.get("last_completed")
+    key = (
+        completed.get("known_sweep_key")
+        if isinstance(completed, dict)
+        and completed.get("calendar_generation") == cutoff.calendar_generation
+        else None
+    )
+    if not _sweep_key(key) or state.checked_at is None:
+        return False
+    return bool(
+        await db.scalar(
+            select(StockActionObservation.id)
+            .where(
+                StockActionObservation.event_id == revision.event_id,
+                StockActionObservation.revision_id == revision.id,
+                StockActionObservation.source_id == source.id,
+                StockActionObservation.source_kind == "rest",
+                StockActionObservation.mutation_id.is_(None),
+                StockActionObservation.admission_generation == generation,
+                StockActionObservation.cycle_id == key,
+                StockActionObservation.observed_at > revision.observed_at,
+                StockActionObservation.observed_at <= state.checked_at,
+            )
+            .limit(1)
+        )
+    )
+
+
 async def derive_dividend_entitlements(
     db: AsyncSession,
     event_id: int,
@@ -1232,11 +1539,23 @@ async def derive_dividend_entitlements(
         and state.covered_until is not None
         and cutoff.cutoff <= state.covered_until
         and not await persistent_action_holds(db, event.coin_id)
+        and await current_dividend_revision(
+            db,
+            revision,
+            action,
+            cutoff,
+            state,
+            now,
+            evidence=evidence,
+            mapping=mapping,
+            catalog=catalog,
+            account=account,
+            server=server,
+        )
     )
     if catalog is not None:
         verified = (
             verified
-            and _current_catalog_revision(revision, catalog)
             and cutoff is not None
             and cutoff.cutoff == revision.verified_cutoff
             and await _check_catalog_action(db, catalog, state=state)
@@ -1340,6 +1659,24 @@ async def derive_dividend_entitlements(
         db.add(existing)
         await db.flush()
         result.append(_snapshot(existing))
+    if (
+        verified
+        and cutoff is not None
+        and not await current_dividend_revision(
+            db,
+            revision,
+            action,
+            cutoff,
+            state,
+            await _clock(db),
+            evidence=evidence,
+            mapping=mapping,
+            catalog=catalog,
+            account=account,
+            server=server,
+        )
+    ):
+        raise ActionHeld("dividend_proof_changed")
     if catalog is not None:
         if not await _check_catalog_action(db, catalog, state=state if verified else None):
             raise ActionHeld("monitor_unavailable")

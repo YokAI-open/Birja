@@ -364,6 +364,15 @@ async def test_reviewed_dividend_resolution_preserves_hold_history(scoped_action
                 with pytest.raises(ValueError, match="unsupported reconciliation"):
                     await reconcile(db, request, account="birja", server="birja")
             else:
+                too_late = request.model_copy(
+                    update={
+                        "evidence": request.evidence.model_copy(
+                            update={"review_valid_until": case.lease + timedelta(seconds=1)}
+                        )
+                    }
+                )
+                with pytest.raises(ValueError, match="dividend evidence unavailable"):
+                    await reconcile(db, too_late, account="birja", server="birja")
                 decision = await reconcile(db, request, account="birja", server="birja")
                 assert decision > 0
                 assert not await persistent_action_holds(db, action.coin_id)
@@ -540,6 +549,9 @@ async def test_featured_dividend_renewal_requires_current_completed_exact_rechec
                 ),
             ),
         )
+        for invalid_batch, invalid_key in ((positive, "short"), (snapshot(observation), sweep)):
+            with pytest.raises(ActionHeld, match="invalid_known_id_proof"):
+                await persist_action_batch(db, invalid_batch, renewed, known_sweep_key=invalid_key)
         assert (await persist_action_batch(db, positive, renewed, known_sweep_key=sweep)) == (
             original,
         )
@@ -556,18 +568,18 @@ async def test_featured_dividend_renewal_requires_current_completed_exact_rechec
         cutoff = corporate_actions.CutoffEvidence(
             case.cutoff, "NASDAQ", action.ex_date, 4, "synthetic"
         )
-        for key in (None, "0" * 64, sweep):
+        for key, calendar_generation in ((None, 4), ("0" * 64, 4), (sweep, 5), (sweep, 4)):
             state.staged_continuation = {
                 "last_completed": {
                     "known_sweep_key": key,
-                    "calendar_generation": cutoff.calendar_generation,
+                    "calendar_generation": calendar_generation,
                 },
             }
             assert (
                 await corporate_actions.current_dividend_revision(
                     db, current, action, cutoff, state, datetime.now(UTC), **scope
                 )
-            ) is (key == sweep)
+            ) is (key == sweep and calendar_generation == cutoff.calendar_generation)
         (snapshot_after,) = await derive_dividend_entitlements(db, original.event_id)
         assert snapshot_after == first
 
