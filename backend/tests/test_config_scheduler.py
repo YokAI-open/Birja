@@ -1,3 +1,4 @@
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -54,6 +55,93 @@ def test_defaults_match_backend_settings(monkeypatch: pytest.MonkeyPatch) -> Non
     assert s.price_max_move == Decimal("0.25")
     assert s.price_confirm_tolerance == Decimal("0.05")
     assert s.price_confirm_polls == 3
+
+
+def test_dividend_settings_default_to_source_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("STOCK_DIVIDEND_LAUNCH_DATE", raising=False)
+    monkeypatch.delenv("STOCK_DIVIDEND_POSTING_ENABLED", raising=False)
+    settings = _settings()
+    assert settings.stock_dividend_launch_date is None
+    assert settings.stock_dividend_posting_enabled is False
+
+    monkeypatch.setenv("STOCK_DIVIDEND_LAUNCH_DATE", "")
+    assert _settings().stock_dividend_launch_date is None
+
+
+def test_dividend_launch_date_survives_settings_restart(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STOCK_DIVIDEND_LAUNCH_DATE", "2028-02-29")
+    monkeypatch.setenv("STOCK_ACTIONS_COVERAGE_START", "2026-01-01T00:00:00Z")
+    first = _settings()
+    restarted = _settings()
+
+    assert first is not restarted
+    expected = date(2028, 2, 29)
+    assert first.stock_dividend_launch_date == restarted.stock_dividend_launch_date == expected
+    assert first.stock_actions_coverage_start == datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def test_dividend_launch_accepts_date_from_typed_caller() -> None:
+    launch_day = date(2028, 2, 29)
+    settings = _settings(stock_dividend_launch_date=launch_day)
+    assert settings.stock_dividend_launch_date == launch_day
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "2027-02-29",
+        "2028-2-29",
+        "20280229",
+        "2028-W09-2",
+        "2028-02-29T00:00:00",
+        "2028-02-29+00:00",
+        "2028-02-29Z",
+        " 2028-02-29",
+        "2028-02-29\n",
+        " ",
+        "1835395200",
+    ],
+)
+def test_dividend_launch_refuses_invalid_environment_dates(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("STOCK_DIVIDEND_LAUNCH_DATE", value)
+    with pytest.raises(ValidationError, match="stock_dividend_launch_date"):
+        _settings()
+
+
+@pytest.mark.parametrize("value", [datetime(2028, 2, 29), 1835395200, 1835395200.0, True])
+def test_dividend_launch_refuses_non_date_typed_values(value: object) -> None:
+    with pytest.raises(ValidationError, match="stock_dividend_launch_date"):
+        _settings(stock_dividend_launch_date=value)
+
+
+@pytest.mark.parametrize("env", ["dev", "test"])
+def test_dividend_posting_can_be_enabled_in_isolated_settings(
+    monkeypatch: pytest.MonkeyPatch, env: str
+) -> None:
+    monkeypatch.setenv("STOCK_DIVIDEND_POSTING_ENABLED", "true")
+    settings = _settings(
+        env=env,
+        stock_actions_enabled=True,
+        stock_actions_coverage_start="2026-01-01T00:00:00Z",
+        alpaca_api_key="test-key",
+        alpaca_secret_key="test-secret",
+    )
+    assert settings.stock_dividend_posting_enabled is True
+
+
+def test_dividend_posting_refused_in_production(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("STOCK_DIVIDEND_POSTING_ENABLED", "true")
+    with pytest.raises(ValidationError, match="dividend posting is disabled in production"):
+        _settings(
+            env="prod",
+            price_source="kraken",
+            database_ssl_ca_file=create_test_ca(tmp_path),
+            stock_dividend_launch_date=date(2028, 2, 29),
+        )
 
 
 def test_fake_source_refused_in_prod() -> None:
