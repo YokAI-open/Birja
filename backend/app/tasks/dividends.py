@@ -40,6 +40,8 @@ VERIFIED = """SELECT en.id AS key,en.portfolio_id,en.event_id,en.id AS entitleme
  WHERE en.id>:after AND ac.closed_at IS NULL AND en.revision_id=r.id AND en.state='eligible'
  AND (:owner=0 OR en.user_id=:owner)
  AND r.classification='supported_dividend'
+ AND (en.eligible_quantity>0 OR EXISTS(SELECT FROM public.stock_dividend_payments p
+   WHERE (p.event_id,p.portfolio_id,p.user_id)=(en.event_id,en.portfolio_id,en.user_id)))
  AND r.normalized_terms->>'payable_date' BETWEEN to_char(CAST(:launch AS date),'YYYY-MM-DD') AND
  to_char(clock_timestamp() AT TIME ZONE 'America/New_York','YYYY-MM-DD')
  AND NOT EXISTS(SELECT FROM public.stock_dividend_entitlements newer

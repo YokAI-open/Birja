@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import FrozenInstanceError
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
@@ -9,7 +10,7 @@ from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services import dividends
-from tests.dividend_fixtures import complete_featured_dividend_fixture
+from tests.dividend_fixtures import complete_featured_dividend_fixture, successor
 from tests.test_dividend_authority import authority_case
 from tests.test_dividend_schema import dividend_case
 from tests.test_stock_action_migrations import ledger
@@ -110,6 +111,46 @@ async def test_positive_ownership_preserves_verified_payout_rounded_to_zero(auth
             {"payment": result.payment_id},
         )
     ).one() == (Decimal(2), Decimal("0.00000001"), Decimal(0))
+
+
+async def test_verified_earlier_cutoff_can_reverse_existing_payment(authority_case):
+    conn, ids = authority_case
+    original = await process(conn, ids)
+    assert await cash(conn, ids) == Decimal(101)
+    corrected = await successor(conn, ids, eligible=False)
+    previous_cutoff = await conn.scalar(
+        text("SELECT cutoff FROM stock_dividend_entitlements WHERE id=:entitlement_id"), ids
+    )
+    cutoff = previous_cutoff - timedelta(days=2)
+    await conn.execute(
+        text("""INSERT INTO stock_sessions(exchange,session_date,opens_at,closes_at,
+             calendar_admission_generation,coverage_start,coverage_end)
+           SELECT exchange,:day,:cutoff,CAST(:cutoff AS timestamptz)+interval '6 hours',
+                  calendar_admission_generation,:day,:day
+           FROM stock_sessions WHERE opens_at=:previous"""),
+        {"day": cutoff.date(), "cutoff": cutoff, "previous": previous_cutoff},
+    )
+    await conn.execute(
+        text("""UPDATE stock_action_revisions SET normalized_terms=jsonb_set(
+             normalized_terms,'{ex_date}',to_jsonb(CAST(:day AS text))) WHERE id=:revision_id"""),
+        {**corrected, "day": cutoff.date().isoformat()},
+    )
+    await complete_featured_dividend_fixture(conn, ids["event_id"])
+    fingerprint = "ab" * 32
+    entitlement = await conn.scalar(
+        text("""INSERT INTO stock_dividend_entitlements(event_id,portfolio_id,user_id,
+                revision_id,cutoff,cutoff_rule,units_basis,unit_epoch,last_movement_sequence,
+                eligible_quantity,state,version,supersedes_id,fingerprint)
+           SELECT event_id,portfolio_id,user_id,:revision_id,:cutoff,cutoff_rule,
+                  units_basis,unit_epoch,0,0,'eligible',version+1,id,:fingerprint
+           FROM stock_dividend_entitlements WHERE id=:entitlement_id RETURNING id"""),
+        {**corrected, "cutoff": cutoff, "fingerprint": fingerprint},
+    )
+    corrected.update(entitlement_id=entitlement, entitlement_fingerprint=fingerprint)
+    receipt = await process(conn, corrected)
+    assert receipt.outcome == "applied" and receipt.payment_id == original.payment_id
+    assert await process(conn, corrected) == receipt
+    assert await cash(conn, ids) == Decimal(100)
 
 
 async def test_due_declared_zero_rate_is_unverified_not_zero_original(authority_case):

@@ -14,7 +14,10 @@ import pytest_asyncio
 from sqlalchemy import text
 
 from app.services.accounts import get_or_create_user
-from app.services.corporate_actions import latest_verified_entitlements
+from app.services.corporate_actions import (
+    derive_dividend_entitlements,
+    latest_verified_entitlements,
+)
 from app.services.event_history import list_event_history
 from app.services.portfolios import OwnedActivePortfolio
 from app.tasks import dividends
@@ -34,7 +37,7 @@ from tests.dividend_fixtures import (  # noqa: F401
     waiting,
 )
 from tests.helpers import unique_email
-from tests.stock_action_fixtures import synthetic_corruption, synthetic_portfolio_id
+from tests.stock_action_fixtures import synthetic_corruption, synthetic_opening
 
 __all__ = ["dividend_case"]
 
@@ -154,22 +157,27 @@ async def test_bounded_retained_keyset_reaches_later_owners_and_wraps(dividend_c
     owners = []
     try:
         async with factory.begin() as db:
+            cutoff = await db.scalar(
+                text("SELECT cutoff FROM stock_dividend_entitlements WHERE id=:entitlement_id"),
+                ids,
+            )
+            sequence = await db.scalar(
+                text("SELECT max(sequence) FROM stock_ownership_movements WHERE coin_id=:coin_id"),
+                ids,
+            )
             for index in range(104):
                 uid, _ = await get_or_create_user(db, unique_email())
                 owners.append(uid)
-                root = await synthetic_portfolio_id(db, uid)
-                await db.execute(
-                    text(
-                        "INSERT INTO stock_dividend_entitlements"
-                        "(event_id,portfolio_id,user_id,revision_id,"
-                        "cutoff,cutoff_rule,units_basis,unit_epoch,last_movement_sequence,"
-                        "eligible_quantity,state,version,fingerprint) SELECT event_id,:p,:u,"
-                        "revision_id,cutoff,cutoff_rule,units_basis,unit_epoch,"
-                        "last_movement_sequence,0,'eligible',1,:fp "
-                        "FROM stock_dividend_entitlements WHERE id=:en"
-                    ),
-                    {"u": uid, "p": root, "en": ids["entitlement_id"], "fp": f"{index + 100:064x}"},
+                await synthetic_opening(
+                    db,
+                    ids["coin_id"],
+                    uid,
+                    cutoff - timedelta(days=1),
+                    sequence=sequence + index + 1,
                 )
+        async with worker() as db, db.begin():
+            snapshots = await derive_dividend_entitlements(db, ids["event_id"])
+            assert len(snapshots) == 105 and all(row.eligible_quantity == 2 for row in snapshots)
         cursor = dividends.DividendCursor()
         counts = []
         for _ in range(4):
@@ -188,7 +196,7 @@ async def test_bounded_retained_keyset_reaches_later_owners_and_wraps(dividend_c
                 )
                 == 105
             )
-        assert (await books(factory, owners[-1]))[0] == 10000
+        assert (await books(factory, owners[-1]))[0] == 10001
         async with factory.begin() as db:
             await db.execute(
                 text("UPDATE stock_action_state SET health='unknown' WHERE coin_id=:coin_id"), ids
@@ -218,12 +226,17 @@ async def test_bounded_retained_keyset_reaches_later_owners_and_wraps(dividend_c
                     ("stock_dividend_decisions", "stock_dividend_immutable"),
                     ("stock_dividend_payments", "stock_dividend_immutable"),
                     ("stock_dividend_entitlements", "portfolio_association_only"),
+                    ("stock_ownership_movements", "stock_record_immutable"),
                 ):
                     async with synthetic_corruption(db, table, trigger=trigger):
                         await db.execute(
                             text(f"DELETE FROM public.{table} WHERE user_id=ANY(:owners)"),  # noqa: S608 - fixed tuple
                             {"owners": owners},
                         )
+                await db.execute(
+                    text("DELETE FROM public.holdings WHERE user_id=ANY(:owners)"),
+                    {"owners": owners},
+                )
                 # These owners were genuinely initialized through the grant
                 # authority. Keep immutable root/journal/latch evidence until
                 # the disposable database is removed; do not bypass its FKs.

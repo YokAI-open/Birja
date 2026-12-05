@@ -668,7 +668,7 @@ PREFLIGHT_0028_SQL = (
         "'lock_stock_portfolio_roots(bigint)','lock_portfolio_daily_value_root(bigint,bigint)'))",
     )
 )
-CATALOGUE_0029_SHA256 = "8d8228b245f8a62a4f04a283153768a04501eb07f6e3dbb390983c60561bcbc1"
+CATALOGUE_0029_SHA256 = "65595ae1350323537a0f5eeb864c3911f04273048c19436ac6380bf88aa238db"
 ACL_0029_SHA256 = "f5d2eab32bf6151cd5b6554280a4b5cb2e146603adaa771d218827c37c11ac34"
 PREFLIGHT_0029_SQL = (
     PREFLIGHT_0028_SQL.replace("version_num='0028'", "version_num='0029'")

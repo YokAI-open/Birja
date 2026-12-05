@@ -608,6 +608,8 @@ BEGIN
  authority:=public.stock_dividend_authority(p_event,p_entitlement,p_revision,p_fingerprint,true,NULL);
  en:=jsonb_populate_record(NULL::public.stock_dividend_entitlements,authority->'entitlement');
  rv:=jsonb_populate_record(NULL::public.stock_action_revisions,authority->'revision');
+ IF original.id IS NULL AND en.eligible_quantity=0 THEN
+   RAISE EXCEPTION 'dividend has no eligible shares' USING ERRCODE='22023'; END IF;
  terms:=rv.normalized_terms;
  raw:=en.eligible_quantity*(terms->>'rate')::numeric;
  IF NOT(raw>=0 AND raw<1e12) THEN
