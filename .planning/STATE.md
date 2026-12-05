@@ -5,15 +5,15 @@ milestone_name: Live Stock Dividends
 current_phase: 26
 current_phase_name: Restore verified dividend coverage and eligibility
 status: executing
-stopped_at: Phase 26 plans passed independent review
-last_updated: "2026-12-04T22:13:38.210Z"
-last_activity: 2026-12-04 -- Phase 26 planning complete
+stopped_at: Phase 26 wave 1 verified
+last_updated: "2026-12-05T08:19:40.357Z"
+last_activity: 2026-12-05 -- Phase 26 plans 26-01 and 26-02 verified
 progress:
   total_phases: 2
   completed_phases: 0
   total_plans: 6
-  completed_plans: 0
-  percent: 0
+  completed_plans: 2
+  percent: 33
 ---
 
 # Project State
@@ -32,16 +32,18 @@ eligible shares for the launch-date policy. [Roadmap](ROADMAP.md) ·
 Current Phase: 26
 Current Phase Name: Restore verified dividend coverage and eligibility
 Total Phases: 2
-Plan: —
-Status: Ready to execute
-Last activity: 2026-12-04 -- Phase 26 planning complete
+Plan: 26-03 next, 2 of 6 plans verified
+Status: Executing
+Last activity: 2026-12-05 -- Wave 1 verification passed
 
-Progress: 0% [░░░░░░░░░░]
+Progress: 33% [███░░░░░░░]
 
 ## Performance Metrics
 
-Zero of two phases complete. Phase 26 has six verified plans and 16 tasks
-across four waves. Execution evidence and live qualification are pending.
+Zero of two phases complete. The two first-wave plans passed their
+targeted checks. The integrated runtime build and 107 PostgreSQL-backed
+tests passed on `8a5ea7e`. Four plans remain, including the live
+qualification checkpoint.
 [Plans](ROADMAP.md#phase-26-restore-verified-dividend-coverage-and-eligibility) ·
 [Validation](phases/26-restore-verified-dividend-coverage-and-eligibility/26-VALIDATION.md)
 
@@ -64,8 +66,11 @@ across four waves. Execution evidence and live qualification are pending.
 The 2026-12-04 read-only check on production v0.10.0 (`ad67c34`) found
 expired corporate-action and reference admissions for featured and catalog
 stocks, a failed first scheduled renewal, and zero entitlements or payments.
-Phase 26 owns requalification and ongoing renewal. The launch date awaits
-production configuration. [Project baseline](PROJECT.md#current-milestone-v16-live-stock-dividends)
+The 2026-12-05 read-only check confirmed expired corporate-action and
+reference grants and a guarded restore failure in the first renewal
+attempt. A later restore succeeded. Current attribution of the underlying
+failure and a live source run remain pending. The launch date awaits
+Phase 27 production configuration. [Project baseline](PROJECT.md#current-milestone-v16-live-stock-dividends)
 
 ## Carried Context
 
@@ -91,6 +96,6 @@ production configuration. [Project baseline](PROJECT.md#current-milestone-v16-li
 
 ## Session
 
-Last Date: 2026-12-04
-Stopped at: Approved roadmap recorded
+Last Date: 2026-12-05
+Stopped at: Phase 26 wave 1 build and tests passed
 Resume file: None
