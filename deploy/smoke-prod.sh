@@ -25,6 +25,7 @@ Usage: smoke-prod.sh [--public]
              ENV=prod, placeholders refused, exposure, client IP, log hygiene,
              price scheduler (one, healthy, kraken), price freshness, prices 401,
              trade endpoints 401/403 signed out
+  --dividend-status   read the running 0029 scheduler activation state locally
   --public   user-facing checks through Cloudflare (incl. prices 401 and
              trade endpoints 401/403 signed out)
   -h, --help this text
@@ -70,6 +71,7 @@ trading_requires_auth() {
 case "${1:-}" in
   "") ;;
   --public) MODE=public ;;
+  --dividend-status) exec /usr/local/sbin/birja-deploy --dividend-status ;;
   -h|--help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
 esac

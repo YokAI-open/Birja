@@ -222,10 +222,50 @@ daily_value_source_marker() {
   git -C "$APP_DIR" cat-file -e "$1:backend/alembic/versions/0028_portfolio_daily_values.py" 2>/dev/null
 }
 
+dividend_launch_source_marker() {
+  git -C "$APP_DIR" cat-file -e "$1:backend/alembic/versions/0029_stock_dividend_launch.py" 2>/dev/null
+}
+
+dividend_launch_source_supported() {
+  # Use the same reviewed pins as the recovery producer, against the selected
+  # Git object. The helper is an authenticated file in the retained installer.
+  python3 -I - "$BIRJA_RETAINED_DIR/deploy/backup-snapshot.py" "$APP_DIR" "$1" <<'PYTHON'
+import hashlib
+import importlib.util
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+helper, checkout, commit = sys.argv[1:]
+spec = importlib.util.spec_from_file_location('backup_source', helper)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+for name, expected in module.DIVIDEND_LAUNCH_SOURCE_SHA256.items():
+    source = subprocess.run(['git', '-C', checkout, 'show', commit + ':' + name],
+                            capture_output=True, check=False)
+    if source.returncode != 0 or hashlib.sha256(source.stdout).hexdigest() != expected:
+        sys.exit(1)
+PYTHON
+}
+
 admit_application_source() {
   # ADMITTED_REVISION is authenticated by recovery_gate; tested_source is
   # pinned by the retained manifest. A mutable ref name proves neither.
   [[ "${1:-}" =~ ^[0-9a-f]{40}$ ]] || { application_schema_incompatible; return 1; }
+  if dividend_launch_source_marker "$1"; then
+    [ "$1" = "${BIRJA_TESTED_SOURCE:-}" ] && dividend_launch_source_supported "$1" || {
+      application_schema_incompatible; return 1;
+    }
+    if [ "${2:-runtime}" = portfolio-upgrade ]; then
+      case "${ADMITTED_REVISION:-}" in
+        0028|0029) return 0 ;;
+        *) application_schema_incompatible; return 1 ;;
+      esac
+    fi
+    [ "${ADMITTED_REVISION:-}" = 0029 ] && return 0
+    application_schema_incompatible
+    return 1
+  fi
   if daily_value_source_marker "$1"; then
     [ "$1" = "${BIRJA_TESTED_SOURCE:-}" ] && stock_catalog_finance_source_supported "$1" 0028 || {
       application_schema_incompatible; return 1;
@@ -430,12 +470,68 @@ app_services() {
   if grep -qx scheduler <<<"$svcs"; then echo "backend scheduler"; else echo "backend"; fi
 }
 
+dividend_stage_config() {
+  # Compose resolves the real scheduler environment. Read only the single
+  # posting flag and keep the resolved service settings private.
+  dc config --format json 2>/dev/null | python3 -I -c '
+import json, sys
+try:
+    value = json.load(sys.stdin)["services"]["scheduler"]["environment"]["STOCK_DIVIDEND_POSTING_ENABLED"]
+    assert value == "false" or value is False
+except (AssertionError, KeyError, TypeError, ValueError):
+    sys.exit(1)
+' || { echo "dividend_posting_stage_required=true" >&2; return 1; }
+}
+
+dividend_status() {
+  local mode=$1
+  shift
+  # The outcome is intentionally narrow. Never emit the scheduler connection
+  # settings or arbitrary container output.
+  dc "$@" -m app.tasks.stock_dividend_activation --check 2>/dev/null | python3 -I -c '
+import json, sys
+from datetime import date
+try:
+    result = json.load(sys.stdin)
+    assert set(result) == {"status", "revision", "configured_date", "bound_date", "posting_enabled"}
+    assert result["revision"] == "0029"
+    configured, bound = result["configured_date"], result["bound_date"]
+    assert all(value is None or date.fromisoformat(value).isoformat() == value
+               for value in (configured, bound))
+    if result["status"] == "disabled":
+        assert result["posting_enabled"] is False
+        assert configured is None or bound is None or configured == bound
+    else:
+        assert sys.argv[1] == "running"
+        assert result["status"] == "ready" and result["posting_enabled"] is True
+        assert configured is not None and configured == bound
+    if sys.argv[1] == "running":
+        print(json.dumps(result, sort_keys=True))
+except (AssertionError, KeyError, TypeError, ValueError):
+    sys.exit(1)
+' "$mode" || { echo "dividend_activation_check_failed=true" >&2; return 1; }
+}
+
+stage_dividend_scheduler() {
+  dividend_stage_config &&
+    dividend_status staged run --rm --no-deps -T --entrypoint python scheduler
+}
+
+check_running_dividends() {
+  local source
+  source=$(git -C "$APP_DIR" rev-parse HEAD)
+  ADMITTED_REVISION=0029 admit_application_source "$source" || return 1
+  dividend_launch_source_marker "$source" || return 1
+  dividend_status running exec -T scheduler python
+}
+
 usage() {
   cat <<USAGE
 Usage: deploy.sh [--rollback]
   (no args)    deploy origin/main (or the ref in DEPLOY_REF)
   DEPLOY_REF=<branch|tag|sha> deploy.sh   deploy that ref instead of main
   --rollback   return to the release that was live before the current one
+  --dividend-status   check the running sealed 0029 scheduler without writes
   --start-selected-datastores   start only bound existing datastores after TLS checks
                (see the header of this script for how it is chosen)
   -h, --help   this text
@@ -470,6 +566,7 @@ preflight() {
   [ -f "$ENV_FILE" ] || { echo "$ENV_FILE missing (run deploy/init-prod-env.sh)" >&2; exit 1; }
   [ "$(stat -c '%a %U' "$ENV_FILE")" = "600 root" ] \
     || { echo "$ENV_FILE must be mode 600 owned by root" >&2; exit 1; }
+  if [ "${MODE:-}" = dividend-status ]; then return; fi
   grep -qE '^RESEND_API_KEY=.+' "$ENV_FILE" \
     || { echo "RESEND_API_KEY is empty in $ENV_FILE" >&2; exit 1; }
   grep -qE '^EMAIL_FROM=.+' "$ENV_FILE" \
@@ -671,6 +768,7 @@ do_deploy() {
   # The exact selected source determines the migration target. A retained legacy rollback has its own finite
   # no-migration lane; a new deploy cannot pair old code with the final schema.
   portfolio_source_supported "$sha" || { application_schema_incompatible; return 1; }
+  if dividend_launch_source_marker "$sha"; then dividend_stage_config || return 1; fi
   install -d -m 755 "$STATE_DIR"
   date -u +%Y-%m-%dT%H:%M:%SZ > "$PENDING_MARK"
   STEP="git checkout"
@@ -714,6 +812,10 @@ do_deploy() {
     candidate_revision=$(database_revision) || { application_schema_incompatible; return 1; }
     ADMITTED_REVISION=$candidate_revision admit_application_source "$sha" || return 1
   fi
+  if dividend_launch_source_marker "$sha"; then
+    STEP="verify staged dividend configuration before writer start"
+    stage_dividend_scheduler || return 1
+  fi
   STEP="start backend"
   # shellcheck disable=SC2086 # word list on purpose; --remove-orphans drops a scheduler this release lacks
   dc up -d --wait --remove-orphans $services
@@ -750,6 +852,7 @@ do_rollback() {
   old_sha=$(git -C "$APP_DIR" rev-parse --verify 'v0.3.1^{commit}')
   [ "$sha" = "$old_sha" ] || [ "$sha" = "$BIRJA_TESTED_SOURCE" ] \
     || { echo "rollback target is outside the supported compatibility set" >&2; return 1; }
+  if dividend_launch_source_marker "$sha"; then dividend_stage_config || return 1; fi
   echo "Rollback target: $sha ($rel)"
   STEP="rollback checkout"
   checkout_source "$sha"
@@ -771,6 +874,10 @@ do_rollback() {
   if [ -x "$BIRJA_RETAINED_DIR/deploy/check-nginx-config.sh" ]; then
     STEP="rollback nginx config check"
     "$BIRJA_RETAINED_DIR/deploy/check-nginx-config.sh"
+  fi
+  if dividend_launch_source_marker "$sha"; then
+    STEP="verify staged dividend configuration before rollback writer start"
+    stage_dividend_scheduler || return 1
   fi
   STEP="rollback backend"
   # shellcheck disable=SC2086 # word list on purpose; --remove-orphans removes the scheduler when the target has none
@@ -795,6 +902,7 @@ main() {
     "") MODE=deploy
         [ "$REF" != rollback ] || { echo "'rollback' is reserved in the deploy log, not a ref" >&2; exit 2; } ;;
     --rollback) MODE=rollback ;;
+    --dividend-status) MODE=dividend-status ;;
     --start-selected-datastores) MODE=start-selected ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -804,6 +912,7 @@ main() {
   preflight
   case "$MODE" in
     rollback) do_rollback ;;
+    dividend-status) check_running_dividends ;;
     start-selected) start_selected_datastores ;;
     *) do_deploy ;;
   esac

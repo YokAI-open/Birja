@@ -60,7 +60,11 @@ dc() {
     "config --format")
       printf '{"services":{"scheduler":{"environment":{"STOCK_DIVIDEND_POSTING_ENABLED":"%s"}}}}\n' "${FIXTURE_DIVIDEND_POSTING:-false}" ;;
     "run --rm")
-      printf '%s\n' '{"status":"disabled","revision":"0029","configured_date":null,"bound_date":null,"posting_enabled":false}' ;;
+      if [ "${FIXTURE_DIVIDEND_READBACK:-staged}" = staged ]; then
+        printf '%s\n' '{"status":"disabled","revision":"0029","configured_date":null,"bound_date":null,"posting_enabled":false}'
+      else
+        printf '%s\n' '{"status":"ready","revision":"0029","configured_date":"2026-12-05","bound_date":"2026-12-05","posting_enabled":true}'
+      fi ;;
   esac
 }
 bindings() { event bindings; }
@@ -89,6 +93,11 @@ run_case() {
     [ "$rc" != 0 ] || { echo "FAIL started with a non-staged dividend configuration"; return 1; }
     grep -q 'dividend_posting_stage_required=true' "$TMP/output"
     ! grep -Eq '^dc (stop|up|build)|^configure-db |^record$' "$TMP/calls"
+  elif [ "$want" = readback-refused ]; then
+    [ "$rc" != 0 ] || { echo "FAIL started with an active dividend readback"; return 1; }
+    grep -q '^dividend_activation_check_failed=true$' "$TMP/output"
+    grep -q '^dc run --rm --no-deps -T --entrypoint python scheduler -m app.tasks.stock_dividend_activation --check$' "$TMP/calls"
+    ! grep -Eq '^dc up -d --wait --remove-orphans|^record$' "$TMP/calls"
   elif [ "$want" = migration-refused ]; then
     [ "$rc" != 0 ] || { echo "FAIL started writer with an incompatible migrated revision"; return 1; }
     grep -q 'application_schema_incompatible=true' "$TMP/output"
@@ -372,8 +381,9 @@ done
 # 0029 stages only from the reviewed 0028 or current 0029 database, and the
 # older scheduler cannot start against the new authority.
 git -C "$APP_DIR" checkout -q --detach "$DAILY_TESTED"
-git -C "$HERE/../.." archive HEAD backend deploy/db/bootstrap-roles.sql | tar -xf - -C "$APP_DIR"
-git -C "$APP_DIR" add backend deploy/db/bootstrap-roles.sql
+git -C "$HERE/../.." archive HEAD backend deploy/db/bootstrap-roles.sql \
+  deploy/tests/portfolio-{closure-recovery,execution}-fixture.py | tar -xf - -C "$APP_DIR"
+git -C "$APP_DIR" add backend deploy/db/bootstrap-roles.sql deploy/tests/portfolio-{closure-recovery,execution}-fixture.py
 git -C "$APP_DIR" -c user.name=Test -c user.email=test@example.invalid commit -q -m dividend-launch-tested
 DIVIDEND_TESTED=$(git -C "$APP_DIR" rev-parse HEAD)
 cp "$HERE/../backup-snapshot.py" "$BIRJA_RETAINED_DIR/deploy/backup-snapshot.py"
@@ -383,6 +393,7 @@ CANDIDATE_DB_REVISION=0029 run_case deploy 0028 "$DIVIDEND_TESTED" no pass
 CANDIDATE_DB_REVISION=0029 run_case deploy 0029 "$DIVIDEND_TESTED" no pass
 CANDIDATE_DB_REVISION=0028 run_case deploy 0028 "$DIVIDEND_TESTED" no migration-refused
 FIXTURE_DIVIDEND_POSTING=true run_case deploy 0028 "$DIVIDEND_TESTED" no posting-refused
+CANDIDATE_DB_REVISION=0029 FIXTURE_DIVIDEND_READBACK=ready run_case deploy 0028 "$DIVIDEND_TESTED" no readback-refused
 run_case rollback 0028 main yes refuse
 run_case rollback 0029 main yes pass
 run_case rollback 0029 main no refuse

@@ -1,5 +1,69 @@
 # Birja production runbook
 
+## Dividend launch schema 0029
+
+Select the `deploy-recovery-v10` archive with payload 9 from the successful
+CI run for the exact release. Verify the archive and seven-stage receipt with
+`run-portfolio-validation.py --phase 27 --suite recovery-successor
+--verify-successor-receipt TESTED_SHA` in the matching checkout. Keep the
+released 0028 source, its v9/payload 8 archive and its retained rollback tools
+available. Preserve the observed original volume identities. Take and
+independently restore the fresh recovery point required by the existing
+selected-datastore procedure.
+
+Stage the 0029 deployment with `STOCK_DIVIDEND_POSTING_ENABLED=false` in the
+protected scheduler configuration at `/etc/birja/prod.env`. Keep the old 0028
+scheduler fenced while the retained deploy migrates the selected candidate.
+The deploy guard checks the rendered scheduler flag before preparing the
+release. On 0029 it uses the built scheduler image and the scheduler's
+verified-TLS login to check the protected policy before any writer starts.
+A non-staged flag, mismatched bound date or failed readback refuses startup.
+Confirm `/usr/local/sbin/birja-deploy --dividend-status` reports revision
+`0029`, status `disabled` and `posting_enabled: false` on the running
+candidate. An unbound date is normal for initial staging.
+
+After staging, complete the reviewed live recovery and input qualification
+for both featured and catalog dividends. Keep posting off throughout testing
+and as long as any activation input is pending. Activation is an approved
+operation under the existing host operation lock, with the rollout receipt
+binding the selected source, runtime, routing and restored recovery points.
+
+- Confirm the actual New York civil day with
+  `TZ=America/New_York date +%F`. Use that value for the first binding.
+  If a binding already exists, resume on its recorded date. The authenticated
+  migrator verifies the first date against the database clock and refuses
+  replacement of an existing date.
+- With the same retained base Compose, role/TLS overlay, selected-volume
+  overlay and private environment as the guarded deployment, run the
+  migration service with
+  `--profile migrate run --rm --no-deps -T --entrypoint python migrate
+  -m app.tasks.stock_dividend_activation --bind --launch-date YYYY-MM-DD`.
+  Verify the result is `bound` with both dates equal to the selected date.
+  Keep the root-owned environment file private. Never pass a database
+  credential on the command line.
+- Prepare an atomic edit to that environment with the identical
+  `STOCK_DIVIDEND_LAUNCH_DATE` and `STOCK_DIVIDEND_POSTING_ENABLED=true`.
+  Using the same retained Compose routing and sealed image, check a
+  scheduler one-off with
+  `run --rm --no-deps -T --entrypoint python scheduler
+  -m app.tasks.stock_dividend_activation --check`. It must report `ready`
+  with matching dates before recreating only the scheduler through the
+  same selected definition. Recheck `--dividend-status` on the running
+  scheduler and verify fresh recovery. Record the first eligible due item
+  from read-only ledger and History evidence as specified by Phase 27.
+- If activation stops after successful binding, leave or return posting off
+  until verification resumes. Use the same stored date on retry. To pause
+  later, set the flag false and recreate the scheduler with the same bound
+  date, routing and tested source. Verify the running status is `disabled`.
+
+Before the first 0029 writer starts, separately verified and approved original
+0028 routing and its own sealed source/tools remain the recovery path. After
+the first writer starts, retain the actual 0029 volumes, launch binding and
+ledger and recover with tested 0029 source, posting off, and a fresh verified
+restore. 0028 scheduler source is incompatible with 0029. The 0029 deployment
+guard does not undo migrations, switch to original volumes or erase a bound
+launch date. Resume verified activation after recovering the candidate.
+
 ## Daily portfolio value schema 0028 recovery
 
 Select the `deploy-recovery-v9` archive with payload 8 from the successful

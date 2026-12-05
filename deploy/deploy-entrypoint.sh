@@ -159,7 +159,7 @@ def main():
     if args and args[0] == '--install':
         install(source, args)
         return
-    require(args in [[], ['--rollback'], ['--start-selected-datastores'], ['--help'], ['-h']])
+    require(args in [[], ['--rollback'], ['--start-selected-datastores'], ['--dividend-status'], ['--help'], ['-h']])
     release = source.parent.parent
     require(release.parent == Path('/var/lib/birja/ops/releases'))
     verify(release)
