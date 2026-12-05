@@ -3,6 +3,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import uuid4
@@ -11,6 +12,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import text
 
+from app.core.config import SchedulerSettings
 from app.services.accounts import get_or_create_user
 from app.services.corporate_actions import latest_verified_entitlements
 from app.services.event_history import list_event_history
@@ -49,6 +51,24 @@ async def test_retained_due_target_credits_once(dividend_case, worker):
     assert first.accepted == second.accepted == 1
     cash, rows = await books(factory, ids["user_id"])
     assert cash == 101 and len(rows[0]) == 1
+
+
+async def test_mismatched_runtime_policy_never_dispatches_the_due_payment(dividend_case, worker):
+    factory, ids = dividend_case
+    async with factory() as db:
+        launch = await db.scalar(text("SELECT launch_date FROM stock_dividend_launch_policy"))
+    configured = SchedulerSettings(
+        env="test",
+        stock_actions_enabled=True,
+        stock_actions_coverage_start="2026-01-01T00:00:00Z",
+        stock_dividend_posting_enabled=True,
+        stock_dividend_launch_date=launch + timedelta(days=1),
+        alpaca_api_key="synthetic-key",
+        alpaca_secret_key="synthetic-secret",
+    )
+    result = await run_dividend_cycle(sessionmaker=worker, settings=configured)
+    assert result == CycleResult("source_error")
+    assert await books(factory, ids["user_id"]) == (100, [[], [], []])
 
 
 @pytest.mark.parametrize("classification", ["uncertain", "cancelled"])
