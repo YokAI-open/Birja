@@ -248,6 +248,13 @@ def _target(settings: SchedulerSettings, manifest: Manifest, now: datetime) -> N
         raise ActionError("campaign_scope")
 
 
+def _campaign_seconds(manifest: Manifest) -> float:
+    remaining = (manifest.deadline - datetime.now(UTC)).total_seconds()
+    if remaining <= 0:
+        raise ActionError("campaign_deadline")
+    return remaining
+
+
 async def _authority(
     db: AsyncSession,
     settings: SchedulerSettings,
@@ -735,7 +742,8 @@ class _QualifiedTransport(httpx.AsyncBaseTransport):
         ):
             raise ActionError("egress_scope")
         latest = await campaign.latest()
-        if datetime.now(UTC) >= manifest.deadline or latest.digest != manifest.source_digest:
+        _campaign_seconds(manifest)
+        if latest.digest != manifest.source_digest:
             raise ActionError("campaign_scope")
         await _admitted_request(campaign, latest, params, replay=replay)
         observed = campaign.active_quota(latest.clock)
@@ -762,6 +770,7 @@ class _QualifiedTransport(httpx.AsyncBaseTransport):
             }
         )
         campaign.save()
+        _campaign_seconds(manifest)
         result = await self.upstream.handle_async_request(request)
         budget = ActionBudget()
         budget.observed_quota = campaign.active_quota(latest.clock)
@@ -1007,6 +1016,7 @@ async def run_command(
             done, stages, counts = await _progress(database, authority, manifest, configuration)
             campaign = _Campaign(manifest, authority, path, owner, latest, database, configuration)
             if owner.get("result") and not args.check_only:
+                _campaign_seconds(manifest)
                 if manifest.replay and done == {"featured", "catalog"}:
                     return cast(dict[str, Any], owner["result"])
                 return {
@@ -1030,22 +1040,26 @@ async def run_command(
             key, secret = configuration.alpaca_api_key, configuration.alpaca_secret_key
             if key is None or secret is None:
                 raise ActionError("source_credentials")
-            async with httpx.AsyncClient(
-                transport=_QualifiedTransport(campaign, transport),
-                trust_env=False,
-                follow_redirects=False,
-                timeout=5,
-                headers={
-                    "APCA-API-KEY-ID": key.get_secret_value(),
-                    "APCA-API-SECRET-KEY": secret.get_secret_value(),
-                },
-            ) as http:
-                await _direct_probes(campaign, http, cache, configuration)
-                await _collect(campaign, http, cache, configuration, database, sleep)
-            authority, after = await _inspection(database, cache, configuration, manifest)
-            if after != financial:
-                raise ActionError("financial_state_changed")
-            done, _, _ = await _progress(database, authority, manifest, configuration)
+            # One deadline encloses the request headers, streamed body, and
+            # final proof. The transport durably charges each attempt first.
+            async with asyncio.timeout(_campaign_seconds(manifest)):
+                async with httpx.AsyncClient(
+                    transport=_QualifiedTransport(campaign, transport),
+                    trust_env=False,
+                    follow_redirects=False,
+                    timeout=5,
+                    headers={
+                        "APCA-API-KEY-ID": key.get_secret_value(),
+                        "APCA-API-SECRET-KEY": secret.get_secret_value(),
+                    },
+                ) as http:
+                    await _direct_probes(campaign, http, cache, configuration)
+                    await _collect(campaign, http, cache, configuration, database, sleep)
+                authority, after = await _inspection(database, cache, configuration, manifest)
+                if after != financial:
+                    raise ActionError("financial_state_changed")
+                done, _, _ = await _progress(database, authority, manifest, configuration)
+            _campaign_seconds(manifest)
             complete = manifest.replay and done == {"featured", "catalog"}
             result = {
                 **_receipt(campaign),
@@ -1064,6 +1078,8 @@ async def run_command(
             return result
     except ActionError as exc:
         return {**_receipt(campaign), "status": "pending", "reason": str(exc)}
+    except TimeoutError:
+        return {**_receipt(campaign), "status": "pending", "reason": "campaign_deadline"}
     except SchemaAdmissionError:
         return {**_receipt(campaign), "status": "refused", "reason": "fixture_schema"}
     except OSError, ValidationError, SQLAlchemyError, ValueError, KeyError, TypeError:

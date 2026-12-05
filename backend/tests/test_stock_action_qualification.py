@@ -301,3 +301,36 @@ async def test_both_cohorts_complete_qualification_within_campaign_caps(
         ["--manifest", str(manifest), "--check-only"], **options
     )
     assert mismatch["reason"] == "fixture_identity" and len(calls) == before_refusal
+
+    class DelayedBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            await asyncio.sleep(8)
+            yield b"{}"
+
+    async def assert_deadline(delay_at):
+        attempts_before_deadline = []
+
+        async def delayed(request):
+            attempts_before_deadline.append(request.url.host)
+            if delay_at == "headers":
+                await asyncio.sleep(8)
+            return httpx.Response(200, stream=DelayedBody())
+
+        campaign.update(
+            campaign_id=str(uuid4()),
+            postgres_identity=str(system_id),
+            deadline=(datetime.now(UTC) + timedelta(seconds=3)).isoformat(),
+        )
+        write_manifest()
+        deadline = await qualification.run_command(
+            ["--manifest", str(manifest), "--run"],
+            **(options | {"upstream": httpx.MockTransport(delayed)}),
+        )
+        assert deadline["status"] == "pending" and deadline["reason"] == "campaign_deadline"
+        assert deadline["attempts"] == len(attempts_before_deadline) == 1
+        receipt = manifest.with_name(f".stock-actions-{campaign['campaign_id']}.json")
+        persisted = json.loads(receipt.read_text())
+        assert len(persisted["attempts"]) == 1 and "result" not in persisted
+
+    await assert_deadline("headers")
+    await assert_deadline("body")
