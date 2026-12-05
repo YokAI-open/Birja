@@ -4,16 +4,16 @@ milestone: v1.6
 milestone_name: Live Stock Dividends
 current_phase: 27
 current_phase_name: Credit dividends and verify live delivery
-status: executing
-stopped_at: Plan 27-05 release qualification is next. Phase 26 live qualification pending.
-last_updated: "2026-12-05T17:53:28Z"
-last_activity: 2026-12-05 -- Verified portfolio History in the browser and the restored 0029 ledger
+status: awaiting_release_publication
+stopped_at: Plan 27-05 passed. Plan 27-06 awaits publication approval. Phase 26 live qualification pending.
+last_updated: "2026-12-05T20:34:27Z"
+last_activity: 2026-12-05 -- Authenticated the exact seven-stage 0029 recovery receipt
 progress:
   total_phases: 2
   completed_phases: 0
   total_plans: 12
-  completed_plans: 9
-  percent: 75
+  completed_plans: 10
+  percent: 83
 ---
 
 # Project State
@@ -23,8 +23,8 @@ progress:
 Core value: Make a trade at a real, recent price and see its value and
 return to the cent. [Project](PROJECT.md)
 
-Current focus: Enable bounded dividend posting under the fixed launch
-policy and verify delivery on the selected portfolio. [Roadmap](ROADMAP.md) ·
+Current focus: Publish the verified dividend candidate for required CI
+and finish isolated qualification of live corporate-action data. [Roadmap](ROADMAP.md) ·
 [Requirements](REQUIREMENTS.md)
 
 ## Current Position
@@ -32,11 +32,11 @@ policy and verify delivery on the selected portfolio. [Roadmap](ROADMAP.md) ·
 Current Phase: 27
 Current Phase Name: Credit dividends and verify live delivery
 Total Phases: 2
-Plan: 27-05 release qualification, 4 of 6 plans verified
-Status: Local execution. Phase 26 remains 5 of 6 verified with live qualification pending.
-Last activity: 2026-12-05 -- Verified portfolio History in the browser and the restored 0029 ledger
+Plan: 27-06 release and live delivery, 5 of 6 plans verified
+Status: Local candidate verified. Publication approval and required hosted CI are pending. Phase 26 live qualification remains pending.
+Last activity: 2026-12-05 -- Authenticated the exact seven-stage 0029 recovery receipt
 
-Progress: 75% [████████░░] across 12 plans. Phase 26 is 5/6 verified.
+Progress: 83% [████████░░] across 12 plans. Phase 26 is 5/6 verified.
 
 ## Phase 27 execution
 
@@ -62,10 +62,17 @@ worker reached 100% statement and branch coverage in the targeted run.
 Plans 27-03 and 27-04 verified all six dividend browser journeys, exact
 selected-portfolio cash/value/return, fixed a zero-share original History
 row, and proved safe exact-v10 restore and replay. The retained v9
-0028 archive authenticated independently. Plan 27-05 will qualify the
-separate catalog browser fixture and the full release recovery path.
+0028 archive authenticated independently.
 [Plan 27-03 evidence](phases/27-credit-dividends-and-verify-live-delivery/27-03-SUMMARY.md) ·
 [Plan 27-04 evidence](phases/27-credit-dividends-and-verify-live-delivery/27-04-SUMMARY.md)
+
+Plan 27-05 passed independent code review, the stock catalog browser suite,
+exact preflight and all seven recovery stages on `12ad69c`. The detached
+checkout reauthenticated the same archive and receipt. The verified GitHub
+`develop` base is `a183d9b`.
+[Candidate](phases/27-credit-dividends-and-verify-live-delivery/27-CANDIDATE.md) ·
+[Plan 27-05 evidence](phases/27-credit-dividends-and-verify-live-delivery/27-05-SUMMARY.md) ·
+[Live delivery](phases/27-credit-dividends-and-verify-live-delivery/27-LIVE-DELIVERY.md)
 
 ## Performance Metrics
 
@@ -139,5 +146,5 @@ one enable flag. [Renewal recheck](phases/26-restore-verified-dividend-coverage-
 ## Session
 
 Last Date: 2026-12-05
-Stopped at: Plan 27-05 release qualification is next. Phase 26 live qualification pending.
+Stopped at: Plan 27-05 passed. Plan 27-06 awaits publication approval. Phase 26 live qualification pending.
 Resume file: None

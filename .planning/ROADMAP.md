@@ -105,7 +105,7 @@ Current live qualification in 26-06 is required before production posting.
 
 **Wave 4** · Depends on 27-03 and 27-04
 
-- [ ] 27-05 — [Rehearse staged deployment and require the exact successor proof in CI](phases/27-credit-dividends-and-verify-live-delivery/27-05-PLAN.md).
+- [x] 27-05 — [Rehearse staged deployment and require the exact successor proof in CI](phases/27-credit-dividends-and-verify-live-delivery/27-05-PLAN.md).
 
 **Wave 5** · Depends on 27-05 and current live evidence before activation
 
@@ -114,7 +114,9 @@ Current live qualification in 26-06 is required before production posting.
 [Context](phases/27-credit-dividends-and-verify-live-delivery/27-CONTEXT.md) ·
 [Research](phases/27-credit-dividends-and-verify-live-delivery/27-RESEARCH.md) ·
 [History contract](phases/27-credit-dividends-and-verify-live-delivery/27-UI-SPEC.md) ·
-[Validation](phases/27-credit-dividends-and-verify-live-delivery/27-VALIDATION.md)
+[Validation](phases/27-credit-dividends-and-verify-live-delivery/27-VALIDATION.md) ·
+[Candidate](phases/27-credit-dividends-and-verify-live-delivery/27-CANDIDATE.md) ·
+[Live delivery](phases/27-credit-dividends-and-verify-live-delivery/27-LIVE-DELIVERY.md)
 
 **UI hint**: yes
 
@@ -123,6 +125,6 @@ Current live qualification in 26-06 is required before production posting.
 | Phase | Plans Complete | Status | Completed |
 |---|---|---|---|
 | 26. Restore verified dividend coverage and eligibility | 5/6 | In Progress|  |
-| 27. Credit dividends and verify live delivery | 4/6 | Local execution in progress. | — |
+| 27. Credit dividends and verify live delivery | 5/6 | Local release qualification passed. Publication, hosted CI and live delivery pending. | — |
 
 All eight requirements map once in [REQUIREMENTS.md](REQUIREMENTS.md).

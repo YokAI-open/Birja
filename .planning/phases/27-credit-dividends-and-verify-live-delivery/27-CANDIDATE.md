@@ -52,3 +52,5 @@ image bindings.
 This is local synthetic qualification. Hosted release CI, selected
 host configuration and backup checks, live activation and the first
 naturally due private credit remain Plan 27-06 work.
+
+[Plan 27-06 delivery status](27-LIVE-DELIVERY.md)
