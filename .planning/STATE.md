@@ -5,15 +5,15 @@ milestone_name: Live Stock Dividends
 current_phase: 27
 current_phase_name: Credit dividends and verify live delivery
 status: executing
-stopped_at: Plan 27-02 passed. Plans 27-03 and 27-04 are next. Phase 26 live qualification pending.
-last_updated: "2026-12-05T17:05:31Z"
-last_activity: 2026-12-05 -- Verified scheduler readiness and bounded catch-up
+stopped_at: Plan 27-05 release qualification is next. Phase 26 live qualification pending.
+last_updated: "2026-12-05T17:53:28Z"
+last_activity: 2026-12-05 -- Verified portfolio History in the browser and the restored 0029 ledger
 progress:
   total_phases: 2
   completed_phases: 0
   total_plans: 12
-  completed_plans: 7
-  percent: 58
+  completed_plans: 9
+  percent: 75
 ---
 
 # Project State
@@ -32,11 +32,11 @@ policy and verify delivery on the selected portfolio. [Roadmap](ROADMAP.md) ·
 Current Phase: 27
 Current Phase Name: Credit dividends and verify live delivery
 Total Phases: 2
-Plan: 27-03 History and 27-04 recovery, 2 of 6 plans verified
+Plan: 27-05 release qualification, 4 of 6 plans verified
 Status: Local execution. Phase 26 remains 5 of 6 verified with live qualification pending.
-Last activity: 2026-12-05 -- Verified scheduler readiness and bounded catch-up
+Last activity: 2026-12-05 -- Verified portfolio History in the browser and the restored 0029 ledger
 
-Progress: 58% [██████░░░░] across 12 plans. Phase 26 is 5/6 verified.
+Progress: 75% [████████░░] across 12 plans. Phase 26 is 5/6 verified.
 
 ## Phase 27 execution
 
@@ -58,6 +58,14 @@ Plan 27-02 passed isolated configured-date, role, restart and
 renewal/catch-up checks for both stock cohorts. Activation and the dividend
 worker reached 100% statement and branch coverage in the targeted run.
 [Plan 27-02 evidence](phases/27-credit-dividends-and-verify-live-delivery/27-02-SUMMARY.md)
+
+Plans 27-03 and 27-04 verified all six dividend browser journeys, exact
+selected-portfolio cash/value/return, fixed a zero-share original History
+row, and proved safe exact-v10 restore and replay. The retained v9
+0028 archive authenticated independently. Plan 27-05 will qualify the
+separate catalog browser fixture and the full release recovery path.
+[Plan 27-03 evidence](phases/27-credit-dividends-and-verify-live-delivery/27-03-SUMMARY.md) ·
+[Plan 27-04 evidence](phases/27-credit-dividends-and-verify-live-delivery/27-04-SUMMARY.md)
 
 ## Performance Metrics
 
@@ -131,5 +139,5 @@ one enable flag. [Renewal recheck](phases/26-restore-verified-dividend-coverage-
 ## Session
 
 Last Date: 2026-12-05
-Stopped at: Plan 27-02 passed. Plans 27-03 and 27-04 are next. Phase 26 live qualification pending.
+Stopped at: Plan 27-05 release qualification is next. Phase 26 live qualification pending.
 Resume file: None

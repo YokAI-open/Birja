@@ -100,8 +100,8 @@ Current live qualification in 26-06 is required before production posting.
 
 **Wave 3** · Depends on 27-01 and 27-02
 
-- [ ] 27-03 — [Verify selected-portfolio History, cash, value and return](phases/27-credit-dividends-and-verify-live-delivery/27-03-PLAN.md).
-- [ ] 27-04 — [Preserve exact predecessor recovery and qualify the 0029 ledger restore](phases/27-credit-dividends-and-verify-live-delivery/27-04-PLAN.md).
+- [x] 27-03 — [Verify selected-portfolio History, cash, value and return](phases/27-credit-dividends-and-verify-live-delivery/27-03-PLAN.md).
+- [x] 27-04 — [Preserve exact predecessor recovery and qualify the 0029 ledger restore](phases/27-credit-dividends-and-verify-live-delivery/27-04-PLAN.md).
 
 **Wave 4** · Depends on 27-03 and 27-04
 
@@ -123,6 +123,6 @@ Current live qualification in 26-06 is required before production posting.
 | Phase | Plans Complete | Status | Completed |
 |---|---|---|---|
 | 26. Restore verified dividend coverage and eligibility | 5/6 | In Progress|  |
-| 27. Credit dividends and verify live delivery | 2/6 | Local execution in progress. | — |
+| 27. Credit dividends and verify live delivery | 4/6 | Local execution in progress. | — |
 
 All eight requirements map once in [REQUIREMENTS.md](REQUIREMENTS.md).
