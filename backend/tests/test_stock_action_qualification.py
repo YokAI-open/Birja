@@ -1,0 +1,212 @@
+"""Verify the exact action-only entry point with private synthetic inputs."""
+
+import asyncio
+import json
+from dataclasses import asdict, replace
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import httpx
+from sqlalchemy import select, text
+
+from app.models.stock import StockDataAdmission, StockInstrument
+from app.models.stock_catalog import StockCatalogAdmission
+from app.services.dividend_source_evidence import DIVIDEND_EVIDENCE_FIELDS
+from app.tasks import stock_action_qualification as qualification
+from app.tasks.stock_actions import WINDOW_KEY
+from tests.test_migrations import run_test_migration
+from tests.test_stock_action_monitoring import (
+    catalog_monitor as catalog_monitor,
+)
+from tests.test_stock_action_monitoring import (
+    clean_account_attempts as clean_account_attempts,
+)
+from tests.test_stock_action_monitoring import (
+    dividend_wire_facts,
+)
+from tests.test_stock_action_monitoring import (
+    finance_0025 as finance_0025,
+)
+from tests.test_stock_action_monitoring import (
+    finance_0026 as finance_0026,
+)
+from tests.test_stock_admission import action_admitted, admitted
+
+
+async def test_both_cohorts_complete_qualification_within_campaign_caps(
+    catalog_monitor, redis_client, tmp_path
+):
+    factory, settings, origin, binding, admission_id = catalog_monitor
+    await asyncio.to_thread(run_test_migration, "head")
+    now = datetime.now(UTC)
+    owner_email = "phase26-qualification@example.test"
+    allowed = tmp_path / "allowlist"
+    allowed.write_text(owner_email + "\n")
+    allowed.chmod(0o600)
+    async with factory.begin() as db:
+        rows = (await db.scalars(select(StockInstrument))).all()
+        for stock in rows:
+            if stock.coin_id != binding.coin_id:
+                stock.provider_asset_id = f"synthetic-{stock.coin_id}"
+                stock.provider_verified_at = origin
+        featured = next(
+            stock
+            for stock in rows
+            if stock.coin_id != binding.coin_id and stock.listing_exchange == "NASDAQ"
+        )
+        symbol = await db.scalar(
+            text("SELECT symbol FROM coins WHERE id=:coin"), {"coin": featured.coin_id}
+        )
+        featured_wire, featured_terms = dividend_wire_facts(
+            origin,
+            now,
+            symbol,
+            featured.provider_asset_id,
+            "NASDAQ",
+        )
+        catalog_wire, catalog_terms = dividend_wire_facts(
+            origin,
+            now,
+            "FQA",
+            binding.provider_asset_id,
+            binding.listing_exchange,
+            catalog=(binding.catalog_id, binding.listing_id),
+        )
+        catalog_grant = await db.get(StockCatalogAdmission, admission_id)
+        catalog_grant.scope = {**catalog_grant.scope, "dividend_evidence": [catalog_terms]}
+        action_grant = action_admitted()
+        action_grant = replace(
+            action_grant,
+            scope={**action_grant.scope, "dividend_evidence": [featured_terms]},
+            allowed_fields=sorted(set(action_grant.allowed_fields) | DIVIDEND_EVIDENCE_FIELDS),
+        )
+        for grant in (action_grant, admitted("reference")):
+            db.add(
+                StockDataAdmission(
+                    **asdict(
+                        replace(
+                            grant,
+                            reviewed_at=origin,
+                            valid_from=origin,
+                            valid_until=now + timedelta(hours=1),
+                            quota={**grant.quota, "requests_per_minute": 200},
+                        )
+                    )
+                )
+            )
+        owner_id = await db.scalar(
+            text("INSERT INTO users(email) VALUES (:email) RETURNING id"),
+            {"email": owner_email},
+        )
+        await db.execute(text("SELECT initialize_portfolio(:owner)"), {"owner": owner_id})
+        system_id = await db.scalar(text("SELECT system_identifier::text FROM pg_control_system()"))
+    settings = settings.model_copy(
+        update={
+            "auth_allowed_emails_file": str(allowed),
+            "stock_data_owner_email": owner_email,
+            "stock_data_owner_id": owner_id,
+            "stock_actions_segment_days": 31,
+            "stock_account_requests_per_minute": 200,
+        }
+    )
+    source_digest = await qualification.source_digest(
+        factory,
+        settings,
+        binding.catalog_id,
+        binding.listing_id,
+    )
+    manifest = tmp_path / "manifest.json"
+    campaign = {
+        "mode": "fixture",
+        "campaign_id": str(uuid4()),
+        "started_at": now.isoformat(),
+        "deadline": (now + timedelta(minutes=14)).isoformat(),
+        "postgres_identity": str(system_id),
+        "redis_identity": (await redis_client.info("server"))["run_id"],
+        "account": settings.stock_data_account,
+        "server": settings.stock_data_server,
+        "private_destination": "disposable-fixture",
+        "source_digest": source_digest,
+        "available_requests_per_minute": 200,
+        "max_attempts": 24,
+        "max_replay_attempts": 4,
+        "pagination_retry_reserve": 2,
+        "replay": True,
+        "featured": {"symbol": symbol, "event_id": featured_wire["id"]},
+        "catalog": {
+            "symbol": "FQA",
+            "event_id": catalog_wire["id"],
+            "catalog_id": binding.catalog_id,
+            "listing_id": binding.listing_id,
+        },
+        "probe_start": now.date().isoformat(),
+        "probe_end": now.date().isoformat(),
+    }
+
+    def write_manifest():
+        manifest.write_text(json.dumps(campaign))
+        manifest.chmod(0o600)
+
+    calls = []
+    seen_collector_pages = set()
+
+    def respond(request):
+        params = dict(request.url.params)
+        calls.append((request.url.host, params))
+        if request.url.host == "stream.data.alpaca.markets":
+            return httpx.Response(200, content=b"", headers={"Content-Type": "text/event-stream"})
+        if "ids" in params:
+            events = [row for row in (featured_wire, catalog_wire) if row["id"] in params["ids"]]
+            cursor = None
+        else:
+            symbols = params["symbols"].split(",")
+            events = [
+                row
+                for row in (featured_wire, catalog_wire)
+                if row["symbol"] in symbols
+                and params["start"] <= row["process_date"] <= params["end"]
+            ]
+            key = (params["symbols"], params["start"], params["end"])
+            cursor = None
+            if len(symbols) == 20 and key not in seen_collector_pages:
+                seen_collector_pages.add(key)
+                cursor = "accepted-page"
+            elif params.get("page_token"):
+                events = []
+        return httpx.Response(
+            200,
+            json={"corporate_actions": {"cash_dividends": events}, "next_page_token": cursor},
+        )
+
+    async def advance_cycle(_seconds):
+        await redis_client.delete(WINDOW_KEY)
+
+    write_manifest()
+    options = dict(
+        settings=settings,
+        sessionmaker=factory,
+        redis=redis_client,
+        upstream=httpx.MockTransport(respond),
+        sleep=advance_cycle,
+    )
+    check = await qualification.run_command(
+        ["--manifest", str(manifest), "--check-only"], **options
+    )
+    assert check["status"] == "ready" and not calls
+    assert check["minimum_attempts"] >= 12
+    run = await qualification.run_command(["--manifest", str(manifest), "--run"], **options)
+    assert run["status"] == "complete" and run["financial_noop"]
+    assert run["attempts"] == len(calls) <= 24
+    assert run["replay_attempts"] == 2
+    assert run["max_cycle_attempts"] <= 8 and run["cycles"] > 1
+    resumed = await qualification.run_command(["--manifest", str(manifest), "--run"], **options)
+    assert resumed == run and resumed["attempts"] == len(calls)
+
+    campaign["max_attempts"] = 2
+    campaign["campaign_id"] = str(uuid4())
+    write_manifest()
+    refused = await qualification.run_command(
+        ["--manifest", str(manifest), "--check-only"], **options
+    )
+    assert refused["status"] == "pending" and refused["reason"] == "attempt_headroom"
+    assert len(calls) == run["attempts"]
