@@ -1,7 +1,7 @@
 """Owned catalog History retains the label and stable identity of each event."""
 
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -33,6 +33,21 @@ from tests.test_stock_catalog_publish import _manifest, _publish
 from tests.test_stock_catalog_trading import _app, _confirm, _confirmation, _portfolio
 from tests.test_stock_catalog_trading import catalog_market as catalog_market
 from tests.test_stock_catalog_trading import execution_market as execution_market
+
+
+async def assert_posted_catalog_dividend(engine, binding, owner, root, cutoff, day):
+    """Read the current schema's posted terms as the restricted app role."""
+    async with _app(engine) as db:
+        page = await list_event_history(db, portfolio=OwnedActivePortfolio(root, owner))
+        projected = [row for row in page.model_dump(mode="json")["items"] if row.get("catalog_id")]
+    (event,) = projected
+    assert event["kind"] == "dividend"
+    assert event["symbol"] == "FQA" and event["catalog_id"] == str(binding.catalog_id)
+    assert event["eligible_quantity"] == "2.00000000"
+    assert event["rate"] == "0.25000001"
+    assert event["cash_delta"] == event["credited_amount"] == "0.50000000"
+    assert datetime.fromisoformat(event["cutoff"]) == cutoff
+    assert event["payable_date"] == day.isoformat()
 
 
 async def test_owned_catalog_fills_keep_original_ticker_after_reuse(
@@ -110,6 +125,11 @@ async def test_catalog_dividend_correction_keeps_original_owned_lineage(scoped_a
     assert event.symbol == event.original.symbol == case.listing.ticker
     assert event.payment_reference == f"dividend:{payment.payment_id}"
     assert Decimal(event.cash_delta) == Decimal("0.80")
+    assert event.original.eligible_quantity == "2.00000000"
+    assert event.original.rate == "0.50000000"
+    assert event.original.credited_amount == "1.00000000"
+    assert datetime.fromisoformat(event.original.cutoff) == case.cutoff
+    assert event.original.payable_date == case.cutoff.date().isoformat()
     serialized = event.model_dump(mode="json")
     serialized["original"]["catalog_id"] = str(case.binding.catalog_id + 1)
     with pytest.raises(ValidationError, match="Invalid catalog lineage"):

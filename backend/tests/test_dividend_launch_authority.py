@@ -34,6 +34,7 @@ from tests.test_stock_action_monitoring import dividend_wire_facts
 from tests.test_stock_action_monitoring import finance_0025 as finance_0025
 from tests.test_stock_action_monitoring import finance_0026 as finance_0026
 from tests.test_stock_admission import action_admitted, admitted
+from tests.test_stock_catalog_event_history import assert_posted_catalog_dividend
 
 
 @pytest.mark.parametrize("dividend_portfolio_case", ["unbound"], indirect=True)
@@ -300,3 +301,7 @@ async def test_two_cohorts_credit_once_after_exact_observation_renewal(
         ) == Decimal("10001.00")
         assert await db.scalar(text("SELECT count(*) FROM stock_action_revisions")) == 2
         assert await db.scalar(text("SELECT count(*) FROM stock_dividend_payments")) == 2
+        root = await db.scalar(
+            text("SELECT id FROM accounts WHERE user_id=:owner"), {"owner": owner}
+        )
+    await assert_posted_catalog_dividend(engine, binding, owner, root, cutoff, day)
