@@ -33,6 +33,7 @@ from app.services.stock_sessions import EXCHANGES, build_sessions
 
 REST_URL = "https://data.alpaca.markets/v1/corporate-actions"
 REPLAY_URL = "https://stream.data.alpaca.markets/v1beta1/events/corporate-actions"
+_REPLAY_DISPATCHED = "birja.stock_actions.replay_dispatched"
 _JITTER = random.SystemRandom().random
 _TYPES = {
     "capital_gains_distributions": "capital_gains_distribution",
@@ -1234,7 +1235,6 @@ async def _replay(
     last: str | None = None
     seen: dict[str, bytes] = {}
     terminal = False
-    dispatched = False
     request = ctx.http.build_request(
         "GET",
         REPLAY_URL,
@@ -1244,12 +1244,12 @@ async def _replay(
     )
 
     async def mark_dispatched(candidate: httpx.Request) -> None:
-        nonlocal dispatched
         if candidate is request:
-            dispatched = True
+            candidate.extensions[_REPLAY_DISPATCHED] = True
 
     # HTTPX runs request hooks before handing the request to its transport.
-    # Mark this request only after the caller's authority and deadline hooks.
+    # Direct clients dispatch after the caller's request hooks. A guarded
+    # transport can defer this marker until its own admission checks finish.
     ctx.http.event_hooks["request"].append(mark_dispatched)
     try:
         # Replay never reconnects automatically: validated partial frames/cursors
@@ -1348,12 +1348,12 @@ async def _replay(
                     )
     except ActionError as exc:
         reason = str(exc)
-        if dispatched and reason == "cycle_budget":
+        if request.extensions.get(_REPLAY_DISPATCHED) and reason == "cycle_budget":
             reason = "replay_timeout"
     except httpx.TransportError:
         reason = "source_gap"
     except TimeoutError:
-        reason = "replay_timeout" if dispatched else "cycle_budget"
+        reason = "replay_timeout" if request.extensions.get(_REPLAY_DISPATCHED) else "cycle_budget"
     finally:
         ctx.http.event_hooks["request"].remove(mark_dispatched)
     if reason in ("admission", "admission_changed", "lease"):

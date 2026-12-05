@@ -477,3 +477,62 @@ async def test_both_cohorts_complete_qualification_within_campaign_caps(
 
     await assert_deadline("headers")
     await assert_deadline("body")
+
+    guarded_manifest = qualification.Manifest.model_validate_json(json.dumps(initial_manifest))
+    current, _ = await qualification._inspection(factory, redis_client, settings, guarded_manifest)
+    delayed_intervals = []
+    upstream_destinations = []
+    admitted_request = qualification._admitted_request
+    make_budget = stock_actions._cycle_budget
+
+    async def latest_authority():
+        return current
+
+    async def slow_admission(campaign, latest, params, *, replay):
+        if replay:
+            delayed_intervals.append((params["since"], params["until"]))
+            await asyncio.sleep(8)
+        await admitted_request(campaign, latest, params, replay=replay)
+
+    def upstream(request):
+        upstream_destinations.append(str(request.url.copy_with(query=None)))
+        return respond(request)
+
+    def test_budget(config):
+        return replace(make_budget(config), attempt_seconds=0.75)
+
+    guarded_campaign = qualification._Campaign(
+        guarded_manifest,
+        current,
+        tmp_path / "guarded-replay.json",
+        {"attempts": []},
+        latest_authority,
+        factory,
+        settings,
+    )
+    await redis_client.delete(WINDOW_KEY)
+    with monkeypatch.context() as local:
+        local.setattr(qualification, "_admitted_request", slow_admission)
+        local.setattr(stock_actions, "_cycle_budget", test_budget)
+        async with httpx.AsyncClient(
+            trust_env=False,
+            transport=qualification._QualifiedTransport(
+                guarded_campaign, httpx.MockTransport(upstream)
+            ),
+        ) as http:
+            result = await stock_actions.run_stock_action_cycle(
+                sessionmaker=factory,
+                redis=redis_client,
+                http=http,
+                settings=settings,
+                source_only=True,
+                qualification_cohorts=frozenset({"featured"}),
+            )
+    assert result.status == "source_error" and len(delayed_intervals) == 1
+    assert qualification.REPLAY_URL not in upstream_destinations
+    assert all(row["kind"] == "rest" for row in guarded_campaign.owner["attempts"])
+    async with factory() as db:
+        state = await db.get_one(StockActionState, featured.coin_id)
+        retained = state.staged_continuation
+        assert retained is not None
+        assert (retained["replay_frontier"], retained["replay_end"]) == delayed_intervals[0]

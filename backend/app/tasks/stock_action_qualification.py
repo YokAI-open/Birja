@@ -38,6 +38,7 @@ from app.models.stock_catalog_finance import StockCatalogActionCoverage, StockCa
 from app.models.user import User
 from app.services.access_list import personal_stock_collection_allowed
 from app.services.alpaca_actions import (
+    _REPLAY_DISPATCHED,
     REPLAY_URL,
     REST_URL,
     ActionBudget,
@@ -871,6 +872,8 @@ class _QualifiedTransport(httpx.AsyncBaseTransport):
         destination = str(request.url.copy_with(query=None))
         params = request.url.params
         replay = destination == REPLAY_URL
+        if replay:
+            request.extensions[_REPLAY_DISPATCHED] = False
         if (
             request.method != "GET"
             or destination not in (REST_URL, REPLAY_URL)
@@ -916,6 +919,8 @@ class _QualifiedTransport(httpx.AsyncBaseTransport):
         )
         campaign.save()
         _campaign_seconds(manifest)
+        if replay:
+            request.extensions[_REPLAY_DISPATCHED] = True
         result = await self.upstream.handle_async_request(request)
         budget = ActionBudget()
         budget.observed_quota = campaign.active_quota(latest.clock)
