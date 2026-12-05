@@ -466,17 +466,16 @@ def test_shared_valuation_threshold_environment(monkeypatch):
         assert (config.price_fresh_seconds, config.price_stale_seconds) == (37, 45)
 
 
-@pytest.mark.parametrize("mode", ["disabled", "predecessor", "successor", "unavailable"])
+@pytest.mark.parametrize("mode", ["disabled", "0027", "0028", "0029", "unavailable"])
 async def test_amain_admits_private_daily_cycle_only_on_supported_schema(
     monkeypatch, scratch_database, mode
 ):
     from app.tasks import portfolio_daily_values as daily
 
     admin, migrator = scratch_database
-    if mode in {"predecessor", "successor"}:
-        revision = "0027" if mode == "predecessor" else "0028"
-        await run_migration(migrator, revision)
-        await authorize_dev(admin, revision)
+    if mode in {"0027", "0028", "0029"}:
+        await run_migration(migrator, mode)
+        await authorize_dev(admin, mode)
     config = SchedulerSettings(
         price_source="fake",
         database_url=admin.url.render_as_string(hide_password=False),
@@ -512,7 +511,7 @@ async def test_amain_admits_private_daily_cycle_only_on_supported_schema(
     monkeypatch.setattr(daily, "daily_capture_schema_available", check)
     monkeypatch.setattr(daily, "run_portfolio_daily_capture", daily_cycle)
     await scheduler.amain(asyncio.Event())
-    assert calls == (["current", "daily"] if mode == "successor" else ["current"])
+    assert calls == (["current", "daily"] if mode in {"0028", "0029"} else ["current"])
     assert len(schema_checks) == int(mode != "disabled")
 
 
@@ -530,6 +529,7 @@ async def test_dividend_loop_is_independent_and_awaits_cancellation(
         redis_url="redis://:test@127.0.0.1:56379/0",
         stock_actions_enabled=True,
         stock_dividend_posting_enabled=True,
+        stock_dividend_launch_date="2026-11-01",
         stock_actions_coverage_start="2026-11-01T00:00:00Z",
         alpaca_api_key="synthetic-key",
         alpaca_secret_key="synthetic-secret",

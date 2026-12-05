@@ -150,7 +150,9 @@ def test_dividend_posting_configured_in_production(
 
 @pytest.mark.parametrize("actions,launch_date", [(False, date(2028, 2, 29)), (True, None)])
 def test_posting_requires_actions_and_launch_date(actions, launch_date) -> None:
-    with pytest.raises(ValidationError, match="dividend posting requires actions and a launch date"):
+    with pytest.raises(
+        ValidationError, match="dividend posting requires actions and a launch date"
+    ):
         _settings(
             stock_dividend_posting_enabled=True,
             stock_actions_enabled=actions,

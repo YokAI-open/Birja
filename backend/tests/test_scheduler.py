@@ -1,7 +1,7 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -37,7 +37,7 @@ NOW = datetime(2026, 10, 28, 12, 0, 0, tzinfo=UTC)
     [
         (False, False, False, False),
         (False, True, False, False),
-        (True, False, True, False),
+        (True, False, False, False),
         (True, True, True, False),
         (True, True, True, True),
     ],
@@ -51,6 +51,7 @@ async def test_independent_stock_loops(
         redis_url="redis://:test@127.0.0.1:56379/0",
         stock_actions_enabled=actions_enabled,
         stock_dividend_posting_enabled=posting_enabled,
+        stock_dividend_launch_date=date(2026, 11, 1),
         stock_data_enabled=quotes,
         stock_actions_coverage_start=datetime(2026, 11, 1, tzinfo=UTC),
         alpaca_api_key="synthetic-key",
@@ -118,6 +119,7 @@ async def test_personal_stock_loops_pause_when_another_address_is_listed(monkeyp
         stock_data_enabled=True,
         stock_actions_enabled=True,
         stock_dividend_posting_enabled=True,
+        stock_dividend_launch_date=date(2026, 11, 1),
         stock_actions_coverage_start=datetime(2026, 11, 1, tzinfo=UTC),
         alpaca_api_key="synthetic-key",
         alpaca_secret_key="synthetic-secret",

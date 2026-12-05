@@ -389,9 +389,10 @@ class SchedulerSettings(MarketValuationSettings):
 
     @model_validator(mode="after")
     def _check_action_policy(self) -> SchedulerSettings:
-        # Production posting needs the cash procedure to enforce the launch date.
-        if self.env == "prod" and self.stock_dividend_posting_enabled:
-            raise ValueError("dividend posting is disabled in production")
+        if self.stock_dividend_posting_enabled and (
+            not self.stock_actions_enabled or self.stock_dividend_launch_date is None
+        ):
+            raise ValueError("dividend posting requires actions and a launch date")
         baseline = self.stock_actions_coverage_start
         if baseline is not None and (
             baseline.tzinfo is None or baseline.utcoffset() != UTC.utcoffset(baseline)
