@@ -9,7 +9,7 @@ import asyncio
 import json
 import logging
 import secrets
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
@@ -35,8 +35,10 @@ from app.models.trade import Holding
 from app.services.alpaca_actions import (
     ActionBatch,
     ActionBudget,
+    ActionCoverage,
     ActionError,
     ActionEvidence,
+    KnownIDContinuation,
     fetch_action_snapshot,
     recheck_action_ids,
     replay_action_mutations,
@@ -47,6 +49,7 @@ from app.services.corporate_actions import (
     derive_dividend_entitlements,
     persist_action_batch,
 )
+from app.services.dividend_source_evidence import featured_dividend_evidence
 from app.services.stock_admission import ProductAdmission, evaluate_admission
 from app.services.stock_catalog_action_demand import selected_catalog_actions
 from app.services.stock_catalog_actions import (
@@ -63,9 +66,16 @@ from app.tasks.stock_scheduler import _RELEASE_LUA, _admissions, reserve_account
 
 LOCK_KEY = "sim:stock:actions:lock"
 WINDOW_KEY = "sim:stock:actions:window"
+NEXT_COHORT_KEY = "sim:stock:actions:next-cohort"
 REPLAY_RESIZE_REASONS = frozenset(
     {"response_limit", "byte_budget", "mutation_budget", "cycle_budget", "replay_timeout"}
 )
+CURSOR_REJECTIONS = frozenset({"page_token_rejected", "cursor_loop", "known_cursor_mismatch"})
+PENDING_REASONS = REPLAY_RESIZE_REASONS | frozenset(
+    {"attempt_budget", "account_budget", "provider_quota", "page_budget", "missing_or_uncertain"}
+)
+KNOWN_ID_LIMIT = 1000
+KNOWN_ID_CHUNK = 32
 logger = logging.getLogger(__name__)
 
 
@@ -108,6 +118,371 @@ def _allowed(
 
 async def _clock(db: AsyncSession) -> datetime:
     return cast(datetime, (await db.execute(select(func.clock_timestamp()))).scalar_one())
+
+
+@dataclass(frozen=True)
+class _KnownSource:
+    key: int
+    identity: str
+    coin_id: int
+
+
+@dataclass(frozen=True)
+class _KnownSweep:
+    key: str
+    high_water: int
+    sources: tuple[_KnownSource, ...]
+    offset: int = 0
+    continuation: KnownIDContinuation | None = None
+    missing: tuple[int, ...] = ()
+    uncertain: tuple[int, ...] = ()
+    retried: bool = False
+    stalled: bool = False
+    gaps_recorded: bool = False
+
+    @property
+    def complete(self) -> bool:
+        return self.offset == len(self.sources) and not self.stalled
+
+    def as_progress(self) -> dict[str, Any]:
+        data = {
+            "key": self.key,
+            "high_water": self.high_water,
+            "count": len(self.sources),
+            "offset": self.offset,
+            "missing": list(self.missing),
+            "uncertain": list(self.uncertain),
+            "retried": self.retried,
+            "stalled": self.stalled,
+            "gaps_recorded": self.gaps_recorded,
+        }
+        return {
+            **data,
+            "continuation": (
+                json.loads(json.dumps(asdict(self.continuation)))
+                if self.continuation is not None
+                else None
+            ),
+        }
+
+
+async def _known_sources(
+    db: AsyncSession, coin_ids: list[int], high_water: int | None
+) -> tuple[_KnownSource, ...]:
+    statement = (
+        select(StockActionSource.id, StockActionSource.provider_event_id, StockActionEvent.coin_id)
+        .join(StockActionEvent, StockActionEvent.id == StockActionSource.event_id)
+        .where(
+            StockActionSource.provider == "alpaca",
+            StockActionSource.product == "actions",
+            StockActionEvent.coin_id.in_(coin_ids),
+        )
+        .order_by(StockActionSource.id)
+        .limit(KNOWN_ID_LIMIT + 1)
+    )
+    if high_water is not None:
+        statement = statement.where(StockActionSource.id <= high_water)
+    sources = tuple(
+        _KnownSource(key, event, coin) for key, event, coin in await db.execute(statement)
+    )
+    if len(sources) > KNOWN_ID_LIMIT:
+        raise ActionError("known_id_budget")
+    return sources
+
+
+async def _load_known_sweep(
+    db: AsyncSession,
+    coin_ids: list[int],
+    policy_key: str,
+    target: datetime,
+    saved: dict[str, Any] | None,
+) -> _KnownSweep:
+    high_water = saved.get("high_water") if saved is not None else None
+    if saved is not None and (type(high_water) is not int or high_water < 0):
+        raise ActionError("known_membership_changed")
+    sources = await _known_sources(db, coin_ids, high_water)
+    if high_water is None:
+        high_water = sources[-1].key if sources else 0
+    key = sha256(
+        json.dumps(
+            (
+                policy_key,
+                target.isoformat(),
+                high_water,
+                [(s.key, s.identity, s.coin_id) for s in sources],
+            )
+        ).encode()
+    ).hexdigest()
+    if saved is None:
+        return _KnownSweep(key, high_water, sources)
+    offset = saved.get("offset")
+    if (
+        saved.get("key") != key
+        or saved.get("count") != len(sources)
+        or type(offset) is not int
+        or not 0 <= offset <= len(sources)
+        or (offset != len(sources) and offset % KNOWN_ID_CHUNK)
+    ):
+        raise ActionError("known_membership_changed")
+    try:
+        data = saved.get("continuation")
+        resume = (
+            KnownIDContinuation(
+                data["query_key"],
+                data["token"],
+                tuple(data["page_keys"]),
+                tuple((identity, digest) for identity, digest in data["matches"]),
+                tuple(data["uncertain"]),
+            )
+            if data is not None
+            else None
+        )
+        missing, uncertain = tuple(saved["missing"]), tuple(saved["uncertain"])
+        if (
+            set(missing) - {s.key for s in sources[:offset]}
+            or set(uncertain) - {s.key for s in sources[: offset + KNOWN_ID_CHUNK]}
+            or len(missing) + len(uncertain) > KNOWN_ID_LIMIT
+        ):
+            raise ValueError("unbound source key")
+    except AttributeError, KeyError, TypeError, ValueError:
+        raise ActionError("known_membership_changed") from None
+    return _KnownSweep(
+        key,
+        high_water,
+        sources,
+        offset,
+        resume,
+        missing,
+        uncertain,
+        saved.get("retried") is True,
+        saved.get("stalled") is True,
+        saved.get("gaps_recorded") is True,
+    )
+
+
+async def _advance_known_sweep(
+    sweep: _KnownSweep,
+    names: dict[int, str],
+    budget: ActionBudget,
+    recheck: Callable[[dict[str, str], KnownIDContinuation | None, str], Awaitable[ActionBatch]],
+) -> tuple[_KnownSweep, list[ActionBatch], str]:
+    batches: list[ActionBatch] = []
+    reason = "known_id_stalled" if sweep.stalled else "attempt_budget"
+    while not sweep.complete and not sweep.stalled and budget.attempts < budget.max_attempts:
+        chunk = sweep.sources[sweep.offset : sweep.offset + KNOWN_ID_CHUNK]
+        source_keys = {source.identity: source.key for source in chunk}
+        batch = await recheck(
+            {source.identity: names[source.coin_id] for source in chunk},
+            sweep.continuation,
+            sweep.key,
+        )
+        reason = batch.reason
+        newly_uncertain = {
+            c.start
+            for c in batch.coverage
+            if c.reason == "identity_uncertain" and source_keys[c.start] not in sweep.uncertain
+        }
+        accepted = tuple(
+            replace(c, reason="missing_or_uncertain") if c.start in newly_uncertain else c
+            for c in batch.coverage
+            if c.reason == "matched" or c.start in newly_uncertain
+        )
+        if accepted or batch.uncertain_coin_ids:
+            batches.append(replace(batch, coverage=accepted))
+        sweep = replace(
+            sweep,
+            uncertain=tuple(
+                sorted({*sweep.uncertain, *(source_keys[id_] for id_ in newly_uncertain)})
+            ),
+        )
+        if any(c.complete and not c.start and c.kind == "known_id" for c in batch.coverage):
+            unseen = tuple(
+                source_keys[c.start]
+                for c in batch.coverage
+                if c.reason == "missing_or_uncertain"
+                and source_keys[c.start] not in sweep.uncertain
+            )
+            sweep = replace(
+                sweep,
+                offset=sweep.offset + len(chunk),
+                continuation=None,
+                missing=tuple(sorted((*sweep.missing, *unseen))),
+                retried=False,
+            )
+        elif reason in CURSOR_REJECTIONS:
+            sweep = replace(sweep, continuation=None, retried=True, stalled=sweep.retried)
+        else:
+            sweep = replace(sweep, continuation=batch.known_continuation or sweep.continuation)
+            break
+    if sweep.complete and not sweep.gaps_recorded:
+        missing = tuple(
+            ActionCoverage(
+                "known_id", source.identity, source.identity, False, "missing_or_uncertain"
+            )
+            for source in sweep.sources
+            if source.key in sweep.missing
+        )
+        if missing:
+            batches.append(ActionBatch(coverage=missing, reason="missing_or_uncertain"))
+        sweep = replace(sweep, gaps_recorded=True)
+    return sweep, batches, reason
+
+
+def _action_fragment(
+    batch: ActionBatch,
+    coin_id: int,
+    id_coins: dict[str, int],
+) -> ActionBatch:
+    observations = tuple(o for o in batch.observations if o.action.coin_id == coin_id)
+    coverage = tuple(
+        c for c in batch.coverage if c.start not in id_coins or id_coins[c.start] == coin_id
+    )
+    return replace(
+        batch,
+        observations=observations,
+        records=tuple(o.action for o in observations),
+        coverage=coverage,
+    )
+
+
+def _retained_terminal(
+    progress: dict[str, Any], key: str, target: datetime
+) -> dict[str, str] | None:
+    witness = progress.get("replay_terminal")
+    if (
+        isinstance(witness, dict)
+        and progress.get("policy_key") == key
+        and witness.get("target") == target.isoformat()
+        and witness.get("end") == target.isoformat()
+        and witness.get("reason") == "historical_until_close"
+    ):
+        return witness
+    return None
+
+
+def _action_attempt(
+    prior: dict[str, Any],
+    checked: datetime,
+    budget: ActionBudget,
+    observations: int,
+    reason: str,
+    *,
+    advanced: bool,
+    completed: bool,
+) -> dict[str, Any]:
+    previous = prior.get("last_attempt", {})
+    return {
+        "started_at": previous.get("started_at", checked.isoformat()),
+        "progress_at": checked.isoformat() if advanced else previous.get("progress_at"),
+        "checked_at": checked.isoformat(),
+        "attempts": budget.attempts,
+        "observations": observations,
+        "outcome": (
+            "complete"
+            if completed
+            else "progress"
+            if advanced
+            else "stalled"
+            if previous.get("reason") == reason
+            else "pending"
+        ),
+        "reason": reason,
+    }
+
+
+def _completed_window(
+    policy_key: str,
+    baseline: datetime,
+    target: datetime,
+    checked: datetime,
+    observations: int,
+    sweep: _KnownSweep,
+    replay: dict[str, str],
+    calendar: ProductAdmission,
+) -> dict[str, Any]:
+    return {
+        "policy_key": policy_key,
+        "start": baseline.isoformat(),
+        "end": target.isoformat(),
+        "checked_at": checked.isoformat(),
+        "observations": observations,
+        "quiet": observations == 0,
+        "known_sweep_key": sweep.key,
+        "known_count": len(sweep.sources),
+        "calendar_generation": calendar.generation,
+        "replay": replay,
+    }
+
+
+def _shared_progress(stages: list[dict[str, Any]], policy_key: str) -> dict[str, Any]:
+    fields = (
+        "target_until",
+        "next_date",
+        "continuation",
+        "rest_retried",
+        "rest_stalled",
+        "replay_frontier",
+        "replay_at",
+        "replay_end",
+        "replay_terminal",
+        "known_sweep",
+        "observations",
+        "blocked_coins",
+    )
+    first = stages[0]
+    if all(
+        stage.get("policy_key") == policy_key
+        and all(stage.get(field) == first.get(field) for field in fields)
+        for stage in stages
+    ):
+        return first
+    return {}
+
+
+def _rest_progress(
+    batch: ActionBatch,
+    start: date,
+    end: date,
+    retry: bool,
+) -> tuple[date, str | None, bool, bool]:
+    if batch.complete and not batch.uncertain_coin_ids:
+        return end + timedelta(days=1), None, False, False
+    if batch.reason in CURSOR_REJECTIONS:
+        return start, None, True, retry
+    return start, batch.continuation, retry, False
+
+
+def _replay_progress(
+    batch: ActionBatch,
+    since: datetime,
+    end: datetime,
+    target: datetime,
+    replay_start: datetime,
+) -> tuple[datetime, datetime, dict[str, str] | None, str]:
+    if batch.complete:
+        witness = (
+            {
+                "start": replay_start.isoformat(),
+                "end": end.isoformat(),
+                "terminal_start": since.isoformat(),
+                "target": target.isoformat(),
+                "reason": batch.reason,
+            }
+            if end == target
+            else None
+        )
+        return end, min(target, end + (end - since)), witness, batch.reason
+    if batch.reason in REPLAY_RESIZE_REASONS:
+        next_end = since + (end - since) / 2
+        return since, next_end, None, "replay_density_limit" if next_end <= since else batch.reason
+    return since, end, None, batch.reason
+
+
+def _reserve_cap(budget: ActionBudget, checked: datetime, cap: int | None = None) -> int | None:
+    observed = budget.observed_quota
+    if observed is not None and checked < observed.resets_at:
+        return observed.limit if cap is None else min(cap, observed.limit)
+    return cap
 
 
 async def _refresh(
@@ -206,11 +581,14 @@ async def _refresh(
             if (
                 state.admission_generation != original["actions"].generation
                 or stage.get("policy_key") != policy_key
+                or stage.get("state_epoch", state.epoch) != state.epoch
             ):
-                stage = {}
+                stage = (
+                    {"last_completed": stage["last_completed"]} if "last_completed" in stage else {}
+                )
             checked = await _clock(db)
             keep_lease = (
-                bool(stage)
+                stage.get("policy_key") == policy_key
                 and state.health == "current"
                 and state.covered_until is not None
                 and state.valid_until is not None
@@ -218,82 +596,187 @@ async def _refresh(
                 and (state.next_blocking_at is None or checked < state.next_blocking_at)
             )
             if not keep_lease:
+                if state.health != "reconciling" or stage.get("state_epoch") != state.epoch:
+                    state.epoch += 1
                 state.health = "reconciling"
                 state.valid_until = None
-                state.epoch += 1
             state.admission_generation = original["actions"].generation
             checkpoints[mapping.coin_id] = (state.epoch, stage, state.covered_until)
     stages = [stage for _, stage, _ in checkpoints.values()]
-    pending_targets = [
-        datetime.fromisoformat(stage["target_until"])
-        for stage in stages
-        if stage.get("target_until")
-    ]
-    if pending_targets:
-        until = min(pending_targets)
+    shared = _shared_progress(stages, policy_key)
+    prior = shared if shared.get("target_until") else {}
+    if prior:
+        until = datetime.fromisoformat(prior["target_until"])
     horizon = until.date() + timedelta(days=getattr(settings, "stock_actions_future_days", 90))
-    # Choose the least advanced durable segment across all twenty, including
-    # interrupted previous commits. Never skip an instrument after a crash.
-    starts = [
+    start = min(
         date.fromisoformat(stage["next_date"]) if "next_date" in stage else baseline.date()
         for _, stage, _ in checkpoints.values()
-    ]
-    start = min(starts)
-    end = min(
-        horizon, start + timedelta(days=getattr(settings, "stock_actions_segment_days", 31) - 1)
     )
-    async with sessionmaker() as db:
-        known = (
-            await db.execute(
-                select(StockActionSource.provider_event_id, StockActionEvent.coin_id)
-                .join(StockActionEvent, StockActionEvent.id == StockActionSource.event_id)
-                .where(
-                    StockActionSource.provider == "alpaca",
-                    StockActionSource.product == "actions",
-                    StockActionEvent.coin_id.in_([mapping.coin_id for mapping in mappings]),
-                )
-                .order_by(StockActionSource.id)
-                .limit(1001)
-            )
-        ).all()
-    if len(known) > 1000:
-        raise ActionError("known_id_budget")
+    segment_days = getattr(settings, "stock_actions_segment_days", 31)
+    end = min(horizon, start + timedelta(days=segment_days - 1))
     symbol_by_id = {m.coin_id: m.symbol for m in mappings}
-    ids = {identity: symbol_by_id[cid] for identity, cid in known}
-    tokens = [stage.get("continuation") for stage in stages]
-    page_token = tokens[0] if len(set(tokens)) == 1 else None
-    rest_complete = start > horizon
-    frontiers = [
-        datetime.fromisoformat(stage["replay_frontier"])
-        if stage.get("replay_frontier")
-        else baseline
-        for stage in stages
-    ]
-    since = min(frontiers)
-    replay_ends = [
-        datetime.fromisoformat(stage["replay_end"]) if stage.get("replay_end") else until
-        for stage in stages
-    ]
-    replay_end = min(until, *replay_ends)
+    coin_ids = list(symbol_by_id)
+    page_token = prior.get("continuation") if prior.get("next_date") == start.isoformat() else None
+    replay_start = min(covered or baseline for _, _, covered in checkpoints.values())
+    since = datetime.fromisoformat(prior["replay_frontier"]) if prior else replay_start
+    replay_end = datetime.fromisoformat(prior["replay_end"]) if prior else until
+    terminal = _retained_terminal(prior, policy_key, until)
+    if since == until and terminal is None and prior.get("replay_terminal"):
+        since = replay_start
+    blocked = set(cast(list[int], prior.get("blocked_coins", [])))
+    observations = int(prior.get("observations", 0))
+    rest_retried = bool(prior.get("rest_retried"))
+    rest_stalled = bool(prior.get("rest_stalled"))
+    next_date, next_replay_end, frontier = start, replay_end, since
+    reason = "rest_stalled" if rest_stalled else "source_gap"
+    sweep: _KnownSweep | None = None
+    batches: list[ActionBatch] = []
+    id_coins: dict[str, int] = {}
+    replay_attempted = False
+
+    def progress() -> dict[str, Any]:
+        return {
+            "policy_key": policy_key,
+            "target_until": until.isoformat(),
+            "next_date": next_date.isoformat(),
+            "segment_start": start.isoformat(),
+            "segment_end": end.isoformat(),
+            "until": until.isoformat(),
+            "complete": next_date > horizon,
+            "continuation": page_token,
+            "rest_retried": rest_retried,
+            "rest_stalled": rest_stalled,
+            "replay_frontier": frontier.isoformat(),
+            "replay_end": next_replay_end.isoformat(),
+            "replay_terminal": terminal,
+            "known_sweep": sweep.as_progress() if sweep is not None else None,
+            "observations": observations,
+            "blocked_coins": sorted(blocked),
+            "reason": reason,
+        }
+
+    async def save(stage_progress: dict[str, Any]) -> None:
+        for mapping in mappings:
+            await guard()
+            async with sessionmaker.begin() as db:
+                await acquire_stock_gate(db, mapping.coin_id)
+                state = cast(StockActionState, await db.get(StockActionState, mapping.coin_id))
+                epoch, staged, covered = checkpoints[mapping.coin_id]
+                if state.epoch != epoch or state.covered_until != covered:
+                    raise ActionError("publication_changed")
+                for batch in batches:
+                    fragment = _action_fragment(batch, mapping.coin_id, id_coins)
+                    await persist_action_batch(
+                        db,
+                        fragment,
+                        original["actions"],
+                        known_sweep_key=sweep.key
+                        if sweep is not None
+                        and any(c.kind == "known_id" for c in fragment.coverage)
+                        else None,
+                        **scope,
+                    )
+                if mapping.coin_id in blocked:
+                    state.health = "reconciling"
+                    state.valid_until = None
+                state.staged_continuation = {
+                    **(
+                        {"last_completed": staged["last_completed"]}
+                        if "last_completed" in staged
+                        else {}
+                    ),
+                    **stage_progress,
+                    "state_epoch": state.epoch,
+                }
+                state.cursor = next(
+                    (
+                        o.cursor
+                        for b in reversed(batches)
+                        for o in reversed(b.observations)
+                        if o.cursor
+                    ),
+                    next(
+                        (
+                            b.continuation
+                            for b in reversed(batches)
+                            if any(c.kind == "replay" for c in b.coverage)
+                        ),
+                        None,
+                    )
+                    or state.cursor,
+                )
+                await db.flush()
+                checkpoints[mapping.coin_id] = (
+                    state.epoch,
+                    state.staged_continuation,
+                    state.covered_until,
+                )
+                await guard()
 
     async def before_request(request: httpx.Request) -> None:
         await guard()
-        if not await reserve_account_attempt(redis, settings, original):
+        if not await reserve_account_attempt(
+            redis, settings, original, cap=_reserve_cap(budget, now())
+        ):
             raise ActionError("account_budget")
         await guard()
 
+    async def recheck(
+        ids: dict[str, str], resume: KnownIDContinuation | None, key: str
+    ) -> ActionBatch:
+        return await recheck_action_ids(
+            http,
+            mappings,
+            evidence,
+            now,
+            budget,
+            ids=ids,
+            resume=resume,
+            proof_scope=key,
+            lease=lease,
+            featured_calendar=original["calendar"],
+            **scope,
+        )
+
+    async def replay_next() -> None:
+        nonlocal replay_attempted, frontier, next_replay_end, terminal, reason, observations
+        if terminal is not None or replay_attempted or budget.attempts >= budget.max_attempts:
+            return
+        replay_attempted = True
+        replay = await replay_action_mutations(
+            http,
+            mappings,
+            evidence,
+            now,
+            budget,
+            since=frontier,
+            until=next_replay_end,
+            lease=lease,
+            featured_calendar=original["calendar"],
+            **scope,
+        )
+        batches.append(replay)
+        blocked.update(replay.uncertain_coin_ids)
+        observations += len(replay.observations)
+        frontier, next_replay_end, terminal, reason = _replay_progress(
+            replay,
+            frontier,
+            next_replay_end,
+            until,
+            replay_start,
+        )
+
     http.event_hooks["request"].append(before_request)
     try:
-        batches: list[ActionBatch] = []
-        snapshot = None
-        if not rest_complete:
+        while next_date <= horizon and not rest_stalled and budget.attempts < budget.max_attempts:
+            end = min(horizon, next_date + timedelta(days=segment_days - 1))
             snapshot = await fetch_action_snapshot(
                 http,
                 mappings,
                 evidence,
                 now,
                 budget,
-                start=start,
+                start=next_date,
                 end=end,
                 lease=lease,
                 page_token=page_token,
@@ -301,107 +784,75 @@ async def _refresh(
                 **scope,
             )
             batches.append(snapshot)
-            rest_complete = snapshot.complete and end == horizon
-        if ids:
-            batches.append(
-                await recheck_action_ids(
-                    http,
-                    mappings,
-                    evidence,
-                    now,
-                    budget,
-                    ids=ids,
-                    lease=lease,
-                    featured_calendar=original["calendar"],
-                    **scope,
-                )
+            reason = snapshot.reason
+            blocked.update(snapshot.uncertain_coin_ids)
+            observations += len(snapshot.observations)
+            next_date, page_token, rest_retried, rest_stalled = _rest_progress(
+                snapshot,
+                next_date,
+                end,
+                rest_retried,
             )
-        replay = await replay_action_mutations(
-            http,
-            mappings,
-            evidence,
-            now,
-            budget,
-            since=since,
-            until=replay_end,
-            lease=lease,
-            featured_calendar=original["calendar"],
-            **scope,
-        )
-        batches.append(replay)
+            if not snapshot.complete or snapshot.uncertain_coin_ids:
+                break
+            await replay_next()
+        if next_date > horizon:
+            await replay_next()
+            if any(batch.observations for batch in batches):
+                # Durable rows participate in the frozen scope; the same
+                # transactions record the accepted discovery/replay progress.
+                await save(progress())
+                batches.clear()
+            async with sessionmaker() as db:
+                sweep = await _load_known_sweep(
+                    db, coin_ids, policy_key, until, prior.get("known_sweep")
+                )
+            id_coins = {source.identity: source.coin_id for source in sweep.sources}
+            sweep, known_batches, known_reason = await _advance_known_sweep(
+                sweep,
+                symbol_by_id,
+                budget,
+                recheck,
+            )
+            batches.extend(known_batches)
+            observations += sum(len(batch.observations) for batch in known_batches)
+            blocked.update(
+                source.coin_id
+                for source in sweep.sources
+                if source.key in sweep.uncertain or (sweep.complete and source.key in sweep.missing)
+            )
+            if not sweep.complete:
+                reason = known_reason
+    except ActionError as exc:
+        if str(exc) not in ("known_id_budget", "known_membership_changed"):
+            raise
+        reason = str(exc)
+        if reason == "known_membership_changed":
+            frontier = replay_start
+            next_replay_end = until
+            terminal = None
     finally:
         http.event_hooks["request"].remove(before_request)
-    replay_frontier = replay_end if replay.complete else since
-    next_replay_end = min(until, replay_end + (replay_end - since))
-    density_limit = False
-    if not replay.complete:
-        if replay.reason in REPLAY_RESIZE_REASONS:
-            next_replay_end = since + (replay_end - since) / 2
-            density_limit = next_replay_end <= since
-        else:
-            next_replay_end = replay_end
-    complete = (
-        all(batch.complete for batch in batches) and rest_complete and replay_frontier == until
+    complete = terminal is not None and sweep is not None and sweep.complete and next_date > horizon
+    if blocked:
+        reason = "identity_or_known_id_gap"
+    staged = progress()
+    staged["last_attempt"] = _action_attempt(
+        prior,
+        now(),
+        budget,
+        observations,
+        reason,
+        advanced=(
+            next_date > start
+            or frontier > since
+            or page_token != prior.get("continuation")
+            or staged["known_sweep"] != prior.get("known_sweep")
+        ),
+        completed=complete and not blocked,
     )
-    # Missing-ID evidence has no action row; route it using retained identity.
-    id_coin = {identity: cid for identity, cid in known}
-    for mapping in mappings:
-        await guard()
-        async with sessionmaker.begin() as db:
-            await acquire_stock_gate(db, mapping.coin_id)
-            for batch in batches:
-                observations = tuple(
-                    o for o in batch.observations if o.action.coin_id == mapping.coin_id
-                )
-                coverage = tuple(
-                    c
-                    for c in batch.coverage
-                    if c.kind != "known_id"
-                    or c.start not in id_coin
-                    or id_coin[c.start] == mapping.coin_id
-                )
-                await persist_action_batch(
-                    db,
-                    replace(
-                        batch,
-                        observations=observations,
-                        records=tuple(o.action for o in observations),
-                        coverage=coverage,
-                    ),
-                    original["actions"],
-                    **scope,
-                )
-            state = cast(StockActionState, await db.get(StockActionState, mapping.coin_id))
-            state.staged_continuation = {
-                "policy_key": policy_key,
-                "target_until": until.isoformat(),
-                "next_date": (
-                    (end + timedelta(days=1))
-                    if snapshot is not None and snapshot.complete
-                    else start
-                ).isoformat(),
-                "segment_start": start.isoformat(),
-                "segment_end": end.isoformat(),
-                "until": until.isoformat(),
-                "complete": rest_complete,
-                "continuation": snapshot.continuation if snapshot is not None else None,
-                "replay_frontier": replay_frontier.isoformat(),
-                "replay_end": next_replay_end.isoformat(),
-                "reason": "replay_density_limit" if density_limit else replay.reason,
-            }
-            state.cursor = next(
-                (o.cursor for b in reversed(batches) for o in reversed(b.observations) if o.cursor),
-                replay.continuation or state.cursor,
-            )
-            await db.flush()
-            checkpoints[mapping.coin_id] = (
-                state.epoch,
-                state.staged_continuation,
-                state.covered_until,
-            )
-            # Permission and lease checked after all awaited ingestion too.
-            await guard()
-    if not complete:
+    await save(staged)
+    if not complete or sweep is None or terminal is None:
         return CycleResult("source_error")
     await guard()
     # Lock in deterministic order before the final global health publication.
@@ -419,9 +870,11 @@ async def _refresh(
         )
         latest = await _admissions(db)
         checked = await _clock(db)
+        accepted = await _load_known_sweep(db, coin_ids, policy_key, until, sweep.as_progress())
         if (
             len(rows) != 20
             or latest != original
+            or accepted != sweep
             or not _allowed(latest, settings, checked)
             or any(
                 r.epoch != checkpoints[r.coin_id][0]
@@ -441,25 +894,47 @@ async def _refresh(
             ),
             datetime.fromisoformat(original["calendar"].calendar["review_valid_until"]),
         )
-        current = checked < deadline
+        current_ids = set()
+        reviewed = featured_dividend_evidence(latest["actions"], at=checked, **scope)
         for state in rows:
-            state.coverage_start = baseline
-            state.covered_until = until
-            state.health = "current" if current else "reconciling"
-            state.checked_at = checked if current else None
-            state.valid_until = deadline if current else None
-            state.staged_continuation = {
-                **cast(dict[str, Any], state.staged_continuation),
+            row_progress = {
+                **(state.staged_continuation or {}),
                 "target_until": None,
                 "replay_end": None,
             }
+            if state.coin_id not in blocked:
+                state.coverage_start = baseline
+                state.covered_until = until
+                symbol = symbol_by_id[state.coin_id]
+                expires = min(
+                    [deadline, *(item.valid_until for item in reviewed if item.symbol == symbol)]
+                )
+                current = checked < expires
+                state.health = "current" if current else "reconciling"
+                state.checked_at = checked if current else None
+                state.valid_until = expires if current else None
+                row_progress["last_completed"] = _completed_window(
+                    policy_key,
+                    baseline,
+                    until,
+                    checked,
+                    observations,
+                    sweep,
+                    terminal,
+                    original["calendar"],
+                )
+                if current:
+                    current_ids.add(state.coin_id)
+            state.staged_continuation = row_progress
         await db.flush()
-        if not current:
+        if not current_ids:
             # Persist the completed historical frontier so the next cycle can
             # catch up without granting an order lease for stale evidence.
             await guard()
             return CycleResult("source_error")
         for mapping in mappings:
+            if mapping.coin_id not in current_ids:
+                continue
             state = next(row for row in rows if row.coin_id == mapping.coin_id)
             await _guard(
                 db,
@@ -473,12 +948,14 @@ async def _refresh(
             )
         await guard()
     for mapping in mappings:
+        if mapping.coin_id not in current_ids:
+            continue
         await guard()
         async with sessionmaker.begin() as db:
             await apply_due_actions(db, mapping.coin_id, **scope)
             await _monitor_dividend_entitlements(db, mapping.coin_id, scope)
             await guard()
-    return CycleResult("ok")
+    return CycleResult("source_error" if blocked else "ok")
 
 
 @dataclass(frozen=True)
@@ -558,7 +1035,9 @@ async def _prepare_catalog_action(
         coverage.listing_id,
         coverage.journal_origin,
     ) == (binding.catalog_id, authority.admission_id, binding.listing_id, origin)
-    stage = dict(state.staged_continuation or {}) if same_version else {}
+    stage = dict(state.staged_continuation or {})
+    if not same_version or stage.get("state_epoch", state.epoch) != state.epoch:
+        stage = {"last_completed": stage["last_completed"]} if "last_completed" in stage else {}
     covered_until = None
     snapshot_through = None
     if (
@@ -628,22 +1107,8 @@ def _catalog_window(
     key: str,
     settings: SchedulerSettings,
 ) -> _CatalogWindow:
-    progress = stages[0].stage
-    same_stage = all(
-        stage.stage.get("policy_key") == key
-        and all(
-            stage.stage.get(field) == progress.get(field)
-            for field in (
-                "target_until",
-                "next_date",
-                "replay_at",
-                "replay_end",
-                "continuation",
-            )
-        )
-        for stage in stages
-    )
-    if same_stage and progress.get("target_until"):
+    progress = _shared_progress([stage.stage for stage in stages], key)
+    if progress.get("target_until"):
         target = datetime.fromisoformat(progress["target_until"])
         start = date.fromisoformat(progress["next_date"])
         replay_at = datetime.fromisoformat(progress["replay_at"])
@@ -717,6 +1182,7 @@ async def _publish_catalog_action_window(
     id_coins: dict[str, int],
     blocked: set[int],
     settings: SchedulerSettings,
+    sweep: _KnownSweep | None = None,
 ) -> None:
     coin_id = authority.binding.coin_id
     await lock_catalog_action_scope(db)
@@ -735,20 +1201,15 @@ async def _publish_catalog_action_window(
         raise ActionError("publication_changed")
 
     for batch in batches:
-        observations = tuple(o for o in batch.observations if o.action.coin_id == coin_id)
-        fragments = tuple(
-            c for c in batch.coverage if c.start not in id_coins or id_coins[c.start] == coin_id
-        )
+        fragment = _action_fragment(batch, coin_id, id_coins)
         await persist_action_batch(
             db,
-            replace(
-                batch,
-                observations=observations,
-                records=tuple(o.action for o in observations),
-                coverage=fragments,
-            ),
+            fragment,
             None,
             catalog=authority,
+            known_sweep_key=sweep.key
+            if sweep is not None and any(c.kind == "known_id" for c in fragment.coverage)
+            else None,
             **scope,
         )
     checked = await _clock(db)
@@ -766,6 +1227,12 @@ async def _publish_catalog_action_window(
         != authority
     ):
         raise ActionError("publication_changed")
+    previous_result = stage.stage.get("last_completed")
+    staged = {
+        **({"last_completed": previous_result} if previous_result is not None else {}),
+        **progress,
+        "state_epoch": state.epoch,
+    }
     if coin_id in blocked:
         # Re-read the disputed interval rather than advancing beyond it.
         if state.health == "current":
@@ -774,22 +1241,42 @@ async def _publish_catalog_action_window(
         state.valid_until = coverage.valid_until = None
         state.cursor = coverage.cursor = None
         state.checked_at = coverage.observed_at = checked
-        state.staged_continuation = {"reason": "identity_or_known_id_gap"}
+        state.staged_continuation = {
+            **staged,
+            "reason": "identity_or_known_id_gap",
+            "state_epoch": state.epoch,
+            "target_until": None if complete else progress["target_until"],
+        }
         state.coverage_start = coverage.coverage_start = None
         state.covered_until = coverage.covered_until = None
-    elif complete:
+    elif complete and sweep is not None:
         origin = authority.journal_origin
         state.cursor = coverage.cursor = None
         state.checked_at = coverage.observed_at = checked
         state.coverage_start = coverage.coverage_start = origin
         state.covered_until = coverage.covered_until = window.target
         deadline = min(
-            authority.valid_until,
-            window.target + timedelta(seconds=settings.stock_actions_health_max_age_seconds),
+            [
+                authority.valid_until,
+                window.target + timedelta(seconds=settings.stock_actions_health_max_age_seconds),
+                *(review.valid_until for review in authority.dividend_evidence),
+            ]
         )
         state.staged_continuation = {
+            **staged,
+            "target_until": None,
             "completed_policy": stage.proof_key,
             "snapshot_through": window.horizon.isoformat(),
+            "last_completed": _completed_window(
+                progress["policy_key"],
+                origin,
+                window.target,
+                checked,
+                progress["observations"],
+                sweep,
+                progress["replay_terminal"],
+                authority.calendar,
+            ),
         }
         state.health = "current" if checked < deadline else "reconciling"
         state.valid_until = coverage.valid_until = deadline if checked < deadline else None
@@ -798,7 +1285,7 @@ async def _publish_catalog_action_window(
             await _catalog_effects(db, authority, scope)
     else:
         state.staged_continuation = {
-            **progress,
+            **staged,
             **(
                 {
                     "completed_policy": stage.proof_key,
@@ -872,27 +1359,11 @@ async def _refresh_catalog(
     ).hexdigest()
     async with sessionmaker() as db:
         at = await _clock(db)
-        known_rows = (
-            await db.execute(
-                select(StockActionSource.provider_event_id, StockActionEvent.coin_id)
-                .join(StockActionEvent, StockActionEvent.id == StockActionSource.event_id)
-                .where(
-                    StockActionSource.provider == "alpaca",
-                    StockActionSource.product == "actions",
-                    StockActionEvent.coin_id.in_([a.binding.coin_id for a in authorities]),
-                )
-                .order_by(StockActionSource.id)
-                .limit(1001)
-            )
-        ).all()
-    if len(known_rows) > 1000:
-        raise ActionError("known_id_budget")
     window = _catalog_window(tuple(stages), baseline, at, policy_key, settings)
     if any(window.horizon > p.future_through for p in policies):
         raise ActionError("unreviewed_window")
     names = {a.binding.coin_id: a.ticker for a in authorities}
-    id_coins = {event_id: coin_id for event_id, coin_id in known_rows}
-    ids = {event_id: names[coin_id] for event_id, coin_id in known_rows}
+    coin_ids = list(names)
     mappings = tuple(
         StockMapping(
             a.binding.coin_id,
@@ -908,16 +1379,150 @@ async def _refresh_catalog(
         await guard()
         async with sessionmaker() as db:
             grants = await _admissions(db)
-        if not await reserve_account_attempt(redis, settings, grants, at=now(), cap=cap):
+        checked = now()
+        if not await reserve_account_attempt(
+            redis,
+            settings,
+            grants,
+            at=checked,
+            cap=_reserve_cap(budget, checked, cap),
+        ):
             raise ActionError("account_budget")
         await guard()
 
+    async def recheck(
+        ids: dict[str, str], resume: KnownIDContinuation | None, key: str
+    ) -> ActionBatch:
+        return await recheck_action_ids(
+            http,
+            mappings,
+            evidence,
+            now,
+            budget,
+            ids=ids,
+            resume=resume,
+            proof_scope=key,
+            lease=lease,
+            catalog=authorities,
+            **scope,
+        )
+
+    shared = _shared_progress([stage.stage for stage in stages], policy_key)
+    prior = shared if shared.get("target_until") else {}
     batches: list[ActionBatch] = []
-    snapshot = known = None
     next_date, page_token = window.start, window.token
+    replay_start = min(stage.covered_until or baseline for stage in stages)
+    frontier, next_replay_end = window.replay_at, window.replay_end
+    terminal = _retained_terminal(prior, policy_key, window.target)
+    if frontier == window.target and terminal is None and prior.get("replay_terminal"):
+        frontier = replay_start
+    blocked = set(cast(list[int], prior.get("blocked_coins", [])))
+    observations = int(prior.get("observations", 0))
+    rest_retried = bool(prior.get("rest_retried"))
+    rest_stalled = bool(prior.get("rest_stalled"))
+    reason = "rest_stalled" if rest_stalled else "source_gap"
+    sweep: _KnownSweep | None = None
+    id_coins: dict[str, int] = {}
+    replay_attempted = False
+
+    def progress() -> dict[str, Any]:
+        return {
+            "policy_key": policy_key,
+            "target_until": window.target.isoformat(),
+            "next_date": next_date.isoformat(),
+            "continuation": page_token,
+            "rest_retried": rest_retried,
+            "rest_stalled": rest_stalled,
+            "replay_at": frontier.isoformat(),
+            "replay_end": next_replay_end.isoformat(),
+            "replay_terminal": terminal,
+            "known_sweep": sweep.as_progress() if sweep is not None else None,
+            "observations": observations,
+            "blocked_coins": sorted(blocked),
+            "reason": reason,
+        }
+
+    async def replay_next() -> None:
+        nonlocal replay_attempted, frontier, next_replay_end, terminal, reason, observations
+        if terminal is not None or replay_attempted or budget.attempts >= budget.max_attempts:
+            return
+        replay_attempted = True
+        batch = await replay_action_mutations(
+            http,
+            mappings,
+            evidence,
+            now,
+            budget,
+            since=frontier,
+            until=next_replay_end,
+            lease=lease,
+            catalog=authorities,
+            **scope,
+        )
+        batches.append(batch)
+        blocked.update(batch.uncertain_coin_ids)
+        if not batch.complete and batch.reason not in PENDING_REASONS:
+            blocked.update(names)
+        observations += len(batch.observations)
+        frontier, next_replay_end, terminal, reason = _replay_progress(
+            batch,
+            frontier,
+            next_replay_end,
+            window.target,
+            replay_start,
+        )
+
+    async def save(stage_progress: dict[str, Any], complete: bool) -> None:
+        async with sessionmaker.begin() as db:
+            if complete and sweep is not None:
+                # The catalog scope lock prevents a concurrent admitted
+                # membership change between this check and publication.
+                await lock_catalog_action_scope(db)
+                accepted = await _load_known_sweep(
+                    db,
+                    coin_ids,
+                    policy_key,
+                    window.target,
+                    sweep.as_progress(),
+                )
+                if accepted != sweep:
+                    raise ActionError("publication_changed")
+            for index, authority in enumerate(authorities):
+                await guard()
+                await _publish_catalog_action_window(
+                    db,
+                    authority,
+                    stages[index],
+                    scope,
+                    batches,
+                    window,
+                    stage_progress,
+                    complete,
+                    id_coins,
+                    blocked,
+                    settings,
+                    sweep=sweep,
+                )
+                state = cast(
+                    StockActionState, await db.get(StockActionState, authority.binding.coin_id)
+                )
+                stages[index] = replace(
+                    stages[index],
+                    epoch=state.epoch,
+                    stage=state.staged_continuation or {},
+                )
+            await guard()
+
     http.event_hooks["request"].append(before_request)
     try:
-        while next_date <= window.horizon and budget.attempts < budget.max_attempts:
+        if not prior.get("known_sweep"):
+            async with sessionmaker() as db:
+                await _known_sources(db, coin_ids, None)
+        while (
+            next_date <= window.horizon
+            and not rest_stalled
+            and budget.attempts < budget.max_attempts
+        ):
             end = min(
                 window.horizon, next_date + timedelta(days=settings.stock_actions_segment_days - 1)
             )
@@ -935,100 +1540,81 @@ async def _refresh_catalog(
                 **scope,
             )
             batches.append(snapshot)
-            page_token = snapshot.continuation
+            blocked.update(snapshot.uncertain_coin_ids)
+            observations += len(snapshot.observations)
+            reason = snapshot.reason
+            next_date, page_token, rest_retried, rest_stalled = _rest_progress(
+                snapshot,
+                next_date,
+                end,
+                rest_retried,
+            )
             if not snapshot.complete or snapshot.uncertain_coin_ids:
+                if reason not in PENDING_REASONS | CURSOR_REJECTIONS:
+                    blocked.update(names)
                 break
-            next_date = end + timedelta(days=1)
-        rest_complete = next_date > window.horizon
-        if ids and rest_complete:
-            known = await recheck_action_ids(
-                http,
-                mappings,
-                evidence,
-                now,
+            await replay_next()
+        if next_date > window.horizon:
+            await replay_next()
+            if any(batch.observations for batch in batches):
+                await save(progress(), False)
+                batches.clear()
+            async with sessionmaker() as db:
+                sweep = await _load_known_sweep(
+                    db,
+                    coin_ids,
+                    policy_key,
+                    window.target,
+                    prior.get("known_sweep"),
+                )
+            id_coins = {source.identity: source.coin_id for source in sweep.sources}
+            sweep, known_batches, known_reason = await _advance_known_sweep(
+                sweep,
+                names,
                 budget,
-                ids=ids,
-                lease=lease,
-                catalog=authorities,
-                **scope,
+                recheck,
             )
-            batches.append(known)
-        replay = None
-        if rest_complete and window.replay_at < window.target:
-            replay = await replay_action_mutations(
-                http,
-                mappings,
-                evidence,
-                now,
-                budget,
-                since=window.replay_at,
-                until=window.replay_end,
-                lease=lease,
-                catalog=authorities,
-                **scope,
+            batches.extend(known_batches)
+            observations += sum(len(batch.observations) for batch in known_batches)
+            blocked.update(
+                source.coin_id
+                for source in sweep.sources
+                if source.key in sweep.uncertain or (sweep.complete and source.key in sweep.missing)
             )
-            batches.append(replay)
+            if not sweep.complete:
+                reason = known_reason
+    except ActionError as exc:
+        if str(exc) not in ("known_id_budget", "known_membership_changed"):
+            raise
+        reason = str(exc)
+        if reason == "known_membership_changed":
+            frontier = replay_start
+            next_replay_end = window.target
+            terminal = None
     finally:
         http.event_hooks["request"].remove(before_request)
 
-    frontier, next_replay_end = window.replay_at, window.replay_end
-    if replay is not None and replay.complete:
-        frontier = window.replay_end
-        next_replay_end = min(window.target, frontier + (frontier - window.replay_at))
-    elif replay is not None and replay.reason in REPLAY_RESIZE_REASONS:
-        next_replay_end = window.replay_at + (window.replay_end - window.replay_at) / 2
-    replay_complete = frontier == window.target
-    missing = {
-        id_coins[c.start]
-        for c in (known.coverage if known is not None else ())
-        if c.kind == "known_id" and not c.complete and c.start in id_coins
-    }
-    known_complete = not ids or bool(
-        known
-        and (
-            known.complete
-            or missing
-            and any(c.kind == "known_id" and c.complete for c in known.coverage)
-        )
+    complete = (
+        terminal is not None and sweep is not None and sweep.complete and next_date > window.horizon
     )
-    blocked = missing | {coin for batch in batches for coin in batch.uncertain_coin_ids}
-    expected_partial = {
-        "attempt_budget",
-        "page_budget",
-        "response_limit",
-        "byte_budget",
-        "mutation_budget",
-        "cycle_budget",
-        "replay_timeout",
-        "missing_or_uncertain",
-    }
-    if any(not batch.complete and batch.reason not in expected_partial for batch in batches):
-        blocked.update(names)
-    complete = rest_complete and replay_complete and known_complete
-    progress = {
-        "policy_key": policy_key,
-        "target_until": window.target.isoformat(),
-        "next_date": next_date.isoformat(),
-        "continuation": page_token,
-        "replay_at": frontier.isoformat(),
-        "replay_end": next_replay_end.isoformat(),
-    }
-    for authority, stage in zip(authorities, stages, strict=True):
-        await guard()
-        async with sessionmaker.begin() as db:
-            await _publish_catalog_action_window(
-                db,
-                authority,
-                stage,
-                scope,
-                batches,
-                window,
-                progress,
-                complete,
-                id_coins,
-                blocked,
-                settings,
-            )
+    if blocked:
+        reason = "identity_or_known_id_gap"
+    staged = progress()
+    staged["last_attempt"] = _action_attempt(
+        prior,
+        now(),
+        budget,
+        observations,
+        reason,
+        advanced=(
+            next_date > window.start
+            or frontier > window.replay_at
+            or page_token != window.token
+            or staged["known_sweep"] != prior.get("known_sweep")
+        ),
+        completed=complete and not blocked,
+    )
+    await save(staged, complete)
     if not complete or blocked:
         return CycleResult("source_error")
     return CycleResult("ok", accepted=len(authorities))
@@ -1084,6 +1670,21 @@ async def run_stock_action_cycle(
                 return await _refresh(sessionmaker, redis, http, settings, token, now)
             budget = _cycle_budget(settings)
             original_attempts = budget.max_attempts
+            if legacy_approved and original_attempts == 1:
+                if await redis.get(NEXT_COHORT_KEY) == "featured":
+                    await redis.set(NEXT_COHORT_KEY, "catalog", ex=300)
+                    return await _refresh(sessionmaker, redis, http, settings, token, now, budget)
+                await redis.set(NEXT_COHORT_KEY, "featured", ex=300)
+                return await _refresh_catalog(
+                    sessionmaker,
+                    redis,
+                    http,
+                    settings,
+                    token,
+                    now,
+                    budget,
+                    authorities,
+                )
             if legacy_approved and original_attempts > 1:
                 budget.max_attempts = max(1, original_attempts // 2)
             try:

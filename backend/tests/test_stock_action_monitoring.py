@@ -878,6 +878,7 @@ async def test_catalog_renewed_review_rechecks_retained_event_id(catalog_monitor
         "due_bills": False,
     }
     requested_ids = []
+    renewed = False
 
     def source(request):
         ids = request.url.params.get("ids")
@@ -886,7 +887,9 @@ async def test_catalog_renewed_review_rechecks_retained_event_id(catalog_monitor
         return httpx.Response(
             200,
             json={
-                "corporate_actions": {"cash_dividends": [terms]} if ids is None else {},
+                "corporate_actions": {"cash_dividends": [terms]}
+                if ids is None or not renewed
+                else {},
                 "next_page_token": None,
             },
         )
@@ -914,11 +917,12 @@ async def test_catalog_renewed_review_rechecks_retained_event_id(catalog_monitor
                 db.add(replacement)
                 await db.flush()
                 renewed_id = replacement.id
+            renewed = True
             await redis_client.delete(stock_actions.WINDOW_KEY)
             assert (
                 await cycle((factory, settings, origin), redis_client, http)
             ).status == "source_error"
-    assert requested_ids == [identity]
+    assert requested_ids == [identity, identity]
     async with factory() as db:
         source_count = await db.scalar(text("SELECT count(*) FROM stock_action_sources"))
         state = await db.get(StockActionState, binding.coin_id)
@@ -936,10 +940,8 @@ async def test_catalog_monitor_refuses_truncated_work_sets(
     real_execute = AsyncSession.execute
 
     async def known_or_actual(db, stmt, *args, **kwargs):
-        if "SELECT stock_action_sources.provider_event_id, stock_action_events.coin_id" in str(
-            stmt
-        ):
-            return SimpleNamespace(all=lambda: [(str(i), binding.coin_id) for i in range(1001)])
+        if "SELECT stock_action_sources.id, stock_action_sources.provider_event_id" in str(stmt):
+            return [(i + 1, str(i), binding.coin_id) for i in range(1001)]
         return await real_execute(db, stmt, *args, **kwargs)
 
     async def events_or_actual(db, stmt, *args, **kwargs):
@@ -1340,7 +1342,8 @@ async def test_durable_segments_resume_until_future_horizon_complete(monitor, re
         rest, replay = routes(router)
         async with httpx.AsyncClient(trust_env=False) as http:
             starts = []
-            for _index in range(2):
+            for attempt_cap in (2, 1):
+                settings.stock_actions_max_attempts = attempt_cap
                 await redis_client.delete(stock_actions.WINDOW_KEY)
                 assert (await cycle(monitor, redis_client, http)).status == "source_error"
                 rows = await states(factory)
@@ -1696,7 +1699,7 @@ async def test_retained_old_ids_recheck_and_missing_hold_survives_recovery(monit
                 result = await cycle(monitor, redis_client, http)
                 assert result.status == ("source_error" if phase == 1 else "ok")
     known_requests = [request for request in requests if "ids" in request]
-    assert len(known_requests) == 2
+    assert len(known_requests) == 3
     assert all(set(request) == {"ids", "limit"} for request in known_requests)
     async with monitor[0]() as db:
         cid = (await db.execute(select(StockActionEvent.coin_id).limit(1))).scalar_one()

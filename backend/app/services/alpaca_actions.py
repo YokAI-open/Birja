@@ -793,7 +793,9 @@ def _known_query_key(ctx: _Context, ids: Mapping[str, str], proof_scope: str) ->
                 else [asdict(row) for row in ctx.catalog],
                 "calendar": asdict(ctx.featured_calendar) if ctx.featured_calendar else None,
             },
-            default=str,
+            default=lambda value: (
+                sorted(value) if isinstance(value, (set, frozenset)) else str(value)
+            ),
             sort_keys=True,
         ).encode()
     ).hexdigest()
