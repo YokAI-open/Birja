@@ -187,6 +187,22 @@ class RevisionContracts(unittest.TestCase):
                                  'c97958efd402c26a4e81452bda8019c066d977625ff12e5507dcf1d1fa3f9daf',
                          })
 
+    def test_dividend_launch_inventory_is_exact(self):
+        producer, restore = load('backup-snapshot'), load('verify-restore')
+        payload = producer.dividend_launch_payload_inventory(ROOT)
+        self.assertEqual((payload['version'], payload['revision']), (9, '0029'))
+        restore.verify_portfolio_inventory({'portfolio_payload': payload}, payload['sha256'])
+        self.assertEqual(set(payload['sha256']), set(restore.PORTFOLIO_PAYLOAD_V9))
+        self.assertEqual(producer.contract_columns('0029'), producer.contract_columns('0028') | {
+            'stock_dividend_launch_policy': {'singleton', 'launch_date', 'bound_at'},
+        })
+        self.assertEqual(producer.identity_tables('0029'), producer.identity_tables('0028'))
+        query = producer.manifest_sql('0029')
+        self.assertIn("'dividend_launch_policy'", query)
+        self.assertIn("FROM stock_dividend_launch_policy", query)
+        self.assertNotIn('stock_dividend_launch_policy_id_seq', query)
+        self.assertNotIn('stock_dividend_launch_policy', producer.manifest_sql('0028'))
+
     def test_dividend_pregrant_structure_refuses_ambiguous_query(self):
         restore=load('verify-restore')
         producer=load('backup-snapshot')
