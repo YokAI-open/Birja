@@ -17,7 +17,7 @@ revision: str = "0029"
 down_revision: str | Sequence[str] | None = "0028"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
-SQL_SHA256 = "87d03fccecd5002e3bfc24d6b06063e25677dfc3eb8329b6ce04997812fa6fec"
+SQL_SHA256 = "9b1b2f073231e6f60719aaeedf6ddd5a68c83ed5e71447e83e3985cbd00808c1"
 PREDECESSOR_SQL_SHA256 = "6aa0c43d7554fdb7ab85ee557bfcbee6a0fc8e286a5b118d999b3937139a28c3"
 
 

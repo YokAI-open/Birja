@@ -1317,22 +1317,22 @@ DAILY_VALUE_QUARANTINE_AUTHORITY_SHA256 = '56f9f871fbd03561e84a51a64274c6f1b5cd3
 DIVIDEND_LAUNCH_SOURCE_SHA256 = {
     **DIVIDEND_ELIGIBILITY_SOURCE_SHA256,
     'backend/app/models/__init__.py': '78688ec3f3e90a0ebed976f9137754b5fbea31b16ed91d5853fc778be69ae876',
-    'backend/alembic/versions/0029_stock_dividend_launch.py': '52410e486b668cfba598bd278ce26474214887a07b738e5030166c44aee68edd',
-    'backend/alembic/sql/0029_stock_dividend_launch.sql': '87d03fccecd5002e3bfc24d6b06063e25677dfc3eb8329b6ce04997812fa6fec',
+    'backend/alembic/versions/0029_stock_dividend_launch.py': 'e421a87091db44ec5aaa1a2bb492a3657091ff3f745c90a78912211ac8d227cc',
+    'backend/alembic/sql/0029_stock_dividend_launch.sql': '9b1b2f073231e6f60719aaeedf6ddd5a68c83ed5e71447e83e3985cbd00808c1',
     'backend/app/core/config.py': 'ca293bf140f584d6350b72e97a5f32183c2be6a507e37b8280ad6f4a2d175366',
     'backend/app/models/dividend.py': '1898fa8b1538337123cec0b67608ba205a54c6a6903d6dba04748ad373d64e1d',
     'backend/app/tasks/stock_dividend_activation.py': '77354b47bbc18764ac93c477aa548719670506603a48350ae5ff2c2d3622de34',
-    'backend/app/tasks/dividends.py': '8f0ade21f1fb07bfd7fc139cc42bc10b237d5ff45aa2d1ffa2a7d07676c93880',
+    'backend/app/tasks/dividends.py': '00416f6a45bd2a17aecce02e64d4cf581c346de960dd002a979e912ed6ae3b58',
     'backend/app/tasks/scheduler.py': 'b65d607d0f78ae4c5f0f98c2d0e1008709cab1e8f97e58359582f0f8b28484cd',
     'backend/app/db/dev_bootstrap.py': 'dbc628400d13b3da615ee0b20a868b9b04311c9724bd3a2497c9d702dc0267b4',
-    'backend/app/db/portfolio_bootstrap.py': '4a90b41d608f6d56aeda544f31435ec3e2da5b0bd5a69d6d15b8e5ca4f28a472',
-    'backend/app/db/portfolio_migrate.py': '8274d5d496fa44fc4326588ec76a97a89f46f638d479c69317a2118e50df99ac',
+    'backend/app/db/portfolio_bootstrap.py': 'a40509222b9b781644694a88ca3211eaccc3e56ebf3d9af9595431f735f3c565',
+    'backend/app/db/portfolio_migrate.py': '0bec6e915b149bec35bb12497b5c327b75b5241da5138769a9a1409aea90c29d',
     'backend/app/db/schema_contract.py': '6dc5044a1dc58581145176e62b94d278694d41a1665b0039cd6d2ec2c82bf2e8',
-    'deploy/db/bootstrap-roles.sql': '4a60ae4f2babfa6c34580dbfff908b8761fca1717dfb267cd08872853560cc5b',
+    'deploy/db/bootstrap-roles.sql': 'de364409369ad7a5775844a4f8b19da226154379a70137efbd029db9de5cf545',
 }
 DIVIDEND_LAUNCH_SCHEMA_SHA256 = 'e7f2b2167e24ba064c83f8f369254482fc5106e3d5b7587053a08edb7fbaa31d'
-DIVIDEND_LAUNCH_AUTHORITY_SHA256 = '8020641a08b8b6ca8b4b7d63bc1d241a6bac7f40f1f319c8218080ccdd1fa5d6'
-DIVIDEND_LAUNCH_QUARANTINE_AUTHORITY_SHA256 = '9ee0657be6e5457d0ff716ed5aa5c369609aacb1ff24d511868b487a6b840002'
+DIVIDEND_LAUNCH_AUTHORITY_SHA256 = 'e50990d7b40fe7ae44093af499edbedcdd175ae4a5c5be8344e7adfebfdabd7c'
+DIVIDEND_LAUNCH_QUARANTINE_AUTHORITY_SHA256 = '9f815d80b697e59adaaaa0093f7a694b66062ffae0399eec0d9f70d4fa06d24f'
 
 CLOSURE_CATALOGUE_SHA256 = '59aeeee9428fac73f96143cc8afdd77e3b6a8f81b30ed37b752666579d69a66e'
 CLOSURE_SCHEMA_SHA256 = '64dc79e1add352d2cb53486ff2f1cce86d40e9540ad25a980c6dc07003da7d4e'

@@ -113,12 +113,17 @@ async def test_corrected_prelaunch_date_records_one_hold_for_the_original(divide
     assert Decimal(decision["applied_delta"]) == 0
 
 
-async def test_revised_paid_event_with_cutoff_outside_calendar_records_hold(dividend_case, worker):
+@pytest.mark.parametrize("applied", [False, True])
+async def test_revised_paid_event_with_cutoff_outside_calendar(dividend_case, worker, applied):
     factory, ids = dividend_case
     settings = await posting_settings(factory)
     assert (await run_dividend_cycle(sessionmaker=worker, settings=settings)).accepted == 1
     original = (await books(factory, ids["user_id"]))[1][0]
-    await revise(factory, ids)
+    await revise(factory, ids, rate=".75")
+    if applied:
+        assert (await run_dividend_cycle(sessionmaker=worker, settings=settings)).accepted == 1
+        previous = await books(factory, ids["user_id"])
+        assert previous[0] == Decimal("101.5") and previous[1][1][0]["outcome"] == "applied"
     async with factory.begin() as db:
         await db.execute(
             text("""
@@ -133,11 +138,14 @@ async def test_revised_paid_event_with_cutoff_outside_calendar_records_hold(divi
         )
     for _ in range(2):
         result = await run_dividend_cycle(sessionmaker=worker, settings=settings)
-        assert result == CycleResult("ok", accepted=1)
-    cash, rows = await books(factory, ids["user_id"])
-    assert cash == 101 and rows[0] == original
-    [decision] = rows[1]
-    assert decision["outcome"] == "held_uncertain"
+        assert result == CycleResult("ok", accepted=0 if applied else 1)
+    if applied:
+        assert await books(factory, ids["user_id"]) == previous
+    else:
+        cash, rows = await books(factory, ids["user_id"])
+        assert cash == 101 and rows[0] == original
+        [decision] = rows[1]
+        assert decision["outcome"] == "held_uncertain"
 
 
 @pytest.mark.parametrize("classification", ["uncertain", "cancelled"])

@@ -554,7 +554,11 @@ NULL END
          AND (calendar_grant->'calendar'->>'coverage_end')::date,false)
        AND EXISTS(SELECT FROM public.stock_dividend_payments p
          WHERE (p.event_id,p.portfolio_id,p.user_id)=(p_event,r.portfolio_id,r.portfolio_owner)
-         AND p.revision_fingerprint<>p_revision)
+         AND p.revision_fingerprint<>p_revision
+         AND NOT EXISTS(SELECT FROM public.stock_dividend_decisions d
+           WHERE (d.payment_id,d.portfolio_id,d.user_id)=(p.id,p.portfolio_id,p.user_id)
+           AND d.revision_fingerprint=p_revision AND d.entitlement_id=p_entitlement
+           AND d.outcome IN ('applied','verified_no_change')))
      ) THEN
      RAISE EXCEPTION 'dividend hold needs uncertainty' USING ERRCODE='22023';
    END IF;
