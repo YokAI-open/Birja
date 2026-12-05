@@ -19,8 +19,10 @@ from app.services import corporate_actions, stock_sessions
 from app.services.dividend_source_evidence import DIVIDEND_EVIDENCE_FIELDS
 from app.services.dividends import process_dividend
 from app.services.stock_catalog_actions import load_catalog_action_authority
+from app.tasks.dividends import DividendCursor, run_dividend_cycle
+from app.tasks.scheduler import CycleResult
 from app.tasks.stock_actions import WINDOW_KEY, run_stock_action_cycle
-from tests.dividend_fixtures import bind_synthetic_launch, scheduler
+from tests.dividend_fixtures import bind_synthetic_launch, configured_posting, scheduler
 from tests.test_dividend_launch_eligibility import _open_book
 from tests.test_migrations import install_current_test_grants, run_test_migration
 from tests.test_portfolio_dividend_authority import apply, balances
@@ -256,9 +258,21 @@ async def test_two_cohorts_credit_once_after_exact_observation_renewal(
                 },
             )
         )
+    configured = configured_posting(day)
+    # The last completed sweep cannot authorize either eligible row after renewal.
+    cursor = DividendCursor()
+    stale = await run_dividend_cycle(
+        sessionmaker=lambda: scheduler(factory), settings=configured, cursor=cursor
+    )
+    assert stale == CycleResult("ok", rejected=2)
     # Start the next window immediately in this disposable Redis instance.
     await redis_client.delete(WINDOW_KEY)
     await collect()
+    for selected_cursor in (cursor, DividendCursor()):
+        result = await run_dividend_cycle(
+            sessionmaker=lambda: scheduler(factory), settings=configured, cursor=selected_cursor
+        )
+        assert result == CycleResult("ok", accepted=2)
     for coin, old_generation, args in work:
         async with scheduler(factory) as db:
             observed = await db.scalar(

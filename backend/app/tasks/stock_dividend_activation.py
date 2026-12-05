@@ -33,24 +33,26 @@ class DividendActivation:
     revision: str | None = None
     configured_date: date | None = None
     bound_date: date | None = None
+    posting_enabled: bool | None = None
 
 
 async def read_activation(conn: AsyncConnection, settings: SchedulerSettings) -> DividendActivation:
     """Verify the schema, scheduler role and launch day without financial writes."""
+    enabled = settings.stock_dividend_posting_enabled
     if not await conn.scalar(_SCHEDULER_ROLE, {"authenticated": settings.env == "prod"}):
-        return DividendActivation("incompatible_role")
+        return DividendActivation("incompatible_role", posting_enabled=enabled)
     try:
         revision = await require_schema(conn)
     except SchemaAdmissionError as exc:
-        return DividendActivation(exc.reason)
+        return DividendActivation(exc.reason, posting_enabled=enabled)
     if revision != _REVISION:
-        return DividendActivation("incompatible_schema", revision)
+        return DividendActivation("incompatible_schema", revision, posting_enabled=enabled)
 
     configured = settings.stock_dividend_launch_date
     bound = (await conn.execute(_POLICY)).scalar_one_or_none()
     if bound is not None and configured is not None and configured != bound:
         status = "mismatched"
-    elif not settings.stock_dividend_posting_enabled:
+    elif not enabled:
         status = "disabled"
     elif bound is None:
         status = "unbound"
@@ -60,7 +62,7 @@ async def read_activation(conn: AsyncConnection, settings: SchedulerSettings) ->
         status = "personal_scope_unavailable"
     else:
         status = "ready"
-    return DividendActivation(status, revision, configured, bound)
+    return DividendActivation(status, revision, configured, bound, enabled)
 
 
 async def _bind_launch(conn: AsyncConnection, launch_date: date) -> DividendActivation:

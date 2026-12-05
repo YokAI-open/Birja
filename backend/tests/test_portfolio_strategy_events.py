@@ -25,6 +25,7 @@ from app.tasks import scheduler as price_worker
 from tests.dividend_fixtures import (
     bind_synthetic_launch,
     complete_featured_dividend_fixture,
+    posting_settings,
     require_owned,
 )
 from tests.stock_action_fixtures import synthetic_opening
@@ -119,9 +120,10 @@ async def revise_reviewed_strategy_event(engine, action, event):
 
 
 async def cycle(engine):
+    factory = async_sessionmaker(engine)
     return await worker.run_dividend_cycle(
         sessionmaker=lambda: scheduler(engine),
-        settings=SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=True),
+        settings=await posting_settings(factory),
     )
 
 
@@ -279,14 +281,13 @@ async def test_created_roots_worker_pages_remain_bounded_and_restart_safe(
     strategy_events, monkeypatch
 ):
     api, roots, _, _, _, _, _, engine = strategy_events
+    factory = async_sessionmaker(engine)
     monkeypatch.setattr(worker, "MAX_CANDIDATES", 2)
     cursor = worker.DividendCursor()
     for expected in (roots[0], roots[1]):
         result = await worker.run_dividend_cycle(
             sessionmaker=lambda: scheduler(engine),
-            settings=SimpleNamespace(
-                stock_actions_enabled=True, stock_dividend_posting_enabled=True
-            ),
+            settings=await posting_settings(factory),
             cursor=cursor,
         )
         assert result.status == "ok" and result.accepted == 1 and not result.rejected

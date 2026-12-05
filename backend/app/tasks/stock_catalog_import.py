@@ -198,7 +198,9 @@ async def _check_connection(
         ).scalar_one()
     else:
         revision = await require_migrator(conn)
-    allowed = ("0026", "0027", "0028") if for_finance else ("0025", "0026", "0027", "0028")
+    allowed = {"0026", "0027", "0028", "0029"}
+    if not for_finance:
+        allowed.add("0025")
     if revision not in allowed:
         raise CatalogPublishError("Catalog import requires the admitted catalog migration")
 

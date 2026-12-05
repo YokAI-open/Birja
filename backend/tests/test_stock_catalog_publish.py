@@ -51,10 +51,22 @@ from app.tasks.stock_catalog_inventory import (
     _coverage,
 )
 from tests.test_migrations import test_migration_url as migration_url
+from tests.test_portfolio_daily_schema import authorize_dev, run_migration
+from tests.test_portfolio_daily_schema import scratch_database as scratch_database
 
 NOW = datetime(2026, 11, 24, 15, tzinfo=UTC)
 SECOND = NOW + timedelta(hours=1)
 Factory = async_sessionmaker[AsyncSession]
+
+
+async def test_catalog_operator_admits_retained_and_current_dividend_schema(scratch_database):
+    admin, migrator = scratch_database
+    for revision in ("0028", "0029"):
+        await run_migration(migrator, revision)
+        await authorize_dev(admin, revision)
+        async with migrator.connect() as conn:
+            await stock_catalog_import._check_connection(conn, False, for_finance=True)
+            await stock_catalog_import._check_connection(conn, False)
 
 
 @pytest_asyncio.fixture

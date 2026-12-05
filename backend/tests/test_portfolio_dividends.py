@@ -4,7 +4,6 @@ import asyncio
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -17,7 +16,7 @@ from app.services import dividends, trading
 from app.services.portfolios import OwnedActivePortfolio
 from app.services.trade_math import TradeRefused
 from app.tasks import dividends as worker
-from tests.dividend_fixtures import complete_featured_dividend_fixture
+from tests.dividend_fixtures import complete_featured_dividend_fixture, posting_settings
 from tests.helpers import put_price
 from tests.stock_action_fixtures import synthetic_opening
 from tests.test_corporate_actions import batch
@@ -198,7 +197,7 @@ async def test_service_duplicate_workers_credit_once(dividend_books):
 
 async def test_worker_discovers_each_same_owner_root_and_duplicate_delivery(dividend_books):
     engine, factory, targets = dividend_books
-    settings = SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=True)
+    settings = await posting_settings(factory)
     cursor = worker.DividendCursor()
     for _ in range(2):
         result = await worker.run_dividend_cycle(
@@ -210,9 +209,39 @@ async def test_worker_discovers_each_same_owner_root_and_duplicate_delivery(divi
     assert len(rows[0]) == 3 and not rows[1]
 
 
+async def test_personal_worker_discovery_only_pays_the_allowed_owner(dividend_books, tmp_path):
+    engine, factory, targets = dividend_books
+    user_id = targets[0]["user_id"]
+    email = "scheduler-owner@example.com"
+    async with factory.begin() as db:
+        await db.execute(
+            text("UPDATE users SET email=:email WHERE id=:u"),
+            {
+                "u": user_id,
+                "email": email,
+            },
+        )
+    allowlist = tmp_path / "allowed-emails.txt"
+    allowlist.write_text(f"{email}\n")
+    config = (await posting_settings(factory)).model_copy(
+        update={
+            "stock_data_owner_id": user_id,
+            "stock_data_owner_email": email,
+            "auth_allowed_emails_file": str(allowlist),
+        }
+    )
+    result = await worker.run_dividend_cycle(
+        sessionmaker=lambda: scheduler(engine), settings=config
+    )
+    cash, rows = await books(factory, targets)
+    assert result.accepted == 2 and result.rejected == 0
+    assert cash == [Decimal(101), Decimal(102), Decimal(100)]
+    assert {row["user_id"] for row in rows[0]} == {user_id}
+
+
 async def test_two_actual_worker_cycles_produce_one_effect_per_root(dividend_books):
     engine, factory, targets = dividend_books
-    settings = SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=True)
+    settings = await posting_settings(factory)
     async with asyncio.timeout(20):
         results = await asyncio.gather(
             *(
@@ -297,7 +326,7 @@ async def test_closed_earned_or_correction_target_is_ignored_without_history_eff
     assert exc.value.code == "portfolio_unavailable"
     result = await worker.run_dividend_cycle(
         sessionmaker=lambda: scheduler(engine),
-        settings=SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=True),
+        settings=await posting_settings(factory),
     )
     assert result.status == "ok" and result.accepted == 2 and not result.rejected
     after = await books(factory, targets)
@@ -335,9 +364,7 @@ async def test_uncertain_anchor_worker_is_active_root_scoped(dividend_books, man
     for _ in range(2):
         result = await worker.run_dividend_cycle(
             sessionmaker=lambda: scheduler(engine),
-            settings=SimpleNamespace(
-                stock_actions_enabled=True, stock_dividend_posting_enabled=True
-            ),
+            settings=await posting_settings(factory),
         )
         assert result.status == "ok" and result.accepted == 1 and not result.rejected
     cash, rows = await books(factory, targets)

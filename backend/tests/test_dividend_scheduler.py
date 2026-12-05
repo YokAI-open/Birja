@@ -3,16 +3,16 @@
 
 import asyncio
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
 
-from app.core.config import SchedulerSettings
 from app.services.accounts import get_or_create_user
 from app.services.corporate_actions import latest_verified_entitlements
 from app.services.event_history import list_event_history
@@ -20,10 +20,13 @@ from app.services.portfolios import OwnedActivePortfolio
 from app.tasks import dividends
 from app.tasks.dividends import run_dividend_cycle
 from app.tasks.scheduler import CycleResult
+from app.tasks.stock_dividend_activation import DividendActivation
 from tests.dividend_fixtures import (  # noqa: F401
     books,
+    configured_posting,
     dividend_case,
     ownership,
+    posting_settings,
     revise,
     scheduler,
     status_case,
@@ -43,9 +46,25 @@ async def worker(dividend_case):
     return lambda: scheduler(factory)
 
 
+@pytest.fixture
+def ready_session(monkeypatch):
+    day = date(2026, 11, 1)
+    monkeypatch.setattr(
+        dividends,
+        "read_activation",
+        AsyncMock(return_value=DividendActivation("ready", "0029", day, day)),
+    )
+
+    @asynccontextmanager
+    async def session():
+        yield SimpleNamespace(connection=AsyncMock())
+
+    return session
+
+
 async def test_retained_due_target_credits_once(dividend_case, worker):
     factory, ids = dividend_case
-    settings = SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=True)
+    settings = await posting_settings(factory)
     first = await run_dividend_cycle(sessionmaker=worker, settings=settings)
     second = await run_dividend_cycle(sessionmaker=worker, settings=settings)
     assert first.accepted == second.accepted == 1
@@ -55,19 +74,18 @@ async def test_retained_due_target_credits_once(dividend_case, worker):
 
 async def test_mismatched_runtime_policy_never_dispatches_the_due_payment(dividend_case, worker):
     factory, ids = dividend_case
-    async with factory() as db:
-        launch = await db.scalar(text("SELECT launch_date FROM stock_dividend_launch_policy"))
-    configured = SchedulerSettings(
-        env="test",
-        stock_actions_enabled=True,
-        stock_actions_coverage_start="2026-01-01T00:00:00Z",
-        stock_dividend_posting_enabled=True,
-        stock_dividend_launch_date=launch + timedelta(days=1),
-        alpaca_api_key="synthetic-key",
-        alpaca_secret_key="synthetic-secret",
-    )
+    launch = (await posting_settings(factory)).stock_dividend_launch_date
+    configured = configured_posting(launch + timedelta(days=1))
     result = await run_dividend_cycle(sessionmaker=worker, settings=configured)
     assert result == CycleResult("source_error")
+    assert await books(factory, ids["user_id"]) == (100, [[], [], []])
+
+
+@pytest.mark.parametrize("dividend_case", ["prelaunch", "future"], indirect=True)
+async def test_cycle_skips_dates_outside_the_launch_payable_window(dividend_case, worker):
+    factory, ids = dividend_case
+    result = await run_dividend_cycle(sessionmaker=worker, settings=await posting_settings(factory))
+    assert result == CycleResult("ok")
     assert await books(factory, ids["user_id"]) == (100, [[], [], []])
 
 
@@ -76,7 +94,7 @@ async def test_uncertain_paid_anchor_helper_empty_dedup_and_reconciliation(
     dividend_case, worker, classification
 ):
     factory, ids = dividend_case
-    settings = SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=True)
+    settings = await posting_settings(factory)
     cursor = dividends.DividendCursor()
     await run_dividend_cycle(sessionmaker=worker, settings=settings, cursor=cursor)
     original = (await books(factory, ids["user_id"]))[1][0]
@@ -125,9 +143,7 @@ async def test_uncertainty_before_anchor_publishes_nothing(dividend_case, worker
     for _ in range(2):
         result = await run_dividend_cycle(
             sessionmaker=worker,
-            settings=SimpleNamespace(
-                stock_actions_enabled=True, stock_dividend_posting_enabled=True
-            ),
+            settings=await posting_settings(factory),
         )
         assert result.accepted == result.rejected == 0
     assert (await books(factory, ids["user_id"])) == (100, [[], [], []])
@@ -159,9 +175,7 @@ async def test_bounded_retained_keyset_reaches_later_owners_and_wraps(dividend_c
         for _ in range(4):
             result = await run_dividend_cycle(
                 sessionmaker=worker,
-                settings=SimpleNamespace(
-                    stock_actions_enabled=True, stock_dividend_posting_enabled=True
-                ),
+                settings=await posting_settings(factory),
                 cursor=cursor,
             )
             counts.append(result.accepted + result.rejected)
@@ -181,9 +195,7 @@ async def test_bounded_retained_keyset_reaches_later_owners_and_wraps(dividend_c
             )
         mixed = await run_dividend_cycle(
             sessionmaker=worker,
-            settings=SimpleNamespace(
-                stock_actions_enabled=True, stock_dividend_posting_enabled=True
-            ),
+            settings=await posting_settings(factory),
             cursor=cursor,
         )
         assert mixed.accepted + mixed.rejected == 100
@@ -274,13 +286,13 @@ async def test_revoked_rights_refuse_each_candidate_without_publication(dividend
         await db.execute(text("UPDATE stock_data_admissions SET state='denied'"))
     result = await run_dividend_cycle(
         sessionmaker=worker,
-        settings=SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=True),
+        settings=await posting_settings(factory),
     )
     assert result.rejected == 1 and result.accepted == 0
     assert (await books(factory, ids["user_id"])) == (100, [[], [], []])
 
 
-async def test_timeout_includes_discovery_and_cancels_cleanup(monkeypatch):
+async def test_timeout_includes_discovery_and_cancels_cleanup(monkeypatch, ready_session):
     closed = asyncio.Event()
 
     async def blocked(*args):
@@ -292,13 +304,13 @@ async def test_timeout_includes_discovery_and_cancels_cleanup(monkeypatch):
     monkeypatch.setattr(dividends, "_page", blocked)
     monkeypatch.setattr(dividends, "CYCLE_SECONDS", 0.01)
     result = await run_dividend_cycle(
-        sessionmaker=None,
-        settings=SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=True),
+        sessionmaker=ready_session,
+        settings=configured_posting(date(2026, 11, 1)),
     )
     assert result.status == "source_error" and closed.is_set()
 
 
-async def test_external_cancellation_propagates_after_cleanup(monkeypatch):
+async def test_external_cancellation_propagates_after_cleanup(monkeypatch, ready_session):
     started, closed = asyncio.Event(), asyncio.Event()
 
     async def blocked(*args):
@@ -311,10 +323,8 @@ async def test_external_cancellation_propagates_after_cleanup(monkeypatch):
     monkeypatch.setattr(dividends, "_page", blocked)
     task = asyncio.create_task(
         run_dividend_cycle(
-            sessionmaker=None,
-            settings=SimpleNamespace(
-                stock_actions_enabled=True, stock_dividend_posting_enabled=True
-            ),
+            sessionmaker=ready_session,
+            settings=configured_posting(date(2026, 11, 1)),
         )
     )
     await started.wait()
@@ -335,22 +345,20 @@ async def test_bounded_cycle_cancels_actual_financial_account_wait(
     async def observed():
         async with worker() as db:
             seen.append(db.info["pid"])
-            if len(seen) == 3:
+            if len(seen) == 2:
                 started.set()
             yield db
 
-    monkeypatch.setattr(dividends, "CYCLE_SECONDS", 0.3)
+    monkeypatch.setattr(dividends, "CYCLE_SECONDS", 1)
     async with factory.begin() as blocker:
         await blocker.execute(text("SELECT FROM accounts WHERE user_id=:user_id FOR UPDATE"), ids)
         task = asyncio.create_task(
             run_dividend_cycle(
                 sessionmaker=observed,
-                settings=SimpleNamespace(
-                    stock_actions_enabled=True, stock_dividend_posting_enabled=True
-                ),
+                settings=await posting_settings(factory),
             )
         )
-        await started.wait()
+        await asyncio.wait_for(started.wait(), timeout=2)
         await waiting(factory, seen[-1], task)
         result = await task
     assert result.status == "source_error"
@@ -359,7 +367,7 @@ async def test_bounded_cycle_cancels_actual_financial_account_wait(
 
 async def test_duplicate_unaffordable_target_later_funded_once(dividend_case, worker):
     factory, ids = dividend_case
-    settings = SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=True)
+    settings = await posting_settings(factory)
     await run_dividend_cycle(sessionmaker=worker, settings=settings)
     await revise(factory, ids, rate=".1")
     async with factory.begin() as db:
@@ -394,7 +402,7 @@ async def test_retained_entitlement_discovered_after_actual_sale(dividend_case, 
     before = (await books(factory, ids["user_id"]))[0]
     result = await run_dividend_cycle(
         sessionmaker=worker,
-        settings=SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=True),
+        settings=await posting_settings(factory),
     )
     cash, rows = await books(factory, ids["user_id"])
     assert result.accepted == 1 and cash == before + 1

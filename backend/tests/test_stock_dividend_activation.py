@@ -47,7 +47,7 @@ async def test_staged_unbound_ready_mismatch_and_restart(scratch_database, tmp_p
     await authorize_dev(admin, "0028")
     async with scheduler_connection(admin) as conn:
         assert await activation.read_activation(conn, settings()) == activation.DividendActivation(
-            "incompatible_schema", "0028"
+            "incompatible_schema", "0028", posting_enabled=False
         )
     async with migrator.begin() as conn:
         assert (await activation._bind_launch(conn, DAY)).status == "incompatible_schema"
@@ -60,10 +60,10 @@ async def test_staged_unbound_ready_mismatch_and_restart(scratch_database, tmp_p
     enabled = settings(stock_dividend_launch_date=today, stock_dividend_posting_enabled=True)
     async with scheduler_connection(admin) as conn:
         assert await activation.read_activation(conn, settings()) == activation.DividendActivation(
-            "disabled", "0029"
+            "disabled", "0029", posting_enabled=False
         )
         assert await activation.read_activation(conn, enabled) == activation.DividendActivation(
-            "unbound", "0029", today
+            "unbound", "0029", today, posting_enabled=True
         )
         # A dev/test SET ROLE is not authenticated production scheduler access.
         production = settings(env="prod", database_ssl_ca_file=create_test_ca(tmp_path))
@@ -74,7 +74,7 @@ async def test_staged_unbound_ready_mismatch_and_restart(scratch_database, tmp_p
         )
     async with scheduler_connection(admin) as conn:
         assert await activation.read_activation(conn, enabled) == activation.DividendActivation(
-            "ready", "0029", today, today
+            "ready", "0029", today, today, True
         )
         assert (await activation.read_activation(conn, settings())).status == "disabled"
         for unsafe in (
@@ -160,7 +160,11 @@ async def test_command_selects_connection_policy(monkeypatch, launch_date, tmp_p
 )
 def test_cli_status_contains_only_public_activation_fields(monkeypatch, capsys, flag, status, code):
     result = activation.DividendActivation(
-        status, "0029", DAY, DAY if status != "unbound" else None
+        status,
+        "0029",
+        DAY,
+        DAY if status != "unbound" else None,
+        True if flag == "--check" else None,
     )
     command = AsyncMock(return_value=result)
     monkeypatch.setattr(activation, "_command", command)
@@ -173,6 +177,7 @@ def test_cli_status_contains_only_public_activation_fields(monkeypatch, capsys, 
         "revision": "0029",
         "configured_date": DAY.isoformat(),
         "bound_date": DAY.isoformat() if status != "unbound" else None,
+        "posting_enabled": True if flag == "--check" else None,
     }
 
 

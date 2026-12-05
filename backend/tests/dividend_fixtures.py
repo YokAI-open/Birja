@@ -15,6 +15,7 @@ import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import SchedulerSettings
 from app.services import dividends
 from app.services.corporate_actions import _load_admission
 from app.services.dividend_source_evidence import DIVIDEND_EVIDENCE_FIELDS
@@ -30,6 +31,27 @@ from tests.stock_trade_fixtures import ownership, status_case, stock_trade_case 
 from tests.test_stock_action_migrations import event
 
 __all__ = ["ownership", "status_case", "stock_trade_case", "dividend_case"]
+
+
+def configured_posting(launch: date, **overrides) -> SchedulerSettings:
+    return SchedulerSettings(
+        **{
+            "env": "test",
+            "stock_actions_enabled": True,
+            "stock_actions_coverage_start": "2026-01-01T00:00:00Z",
+            "stock_dividend_posting_enabled": True,
+            "stock_dividend_launch_date": launch,
+            "alpaca_api_key": "synthetic-key",
+            "alpaca_secret_key": "synthetic-secret",
+            **overrides,
+        }
+    )
+
+
+async def posting_settings(factory) -> SchedulerSettings:
+    async with factory() as db:
+        launch = await db.execute(text("SELECT launch_date FROM stock_dividend_launch_policy"))
+        return configured_posting(launch.scalar_one())
 
 
 async def require_owned(db):
@@ -211,6 +233,7 @@ async def complete_featured_dividend_fixture(db, event_id: int) -> None:
 @pytest_asyncio.fixture
 async def dividend_case(stock_trade_case, engine, request):
     factory, cid, uid, now = stock_trade_case
+    scheduled = getattr(request, "param", None)
     async with engine.begin() as conn:
         await install_current_runtime_roles(conn)
     ids = None
@@ -233,7 +256,9 @@ async def dividend_case(stock_trade_case, engine, request):
                 "symbol": "AAPL",
                 "ex_date": str(now.date() - timedelta(days=3)),
                 "record_date": str(now.date() - timedelta(days=2)),
-                "payable_date": str(now.date() - timedelta(days=1)),
+                "payable_date": str(
+                    now.date() + timedelta(days=2 if scheduled == "future" else -1)
+                ),
             }
             cutoff = await db.scalar(
                 text(
@@ -294,7 +319,8 @@ async def dividend_case(stock_trade_case, engine, request):
                 "entitlement_id": ent,
                 "entitlement_fingerprint": "b" * 64,
             }
-            await bind_synthetic_launch(db, date.fromisoformat(terms["payable_date"]))
+            launch = now.date() if scheduled else date.fromisoformat(terms["payable_date"])
+            await bind_synthetic_launch(db, launch)
             await complete_featured_dividend_fixture(db, eid)
         yield factory, ids
     finally:
