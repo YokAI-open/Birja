@@ -4,10 +4,10 @@ milestone: v1.6
 milestone_name: Live Stock Dividends
 current_phase: 27
 current_phase_name: Credit dividends and verify live delivery
-status: awaiting_release_publication
-stopped_at: Plan 27-05 passed. Plan 27-06 awaits publication approval. Phase 26 live qualification pending.
-last_updated: "2026-12-05T20:34:27Z"
-last_activity: 2026-12-05 -- Authenticated the exact seven-stage 0029 recovery receipt
+status: hosted_checks_failed
+stopped_at: PR #64 open. Browser and recovery CI passed. Image remediation and hosted rerun pending.
+last_updated: "2026-12-05T21:26:20Z"
+last_activity: 2026-12-05 -- Recorded final PR 64 CI and scoped local fixes
 progress:
   total_phases: 2
   completed_phases: 0
@@ -23,8 +23,8 @@ progress:
 Core value: Make a trade at a real, recent price and see its value and
 return to the cent. [Project](PROJECT.md)
 
-Current focus: Publish the verified dividend candidate for required CI
-and finish isolated qualification of live corporate-action data. [Roadmap](ROADMAP.md) ·
+Current focus: Qualify the dividend candidate on hosted CI and confirm
+current live corporate-action evidence before production activation. [Roadmap](ROADMAP.md) ·
 [Requirements](REQUIREMENTS.md)
 
 ## Current Position
@@ -33,8 +33,8 @@ Current Phase: 27
 Current Phase Name: Credit dividends and verify live delivery
 Total Phases: 2
 Plan: 27-06 release and live delivery, 5 of 6 plans verified
-Status: Local candidate verified. Publication approval and required hosted CI are pending. Phase 26 live qualification remains pending.
-Last activity: 2026-12-05 -- Authenticated the exact seven-stage 0029 recovery receipt
+Status: PR #64 is open. Browser and ops passed. Backend and audit corrections passed locally. Image remediation and Phase 26 live qualification are pending.
+Last activity: 2026-12-05 -- Recorded final PR #64 CI and scoped local fixes
 
 Progress: 83% [████████░░] across 12 plans. Phase 26 is 5/6 verified.
 
@@ -146,5 +146,5 @@ one enable flag. [Renewal recheck](phases/26-restore-verified-dividend-coverage-
 ## Session
 
 Last Date: 2026-12-05
-Stopped at: Plan 27-05 passed. Plan 27-06 awaits publication approval. Phase 26 live qualification pending.
+Stopped at: PR #64 open. Browser and recovery CI passed. Image remediation and hosted rerun pending.
 Resume file: None

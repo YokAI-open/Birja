@@ -125,6 +125,6 @@ Current live qualification in 26-06 is required before production posting.
 | Phase | Plans Complete | Status | Completed |
 |---|---|---|---|
 | 26. Restore verified dividend coverage and eligibility | 5/6 | In Progress|  |
-| 27. Credit dividends and verify live delivery | 5/6 | Local release qualification passed. Publication, hosted CI and live delivery pending. | — |
+| 27. Credit dividends and verify live delivery | 5/6 | PR #64 open. Hosted browser and recovery passed. Image remediation, CI rerun and live delivery pending. | — |
 
 All eight requirements map once in [REQUIREMENTS.md](REQUIREMENTS.md).
