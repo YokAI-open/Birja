@@ -133,6 +133,7 @@ class ActionBudget:
     max_mutations: int = 1024
     max_frame_bytes: int = 65536
     monotonic: Callable[[], float] = field(default=time.monotonic, repr=False)
+    persistence_reserve_seconds: float = 0
     attempts: int = field(default=0, init=False)
     pages: int = field(default=0, init=False)
     total_bytes: int = field(default=0, init=False)
@@ -142,10 +143,12 @@ class ActionBudget:
     _last_attempt: float | None = field(default=None, init=False, repr=False)
     _busy: bool = field(default=False, init=False, repr=False)
 
-    def remaining(self) -> float:
+    def remaining(self, *, persistence: bool = False) -> float:
         if self._started is None:
             self._started = self.monotonic()
         value = self.total_seconds - (self.monotonic() - self._started)
+        if not persistence:
+            value -= self.persistence_reserve_seconds
         if value <= 0:
             raise ActionError("cycle_budget")
         return value
@@ -165,6 +168,8 @@ class ActionBudget:
             type(value) not in (int, float) or not math.isfinite(value) or not 0 < value <= limit
             for value, limit in ((self.total_seconds, 30), (self.attempt_seconds, 5))
         ):
+            raise ActionError("invalid_budget")
+        if not 0 <= self.persistence_reserve_seconds < self.total_seconds:
             raise ActionError("invalid_budget")
 
     def observe_quota(self, headers: httpx.Headers, now: datetime) -> None:
@@ -647,8 +652,9 @@ async def _request(ctx: _Context, params: dict[str, str]) -> bytes:
     while True:
         limit = await _attempt(ctx)
         delay = 0.0
+        remaining = ctx.budget.remaining()
         try:
-            async with asyncio.timeout(min(ctx.budget.remaining(), ctx.budget.attempt_seconds)):
+            async with asyncio.timeout(min(remaining, ctx.budget.attempt_seconds)):
                 async with ctx.http.stream(
                     "GET",
                     REST_URL,
@@ -685,7 +691,9 @@ async def _request(ctx: _Context, params: dict[str, str]) -> bytes:
                 raise ActionError("transport") from None
             delay = 1
         except TimeoutError:
-            raise ActionError("attempt_timeout") from None
+            raise ActionError(
+                "cycle_budget" if remaining <= ctx.budget.attempt_seconds else "attempt_timeout"
+            ) from None
         await _pause(ctx, max(1 + _JITTER(), delay))
         retry = True
 

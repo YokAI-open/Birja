@@ -1,5 +1,6 @@
 """Real PostgreSQL continuity; private provider traffic is always mocked."""
 
+import asyncio
 import json
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
@@ -1434,6 +1435,39 @@ async def demand_action_scope(configured, redis):
         listing_id=binding.listing_id,
     )
     return redis
+
+
+@pytest.mark.parametrize("action_scope_monitor", ["monitor", "catalog_monitor"], indirect=True)
+async def test_cycle_timeout_keeps_completed_segment_for_restart(
+    action_scope_monitor, redis_client
+):
+    _, settings, origin = action_scope_monitor[:3]
+    settings.stock_actions_segment_days = 31
+    settings.stock_actions_cycle_budget_seconds = 4
+    catalog = await demand_action_scope(action_scope_monitor, redis_client)
+    starts = []
+
+    async def respond(request):
+        if request.url.host == "stream.data.alpaca.markets":
+            return httpx.Response(200, content=b"", headers={"content-type": "text/event-stream"})
+        starts.append(request.url.params["start"])
+        if len(starts) == 2:
+            await asyncio.sleep(8)
+        return httpx.Response(200, json={"corporate_actions": {}, "next_page_token": None})
+
+    async with httpx.AsyncClient(trust_env=False, transport=httpx.MockTransport(respond)) as http:
+        result = await cycle(action_scope_monitor[:3], redis_client, http, catalog_redis=catalog)
+        assert result.status == "source_error"
+        row = await action_scope_state(action_scope_monitor)
+        resumed_from = (origin.date() + timedelta(days=31)).isoformat()
+        assert starts == [origin.date().isoformat(), resumed_from]
+        assert row.staged_continuation["next_date"] == resumed_from
+        assert row.staged_continuation["last_attempt"]["reason"] == "cycle_budget"
+        assert row.staged_continuation["replay_terminal"]["reason"] == "historical_until_close"
+
+        await redis_client.delete(stock_actions.WINDOW_KEY)
+        result = await cycle(action_scope_monitor[:3], redis_client, http, catalog_redis=catalog)
+        assert result.status == "ok" and starts[2] == resumed_from
 
 
 @pytest.mark.parametrize("action_scope_monitor", ["monitor", "catalog_monitor"], indirect=True)

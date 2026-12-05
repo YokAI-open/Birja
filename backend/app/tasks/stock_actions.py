@@ -93,6 +93,7 @@ def _cycle_budget(settings: SchedulerSettings) -> ActionBudget:
         max_attempts=settings.stock_actions_max_attempts,
         total_seconds=settings.stock_actions_cycle_budget_seconds,
         max_response_bytes=settings.stock_actions_max_response_bytes,
+        persistence_reserve_seconds=min(4, settings.stock_actions_cycle_budget_seconds / 3),
     )
 
 
@@ -640,10 +641,11 @@ async def _refresh(
         return latest["actions"]
 
     async def guard() -> None:
-        budget.remaining()
+        budget.remaining(persistence=True)
         await evidence()
         if not await lease():
             raise ActionError("lease")
+        budget.remaining(persistence=True)
 
     # A matching healthy lease can run to its original deadline while evidence
     # is refreshed. Partial or failed reads never extend it.
@@ -810,12 +812,14 @@ async def _refresh(
                 await guard()
 
     async def before_request(request: httpx.Request) -> None:
+        budget.remaining()
         await guard()
         if not await reserve_account_attempt(
             redis, settings, original, cap=_reserve_cap(budget, now())
         ):
             raise ActionError("account_budget")
         await guard()
+        budget.remaining()
 
     async def recheck(
         ids: dict[str, str], resume: KnownIDContinuation | None, key: str
@@ -1431,7 +1435,6 @@ async def _refresh_catalog(
         return await redis.get(LOCK_KEY) == token
 
     async def evidence() -> ActionEvidence:
-        budget.remaining()
         async with sessionmaker() as db:
             checked = await _clock(db)
             refreshed = tuple(
@@ -1449,10 +1452,12 @@ async def _refresh_catalog(
         return authorities if refreshed == authorities else None
 
     async def guard() -> None:
+        budget.remaining(persistence=True)
         if not await lease():
             raise ActionError("lease")
         if await evidence() is None:
             raise ActionError("admission_changed")
+        budget.remaining(persistence=True)
 
     stages = []
     proof_keys = [
@@ -1488,6 +1493,7 @@ async def _refresh_catalog(
     )
 
     async def before_request(request: httpx.Request) -> None:
+        budget.remaining()
         await guard()
         async with sessionmaker() as db:
             grants = await _admissions(db)
@@ -1501,6 +1507,7 @@ async def _refresh_catalog(
         ):
             raise ActionError("account_budget")
         await guard()
+        budget.remaining()
 
     async def recheck(
         ids: dict[str, str], resume: KnownIDContinuation | None, key: str
@@ -1770,6 +1777,8 @@ async def run_stock_action_cycle(
         ):
             return CycleResult("locked")
         async with asyncio.timeout(getattr(settings, "stock_actions_cycle_budget_seconds", 30)):
+            budget = _cycle_budget(settings)
+            budget.remaining(persistence=True)
             scope: _Scope = {
                 "account": settings.stock_data_account,
                 "server": settings.stock_data_server,
@@ -1799,8 +1808,9 @@ async def run_stock_action_cycle(
             if not authorities:
                 if qualification_cohorts is not None and not legacy_approved:
                     return CycleResult("source_error")
-                return await _refresh(sessionmaker, redis, http, settings, token, now, **policy)
-            budget = _cycle_budget(settings)
+                return await _refresh(
+                    sessionmaker, redis, http, settings, token, now, budget, **policy
+                )
             original_attempts = budget.max_attempts
             if legacy_approved and original_attempts == 1:
                 if await redis.get(NEXT_COHORT_KEY) == "featured":
