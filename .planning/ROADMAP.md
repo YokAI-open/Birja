@@ -49,7 +49,7 @@ a failed renewal and zero dividend payments. [Project baseline](PROJECT.md#curre
 
 **Wave 2** · Depends on 26-01 and 26-02
 
-- [ ] 26-03 — [Resume bounded coverage and provide the guarded qualification command](phases/26-restore-verified-dividend-coverage-and-eligibility/26-03-PLAN.md).
+- [x] 26-03 — [Resume bounded coverage and provide the guarded qualification command](phases/26-restore-verified-dividend-coverage-and-eligibility/26-03-PLAN.md).
 
 **Wave 3** · Depends on 26-03
 
@@ -91,7 +91,7 @@ scope. Posting remains reserved for Phase 27.
 
 | Phase | Plans Complete | Status | Completed |
 |---|---|---|---|
-| 26. Restore verified dividend coverage and eligibility | 2/6 | In Progress|  |
+| 26. Restore verified dividend coverage and eligibility | 3/6 | In Progress|  |
 | 27. Credit dividends and verify live delivery | TBD | Not started | — |
 
 All eight requirements map once in [REQUIREMENTS.md](REQUIREMENTS.md).

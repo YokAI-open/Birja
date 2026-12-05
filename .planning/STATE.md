@@ -5,15 +5,15 @@ milestone_name: Live Stock Dividends
 current_phase: 26
 current_phase_name: Restore verified dividend coverage and eligibility
 status: executing
-stopped_at: Phase 26 wave 1 verified
-last_updated: "2026-12-05T08:19:40.357Z"
-last_activity: 2026-12-05 -- Phase 26 plans 26-01 and 26-02 verified
+stopped_at: Phase 26 wave 2 verified
+last_updated: "2026-12-05T08:59:28.588Z"
+last_activity: 2026-12-05 -- Phase 26 plans 26-01 through 26-03 verified
 progress:
   total_phases: 2
   completed_phases: 0
   total_plans: 6
-  completed_plans: 2
-  percent: 33
+  completed_plans: 3
+  percent: 50
 ---
 
 # Project State
@@ -32,18 +32,19 @@ eligible shares for the launch-date policy. [Roadmap](ROADMAP.md) ·
 Current Phase: 26
 Current Phase Name: Restore verified dividend coverage and eligibility
 Total Phases: 2
-Plan: 26-03 next, 2 of 6 plans verified
+Plan: 26-04 next, 3 of 6 plans verified
 Status: Executing
-Last activity: 2026-12-05 -- Wave 1 verification passed
+Last activity: 2026-12-05 -- Wave 2 verification passed
 
-Progress: 33% [███░░░░░░░]
+Progress: 50% [█████░░░░░]
 
 ## Performance Metrics
 
 Zero of two phases complete. The two first-wave plans passed their
 targeted checks. The integrated runtime build and 107 PostgreSQL-backed
-tests passed on `8a5ea7e`. Four plans remain, including the live
-qualification checkpoint.
+tests passed on `8a5ea7e`. Wave 2 added bounded recovery of source work. Its
+runtime build and 31 integrated tests passed on `23fb2a7`. Three plans remain,
+including the live qualification checkpoint.
 [Plans](ROADMAP.md#phase-26-restore-verified-dividend-coverage-and-eligibility) ·
 [Validation](phases/26-restore-verified-dividend-coverage-and-eligibility/26-VALIDATION.md)
 
@@ -97,5 +98,5 @@ Phase 27 production configuration. [Project baseline](PROJECT.md#current-milesto
 ## Session
 
 Last Date: 2026-12-05
-Stopped at: Phase 26 wave 1 build and tests passed
+Stopped at: Phase 26 wave 2 build and tests passed
 Resume file: None
