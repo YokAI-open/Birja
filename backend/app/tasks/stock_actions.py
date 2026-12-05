@@ -418,17 +418,47 @@ def _action_fragment(
 
 
 def _retained_terminal(
-    progress: dict[str, Any], key: str, target: datetime
+    progress: dict[str, Any], key: str, target: datetime, baseline: datetime
 ) -> dict[str, str] | None:
-    witness = progress.get("replay_terminal")
+    if progress.get("policy_key") != key:
+        return None
+    return _terminal_witness(progress.get("replay_terminal"), target, baseline)
+
+
+def _terminal_witness(witness: Any, target: datetime, baseline: datetime) -> dict[str, str] | None:
     if (
-        isinstance(witness, dict)
-        and progress.get("policy_key") == key
-        and witness.get("target") == target.isoformat()
-        and witness.get("end") == target.isoformat()
-        and witness.get("reason") == "historical_until_close"
+        not isinstance(witness, dict)
+        or witness.get("target") != target.isoformat()
+        or witness.get("end") != target.isoformat()
+        or witness.get("reason") != "historical_until_close"
     ):
-        return witness
+        return None
+    try:
+        start = datetime.fromisoformat(witness["start"])
+        terminal_start = datetime.fromisoformat(witness["terminal_start"])
+        if baseline <= start <= terminal_start <= target:
+            return witness
+    except KeyError, TypeError, ValueError:
+        pass
+    return None
+
+
+def _completed_frontier(
+    state: StockActionState, policy_key: str, baseline: datetime, checked: datetime
+) -> datetime | None:
+    covered = state.covered_until
+    proof = (state.staged_continuation or {}).get("last_completed")
+    if (
+        state.coverage_start == baseline
+        and covered is not None
+        and baseline <= covered <= checked
+        and isinstance(proof, dict)
+        and proof.get("policy_key") == policy_key
+        and proof.get("start") == baseline.isoformat()
+        and proof.get("end") == covered.isoformat()
+        and _terminal_witness(proof.get("replay"), covered, baseline) is not None
+    ):
+        return covered
     return None
 
 
@@ -618,6 +648,7 @@ async def _refresh(
     # A matching healthy lease can run to its original deadline while evidence
     # is refreshed. Partial or failed reads never extend it.
     checkpoints: dict[int, tuple[int, dict[str, Any], datetime | None]] = {}
+    replay_origins: list[datetime] = []
     for mapping in mappings:
         await guard()
         async with sessionmaker.begin() as db:
@@ -664,6 +695,9 @@ async def _refresh(
                 state.valid_until = None
             state.admission_generation = original["actions"].generation
             checkpoints[mapping.coin_id] = (state.epoch, stage, state.covered_until)
+            replay_origins.append(
+                _completed_frontier(state, policy_key, baseline, checked) or baseline
+            )
     stages = [stage for _, stage, _ in checkpoints.values()]
     shared = _shared_progress(stages, policy_key)
     prior = shared if shared.get("target_until") else {}
@@ -679,10 +713,10 @@ async def _refresh(
     symbol_by_id = {m.coin_id: m.symbol for m in mappings}
     coin_ids = list(symbol_by_id)
     page_token = prior.get("continuation") if prior.get("next_date") == start.isoformat() else None
-    replay_start = min(covered or baseline for _, _, covered in checkpoints.values())
+    replay_start = min(replay_origins)
     since = datetime.fromisoformat(prior["replay_frontier"]) if prior else replay_start
     replay_end = datetime.fromisoformat(prior["replay_end"]) if prior else until
-    terminal = _retained_terminal(prior, policy_key, until)
+    terminal = _retained_terminal(prior, policy_key, until, replay_start)
     if since == until and terminal is None and prior.get("replay_terminal"):
         since = replay_start
     blocked = set(cast(list[int], prior.get("blocked_coins", [])))
@@ -1489,7 +1523,7 @@ async def _refresh_catalog(
     next_date, page_token = window.start, window.token
     replay_start = min(stage.covered_until or baseline for stage in stages)
     frontier, next_replay_end = window.replay_at, window.replay_end
-    terminal = _retained_terminal(prior, policy_key, window.target)
+    terminal = _retained_terminal(prior, policy_key, window.target, replay_start)
     if frontier == window.target and terminal is None and prior.get("replay_terminal"):
         frontier = replay_start
     blocked = set(cast(list[int], prior.get("blocked_coins", [])))

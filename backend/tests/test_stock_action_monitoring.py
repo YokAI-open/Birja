@@ -1247,6 +1247,39 @@ async def test_complete_snapshot_and_replay_publish_twenty_durable_current_state
     assert result.status == "ok"
 
 
+async def test_featured_replay_restarts_at_origin_after_reference_renewal(monitor, redis_client):
+    factory, _, origin = monitor
+    with respx.mock() as router:
+        _, replay = routes(router)
+        async with httpx.AsyncClient(trust_env=False) as http:
+            assert (await cycle(monitor, redis_client, http)).status == "ok"
+            original = (await states(factory))[0]
+            assert original.covered_until is not None
+            await redis_client.delete(stock_actions.WINDOW_KEY)
+            assert (await cycle(monitor, redis_client, http)).status == "ok"
+            assert (
+                replay.calls.last.request.url.params["since"] == original.covered_until.isoformat()
+            )
+
+            async with factory.begin() as db:
+                reference = await db.scalar(
+                    select(StockDataAdmission).where(StockDataAdmission.product == "reference")
+                )
+                assert reference is not None
+                reference.generation += 1
+
+            await redis_client.delete(stock_actions.WINDOW_KEY)
+            assert (await cycle(monitor, redis_client, http)).status == "ok"
+            assert replay.calls.last.request.url.params["since"] == origin.isoformat()
+
+    renewed = (await states(factory))[0]
+    assert renewed.admission_generation == original.admission_generation
+    assert (
+        renewed.staged_continuation["last_completed"]["policy_key"]
+        != original.staged_continuation["last_completed"]["policy_key"]
+    )
+
+
 async def test_featured_collector_persists_reviewed_forecast_without_first_entitlement(
     monitor, redis_client
 ):
