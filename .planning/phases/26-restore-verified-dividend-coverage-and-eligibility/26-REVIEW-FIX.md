@@ -20,3 +20,11 @@ Both warnings from the second independent recheck have local fixes. The earlier 
 ## WR-02 Qualified replay dispatch
 
 `b770f3c` updates `alpaca_actions.py`, `stock_action_qualification.py`, and `test_stock_action_qualification.py`. The qualification transport signals dispatch immediately before calling its upstream after admission, deadline, and durable attempt recording. The timed-out authority check left the exact replay interval in PostgreSQL, with zero upstream replay calls and zero replay attempt receipts. The final qualification regression and five focused direct adapter cases passed.
+
+## Final recheck on a depleted attempt ledger
+
+Commit cc29c18 resolves the last warning from the independent recheck.
+The estimator now deducts accepted requests and applies the same remaining
+campaign allowance that limits each collector cycle. The exact four-request
+case first reproduced the missed refusal, then returned time_headroom after
+the change. The full qualification regression, Ruff and mypy passed.
