@@ -705,8 +705,8 @@ def verify_portfolio_inventory(inventory, expected):
             require(all(expected[name] == value for name, value in pins.items()))
         elif payload['version'] == 8:
             payload['revision'] = '0028'
-            pins = recovery_contract().DAILY_VALUE_SOURCE_SHA256
-            require(all(expected[name] == value for name, value in pins.items()))
+            profiles = recovery_contract().DAILY_VALUE_SOURCE_PROFILES
+            require(any(all(expected[name] == value for name, value in pins.items()) for pins in profiles))
         require(inventory['portfolio_payload'] == payload)
 
 

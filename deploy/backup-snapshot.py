@@ -1276,6 +1276,12 @@ DAILY_VALUE_SOURCE_SHA256 = {
     'backend/app/tasks/portfolio_daily_values.py': 'e1c3b5e1f619b0f9f24dc3984c17d30cf741e09caf66ac438ad97ed2f1e27aca',
     'deploy/db/bootstrap-roles.sql': '7e51a8bb080519e838a3cf756db4214a9d45fd45eb383248f2ee55270acda03d',
 }
+# Phase 26 changes dividend evidence processing while retaining the 0028 schema and cash authority.
+DIVIDEND_ELIGIBILITY_SOURCE_SHA256 = {
+    **DAILY_VALUE_SOURCE_SHA256,
+    'backend/app/services/corporate_actions.py': 'e18c9f569dd561ebb8df6e45fa64c634e0e9781a7f9eed9c2c7d71eda9149049',
+}
+DAILY_VALUE_SOURCE_PROFILES = (DAILY_VALUE_SOURCE_SHA256, DIVIDEND_ELIGIBILITY_SOURCE_SHA256)
 # Canonical schema and role authority from the reviewed PostgreSQL 18 migration.
 DAILY_VALUE_SCHEMA_SHA256 = 'd9a4ee43bdb6fa96891dd087a32131510ceb596548a6947b28c15fd699a7dc0b'
 DAILY_VALUE_AUTHORITY_SHA256 = '00e3ccb0993ae129c28969c11063ec6a5a72c29a73eba383f05ca38da03cd3bd'
@@ -1292,8 +1298,8 @@ CLOSURE_EMPTY_ACL_SHA256 = '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f
 def require_closure_source(root=None, *, revision='0023', allow_successor=True):
     root = HERE.parent if root is None else Path(root)
     require(revision in CLOSURE_REVISIONS)
-    profiles = (CLOSURE_SOURCE_SHA256, REPORTED_HALT_SOURCE_SHA256, CATALOG_SOURCE_SHA256,
-                CATALOG_FINANCE_SOURCE_SHA256, CATALOG_NYSE_SOURCE_SHA256, DAILY_VALUE_SOURCE_SHA256)
+    profiles = ((CLOSURE_SOURCE_SHA256,), (REPORTED_HALT_SOURCE_SHA256,), (CATALOG_SOURCE_SHA256,),
+                (CATALOG_FINANCE_SOURCE_SHA256,), (CATALOG_NYSE_SOURCE_SHA256,), DAILY_VALUE_SOURCE_PROFILES)
     index = CLOSURE_REVISIONS.index(revision)
     profiles = profiles[index:] if allow_successor else profiles[index:index + 1]
 
@@ -1306,7 +1312,7 @@ def require_closure_source(root=None, *, revision='0023', allow_successor=True):
                 return False
         return True
 
-    require(any(matches(pins) for pins in profiles))
+    require(any(matches(pins) for revision_profiles in profiles for pins in revision_profiles))
 
 
 def closure_bootstrap(revision='0023'):

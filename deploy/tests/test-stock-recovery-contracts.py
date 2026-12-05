@@ -105,6 +105,7 @@ class RevisionContracts(unittest.TestCase):
             (6, '0026', producer.CATALOG_FINANCE_SOURCE_SHA256),
             (7, '0027', producer.CATALOG_NYSE_SOURCE_SHA256),
             (8, '0028', producer.DAILY_VALUE_SOURCE_SHA256),
+            (8, '0028', producer.DIVIDEND_ELIGIBILITY_SOURCE_SHA256),
         ):
             with self.subTest(revision=revision):
                 profile = 'deploy-recovery-v' + str(version + 1)
@@ -134,6 +135,13 @@ class RevisionContracts(unittest.TestCase):
                 forged['portfolio_payload']['sha256'][migration] = '2' * 64
                 with self.assertRaises(ValueError):
                     restore.verify_portfolio_inventory(forged, expected | {migration: '2' * 64})
+                if version == 8:
+                    service = 'backend/app/services/corporate_actions.py'
+                    altered = expected | {service: '3' * 64}
+                    forged = copy.deepcopy(inventory)
+                    forged['portfolio_payload']['sha256'][service] = altered[service]
+                    with self.assertRaises(ValueError):
+                        restore.verify_portfolio_inventory(forged, altered)
 
     def test_catalog_nyse_payload_carries_every_pinned_source(self):
         producer = load('backup-snapshot')

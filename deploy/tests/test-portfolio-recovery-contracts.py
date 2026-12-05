@@ -696,7 +696,7 @@ class PortfolioRecoveryContracts(unittest.TestCase):
         profiles = (
             ('0025', self.retained_0025, historical, current.CATALOG_SOURCE_SHA256),
             ('0027', self.retained_0027, current, current.CATALOG_NYSE_SOURCE_SHA256),
-            ('0028', ROOT, current, current.DAILY_VALUE_SOURCE_SHA256),
+            ('0028', ROOT, current, current.DIVIDEND_ELIGIBILITY_SOURCE_SHA256),
         )
         for revision, source, producer, pins in profiles:
             with tempfile.TemporaryDirectory(prefix='birja-closure-source-') as tmp:
