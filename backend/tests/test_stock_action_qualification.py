@@ -322,6 +322,40 @@ async def test_both_cohorts_complete_qualification_within_campaign_caps(
     assert replacement_check["known_chunks"]["featured"] == 2
     assert replacement_check["estimated_cycles"] >= 2
 
+    # Each older target needs one replay. Each qualifying target needs one
+    # replay and four known-ID chunks, so catalog's four-attempt share needs
+    # a third cycle even though all twelve attempts fit the campaign.
+    older_target = target.replace(microsecond=0)
+    qualifying_at = older_target + timedelta(microseconds=1)
+    estimated_authority = replace(authority, clock=qualifying_at)
+    older = qualification._ResumeEstimate(
+        older_target, older_target.date() + timedelta(days=91), 0, 1
+    )
+    ready_probe_receipt = {
+        "probes": {
+            f"{cohort}_{kind}": "verified"
+            for cohort in ("featured", "catalog")
+            for kind in ("discovery", "known")
+        },
+        "attempts": [],
+    }
+    cadence = timedelta(seconds=settings.stock_actions_poll_interval_seconds)
+    short_window = reviewed.model_copy(
+        update={"started_at": qualifying_at, "deadline": qualifying_at + 1.5 * cadence}
+    )
+    estimates = (
+        estimated_authority,
+        ready_probe_receipt,
+        set(),
+        {"featured": older, "catalog": older},
+        {"featured": 128, "catalog": 128},
+    )
+    with pytest.raises(qualification.ActionError, match="time_headroom"):
+        qualification._feasibility(settings, short_window, *estimates)
+    long_window = short_window.model_copy(update={"deadline": qualifying_at + 3 * cadence})
+    paired = qualification._feasibility(settings, long_window, *estimates)
+    assert paired["estimated_cycles"] == 3 and paired["minimum_attempts"] == 12
+
     async with factory.begin() as db:
         await db.execute(delete(StockActionState).where(StockActionState.coin_id.in_(coins)))
     campaign.update(initial_manifest)

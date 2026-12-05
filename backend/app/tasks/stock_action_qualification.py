@@ -594,6 +594,37 @@ async def _progress(
     return done, stages, counts
 
 
+def _collector_cycles(
+    targets: dict[Scope, list[tuple[int, int]]], cycle_cap: int, max_attempts: int
+) -> int:
+    if max_attempts == 1:
+        # The scheduler alternates cohorts with a one-attempt cycle.
+        return sum(max(1, count) for work in targets.values() for count, _ in work)
+    cycles = 0
+    order: tuple[Scope, ...] = ("catalog", "featured")
+    while targets:
+        cycles += 1
+        available = cycle_cap
+        catalog_cap = max_attempts // 2 if len(targets) == 2 else available
+        for cohort in order:
+            if cohort not in targets:
+                continue
+            queue = targets[cohort]
+            remaining, replays = queue[0]
+            slots = min(available, catalog_cap) if cohort == "catalog" else available
+            replayed = min(1, replays, slots)
+            used = min(remaining - replays + replayed, slots)
+            available -= used
+            if used < remaining:
+                queue[0] = (remaining - used, replays - replayed)
+            else:
+                # The next target can start on another cycle after publication.
+                queue.pop(0)
+                if not queue:
+                    del targets[cohort]
+    return cycles
+
+
 def _feasibility(
     settings: SchedulerSettings,
     manifest: Manifest,
@@ -684,25 +715,16 @@ def _feasibility(
         settings.stock_actions_max_attempts,
         max(1, int(1 + rate * io_seconds / 60)),
     )
-    collector_work = minimum - probes
-    cycles = max(ceil(collector_work / cycle_cap), max(replay_by_cohort.values(), default=0))
-    for cohort, (attempts, replays) in older_work.items():
-        follow_up = segments[cohort] + chunk_counts[cohort] + replay_by_cohort[cohort] - attempts
-        cycles = max(
-            cycles,
-            max(1, replays, ceil(attempts / cycle_cap)) + ceil(follow_up / cycle_cap),
+    targets = {}
+    for cohort, replays in replay_by_cohort.items():
+        attempts = segments[cohort] + chunk_counts[cohort] + replays
+        older = older_work.get(cohort)
+        targets[cohort] = (
+            [(attempts, replays)]
+            if older is None
+            else [older, (attempts - older[0], replays - older[1])]
         )
-    if collector_work and len(segments) == 2:
-        cycles = max(
-            cycles,
-            *(
-                ceil(
-                    (segments[name] + chunk_counts[name] + replay_by_cohort[name])
-                    / max(1, cycle_cap // 2)
-                )
-                for name in segments
-            ),
-        )
+    cycles = _collector_cycles(targets, cycle_cap, settings.stock_actions_max_attempts)
     wait = max(0, cycles - 1) * settings.stock_actions_poll_interval_seconds
     if (
         minimum
