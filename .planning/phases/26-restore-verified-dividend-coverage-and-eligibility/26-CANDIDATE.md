@@ -38,10 +38,54 @@ module digest was recognized.
 - Five Playwright dividend History journeys passed in an owned synthetic
   Compose project. They include a real restricted test credit, History and
   replay safety, portfolio switching and no-credit uncertainty.
-- Recovery preflight passed 172 cases on this candidate. The prior candidate
-  passed its restricted dividend SQL and quarantine restore. Current backend
-  coverage and the exact recovery receipt are in progress.
-- Hosted CI remains pending for the feature checkout.
+- Recovery preflight passed 172 cases on this candidate. The restricted
+  dividend SQL test passed real PostgreSQL ledger checks and quarantine
+  restore on the candidate build. The complete recovery suite and the
+  separate receipt authentication passed on the exact candidate.
+- Ruff lint, Ruff formatting for 355 files and mypy for 153 source files
+  passed. The browser and recovery contract checks passed 12 and 40 cases.
+
+## Backend tests and branch coverage
+
+The complete isolated run at `3d7e965` passed 4,298 of 4,299 selected cases.
+The remaining replay fixture reproduced an odd interval whose midpoint
+leaves one microsecond at the end. Commit `5839b630e8dc634182465559e501eee272a5bc33`
+adds deterministic checks for both interval lengths and expands the refusal
+regressions. Both revisions have the exact same application tree.
+
+Together the passing isolated runs cover all 4,329 cases collected from the
+updated test checkout. The additional runs validated the replay fixture and
+the new authority, source, continuity and eligibility cases. Combined branch
+coverage met the repository's configured gates of 80% overall and 100% on
+the critical paths. The measured values were 93.018% overall and 100.000%
+critical. The critical report includes 7,119 statements and 2,378 branches.
+GSD's schema drift check passed.
+
+## Authenticated recovery receipt
+
+The seven local stages used one `deploy-recovery-v9` archive and the exact
+tested source `3d7e965a531bae580d4dafeeb0dff4581a4f1865`.
+The archive SHA-256 is
+`005b0db88ebcbcf8bbffbc2007b6acf2934849ddab0758a1ca3373ef881f5f87`.
+The `status.json` SHA-256 is
+`7059df9eac58f8cdd8d54a7c09ac7345a548e9575005a74675d2188cac2dbb1f`.
+The backend build-context SHA-256 is
+`b0e7c4dc27653de9f961352fedcfe3139e3752bc5971c076b5a52d66c470cae0`.
+
+| Stage in execution order | Result |
+| --- | --- |
+| Image transition | Passed and authenticated |
+| Retained archive round trip | Passed and authenticated |
+| Encrypted cold restore on revision 0028 | Passed and authenticated |
+| Restricted PostgreSQL roles | Passed and authenticated |
+| Upgraded TLS deployment | Passed and authenticated |
+| Fresh TLS deployment | Passed and authenticated |
+| Selected rollback and same-archive recovery | Passed and authenticated |
+
+`--verify-successor-receipt` returned both digests on the clean tested
+checkout. The test-only commit `5839b63` was qualified separately against
+the same application tree. The candidate receipt is scoped to its exact
+checkout and build context. Hosted CI remains a release checkpoint.
 
 The first broad backend run used isolated database ports with a shared
 Docker socket. Two old migration test cases applied synthetic role setup on

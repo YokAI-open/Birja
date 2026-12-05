@@ -3,7 +3,7 @@ phase: 26
 slug: restore-verified-dividend-coverage-and-eligibility
 status: approved
 nyquist_compliant: true
-wave_0_complete: false
+wave_0_complete: true
 created: 2026-12-04
 ---
 
@@ -61,9 +61,9 @@ owned stack after verification. The local guard and HTTP mocks stay enabled.
 | [26-04-02](26-04-PLAN.md) | 3 | Rehearse recurring reviewed renewal and first-failure diagnosis | `cd backend && uv run --locked python -m app.tasks.stock_action_status --help && uv run --locked pytest -q tests/test_stock_action_renewal.py::test_reviewed_replacement_restores_current_dividend_proofs_in_same_store tests/test_stock_catalog_publish.py::test_operator_admission_requires_exact_apply_and_current_generation tests/test_stock_sessions.py::test_operator_calendar_commits_exact_authority_and_sessions_together tests/test_stock_action_monitoring.py::test_catalog_renewed_review_rechecks_retained_event_id` | Passed, authenticated same-store renewal and all four selectors |
 | [26-05-01](26-05-PLAN.md) | 3 | Verify and preserve historical quantity | `cd backend && uv run --locked pytest -q tests/test_corporate_actions.py::test_launch_handoff_requires_reviewed_historical_hold_resolution tests/test_stock_ownership.py tests/test_corporate_actions.py::test_entitlement_verified_split_unit_order tests/test_portfolio_dividend_first_buy.py tests/test_stock_catalog_sql_actions.py` | Passed, 181 ownership/authority cases and 17 targeted rechecks |
 | [26-05-02](26-05-PLAN.md) | 3 | Expose current launch candidate eligibility without posting | `cd backend && uv run --locked pytest -q tests/test_dividend_launch_eligibility.py tests/test_dividend_scheduler.py tests/test_portfolio_dividend_authority.py` | Passed, four exact handoff scenarios and 37 posting regressions |
-| [26-06-01](26-06-PLAN.md) | 4 | Bind isolated results and prepare the exact live input scope | `git diff --check && git rev-parse --verify HEAD && python3 deploy/tests/test-portfolio-browser-contracts.py && python3 deploy/tests/run-portfolio-validation.py --phase 24 --suite recovery-successor --dry-run && (cd backend && uv run --locked pytest -q tests/test_stock_action_qualification.py tests/test_dividend_launch_eligibility.py)` | Pending |
+| [26-06-01](26-06-PLAN.md) | 4 | Bind isolated results and prepare the exact live input scope | `git diff --check && git rev-parse --verify HEAD && python3 deploy/tests/test-portfolio-browser-contracts.py && python3 deploy/tests/run-portfolio-validation.py --phase 24 --suite recovery-successor --dry-run && (cd backend && uv run --locked pytest -q tests/test_stock_action_qualification.py tests/test_dividend_launch_eligibility.py)` | Local gates passed. 4,329 backend cases, 93.018% overall and 100% critical coverage, five Playwright cases, 172 recovery preflight cases, restricted dividend SQL and seven authenticated recovery stages. Exact archive and receipt checked. [Candidate](26-CANDIDATE.md) |
 | [26-06-02](26-06-PLAN.md) | 4 | Qualify the exact current source inputs with posting disabled | `cd backend && uv run --locked python -m app.tasks.stock_action_qualification --help && uv run --locked pytest -q tests/test_stock_action_qualification.py` | Pending, current action/reference grants expired. Synthetic guard tests pass |
-| [26-06-03](26-06-PLAN.md) | 4 | Record qualification and the Phase 27 integration boundary | `git diff --check && rg -n 'stock_dividend_launch_date\|dividend_launch_eligibility\|Phase 27' .planning/phases/26-restore-verified-dividend-coverage-and-eligibility/26-CANDIDATE.md` | Pending |
+| [26-06-03](26-06-PLAN.md) | 4 | Record qualification and the Phase 27 integration boundary | `git diff --check && rg -n 'stock_dividend_launch_date\|dividend_launch_eligibility\|Phase 27' .planning/phases/26-restore-verified-dividend-coverage-and-eligibility/26-CANDIDATE.md` | Eligibility contract and restricted cash-authority boundary recorded. Live source receipt pending. |
 
 ## Exact candidate and recovery checks
 
@@ -109,9 +109,9 @@ existing reviewed release and custody path.
 - [x] Map every executable task to its non-watch check or evidence checkpoint.
 - [x] Verify planned selectors against existing fixtures or owning tasks.
 - [x] Pass the independent plan check.
-- [ ] Record execution evidence for the applicable phase checks.
+- [x] Record isolated execution and exact recovery evidence.
+- [ ] Record current live qualification for both stock paths.
 
-The independent review passed all six plans and 16 tasks after two revisions.
-It flagged the 13 and 12 files in the two first-wave plans as nonblocking
-scope warnings. Their file ownership remains disjoint and each task has
-separate verification. All runtime checks and live qualification are pending.
+The independent plan review passed all six plans and 16 tasks after two
+revisions. Local runtime evidence is recorded above. Current live
+qualification remains open in [the separate receipt](26-LIVE-QUALIFICATION.md).

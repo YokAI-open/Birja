@@ -34,7 +34,7 @@ deferred:
 
 # Phase 26 verification
 
-Birja can reconstruct eligible dividend shares at the event cutoff from retained holdings history and reviewed source evidence in its isolated test paths. The candidate in the header fixes the two previously reproduced inconsistencies. Current live qualification remains blocked. Exact recovery and aggregate backend coverage results remain pending.
+Birja reconstructs eligible dividend shares from retained holdings and reviewed source evidence in isolated tests. The candidate in the header fixes the two reproduced inconsistencies. All 4,329 current backend cases have passing evidence with 93.018% overall and 100% critical coverage. Five browser journeys passed. All seven recovery stages and the exact receipt authentication passed. Current live qualification remains blocked. [Candidate evidence](26-CANDIDATE.md)
 
 ## Roadmap criteria
 
@@ -62,7 +62,7 @@ The exact source and current test evidence are recorded in [the candidate](26-CA
 
 ## Independent spot checks
 
-Each check below ran without Docker, provider requests, database writes or production access. The orchestrator separately recorded six passing targeted qualification, eligibility and renewal cases on the current candidate. Exact recovery and aggregate backend coverage await their receipts.
+These independent spot checks used pure local inputs. The integration evidence separately covers qualification, eligibility, renewal, browser behavior, backend coverage and recovery. [Candidate evidence](26-CANDIDATE.md)
 
 | Behavior | Result |
 |---|---|
@@ -73,4 +73,4 @@ Each check below ran without Docker, provider requests, database writes or produ
 
 The synthetic campaign verifies source-only operation and compares the financial snapshot before and after the collector. History reads the retained trade and corporate-action ledger, including payment and adjustment decisions. The live comparison and production payment remain separate checkpoints. [Source-only regression](../../../backend/tests/test_stock_action_qualification.py#L199) · [History projection](../../../backend/app/services/event_history.py#L233)
 
-The rollover handoff supplies exact source and observation IDs, immutable revision and entitlement identities, the account and listing binding, cutoff terms, monitoring epoch, and effective expiry. The Phase 27 cash-authority successor must bind current evidence and revalidate it alongside ownership and the retained paid lineage inside the protected transaction. Phase 26 remains open while the exact live-source checkpoint and remaining candidate gate results are pending.
+The rollover handoff supplies exact source and observation IDs, immutable revision and entitlement identities, the account and listing binding, cutoff terms, monitoring epoch, and effective expiry. The Phase 27 cash-authority successor must bind current evidence and revalidate it alongside ownership and the retained paid lineage inside the protected transaction. Phase 26 remains open for current live-source evidence and the exact cause of the initial renewal failure.

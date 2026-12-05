@@ -4,10 +4,10 @@ milestone: v1.6
 milestone_name: Live Stock Dividends
 current_phase: 26
 current_phase_name: Restore verified dividend coverage and eligibility
-status: executing
-stopped_at: Phase 26 candidate verification and pending live qualification
-last_updated: "2026-12-05T11:05:00Z"
-last_activity: 2026-12-05 -- Phase 26 candidate passed focused integration, browser and recovery preflight
+status: verifying
+stopped_at: Phase 26 local checks passed and live qualification is pending
+last_updated: "2026-12-05T12:06:16Z"
+last_activity: 2026-12-05 -- Phase 26 verified exact local coverage and seven recovery stages
 progress:
   total_phases: 2
   completed_phases: 0
@@ -32,9 +32,9 @@ eligible shares for the launch-date policy. [Roadmap](ROADMAP.md) ·
 Current Phase: 26
 Current Phase Name: Restore verified dividend coverage and eligibility
 Total Phases: 2
-Plan: 26-06 candidate checks and live qualification, 5 of 6 plans verified
-Status: Executing
-Last activity: 2026-12-05 -- Wave 4 candidate passed focused integration and browser verification
+Plan: 26-06 live qualification, 5 of 6 plans verified
+Status: Awaiting current live source evidence
+Last activity: 2026-12-05 -- Wave 4 candidate passed local tests, coverage and recovery
 
 Progress: 83% [████████░░]
 
@@ -45,10 +45,11 @@ targeted checks. The integrated runtime build and 107 PostgreSQL-backed
 tests passed on `8a5ea7e`. Wave 2 added bounded recovery of source work. Its
 runtime build and 31 integrated tests passed on `23fb2a7`. Wave 3 added
 source health and the historical launch handoff. Its runtime build and
-nine integration cases passed on `1325061`. Candidate `3d7e965` passed six
-qualification and eligibility cases, five browser journeys and 172 recovery
-preflight cases. The full backend and recovery checks are in progress. Both
-live stock cohorts still need qualification.
+nine integration cases passed on `1325061`. Candidate `3d7e965` and its
+test-only follow-up `5839b63` verified all 4,329 current backend cases with
+93.018% overall and 100% critical coverage. Five browser journeys passed.
+The exact `3d7e965` archive passed all seven recovery stages and receipt
+authentication. Both live stock cohorts still need qualification.
 [Plans](ROADMAP.md#phase-26-restore-verified-dividend-coverage-and-eligibility) ·
 [Validation](phases/26-restore-verified-dividend-coverage-and-eligibility/26-VALIDATION.md) ·
 [Candidate](phases/26-restore-verified-dividend-coverage-and-eligibility/26-CANDIDATE.md)
@@ -103,5 +104,5 @@ Phase 27 production configuration. [Project baseline](PROJECT.md#current-milesto
 ## Session
 
 Last Date: 2026-12-05
-Stopped at: Phase 26 exact candidate verification and pending live qualification
+Stopped at: Phase 26 live qualification pending after local verification
 Resume file: None

@@ -61,7 +61,9 @@ a failed renewal and zero dividend payments. [Project baseline](PROJECT.md#curre
 - [ ] 26-06 — [Qualify both live sources in isolation and record the Phase 27 handoff](phases/26-restore-verified-dividend-coverage-and-eligibility/26-06-PLAN.md).
 
 Qualification uses a disposable state store and reviewed, bounded source
-scope. Posting remains reserved for Phase 27.
+scope. Local candidate verification passed. Live qualification requires
+current scope and exact event evidence for both stock cohorts.
+Posting remains reserved for Phase 27. [Live receipt](phases/26-restore-verified-dividend-coverage-and-eligibility/26-LIVE-QUALIFICATION.md)
 
 [Context](phases/26-restore-verified-dividend-coverage-and-eligibility/26-CONTEXT.md) ·
 [Research](phases/26-restore-verified-dividend-coverage-and-eligibility/26-RESEARCH.md) ·
