@@ -391,7 +391,9 @@ async def hold(factory, payment, fingerprint):
         )
 
 
-async def successor(conn, ids, *, rate="0.75", classification="supported_dividend", eligible=True):
+async def successor(
+    conn, ids, *, rate="0.75", payable_date=None, classification="supported_dividend", eligible=True
+):
     """Append current-root synthetic evidence; accounting remains actual restricted SQL."""
     fp = (
         await conn.execute(text("SELECT encode(sha256(gen_random_uuid()::text::bytea),'hex')"))
@@ -402,9 +404,19 @@ async def successor(conn, ids, *, rate="0.75", classification="supported_dividen
       ordinal,fingerprint,mutation_kind,observed_at,admission_generation,normalized_terms,
       classification,reason,verified_cutoff)
       SELECT event_id,source_id,ordinal+1,:fp,'snapshot',clock_timestamp(),admission_generation,
-      jsonb_set(normalized_terms,'{rate}',to_jsonb(CAST(:rate AS text))),:classification,'fixture',
+      normalized_terms || CAST(:changes AS jsonb),:classification,'fixture',
       NULL FROM stock_action_revisions WHERE id=:revision_id RETURNING id"""),
-            {**ids, "fp": fp, "rate": rate, "classification": classification},
+            {
+                **ids,
+                "fp": fp,
+                "changes": json.dumps(
+                    {
+                        "rate": rate,
+                        **({"payable_date": payable_date.isoformat()} if payable_date else {}),
+                    }
+                ),
+                "classification": classification,
+            },
         )
     ).scalar_one()
     await conn.execute(

@@ -92,6 +92,54 @@ async def test_cycle_skips_dates_outside_the_launch_payable_window(dividend_case
     assert await books(factory, ids["user_id"]) == (100, [[], [], []])
 
 
+async def test_corrected_prelaunch_date_records_one_hold_for_the_original(dividend_case, worker):
+    factory, ids = dividend_case
+    settings = await posting_settings(factory)
+    assert (await run_dividend_cycle(sessionmaker=worker, settings=settings)).accepted == 1
+    original = (await books(factory, ids["user_id"]))[1][0]
+    launch = settings.stock_dividend_launch_date
+    assert launch is not None
+    changed = await revise(factory, ids, payable_date=launch - timedelta(days=1))
+    async with factory() as db:
+        assert await latest_verified_entitlements(db, ids["event_id"])
+    for _ in range(2):
+        result = await run_dividend_cycle(sessionmaker=worker, settings=settings)
+        assert result == CycleResult("ok", accepted=1)
+    cash, rows = await books(factory, ids["user_id"])
+    assert cash == 101 and rows[0] == original
+    [decision] = rows[1]
+    assert decision["outcome"] == "held_uncertain"
+    assert decision["revision_fingerprint"] == changed["revision_fingerprint"]
+    assert Decimal(decision["applied_delta"]) == 0
+
+
+async def test_revised_paid_event_with_cutoff_outside_calendar_records_hold(dividend_case, worker):
+    factory, ids = dividend_case
+    settings = await posting_settings(factory)
+    assert (await run_dividend_cycle(sessionmaker=worker, settings=settings)).accepted == 1
+    original = (await books(factory, ids["user_id"]))[1][0]
+    await revise(factory, ids)
+    async with factory.begin() as db:
+        await db.execute(
+            text("""
+            UPDATE stock_data_admissions
+              SET calendar=jsonb_set(calendar,'{coverage_start}',to_jsonb(
+                (SELECT ((normalized_terms->>'ex_date')::date + 1)::text
+                 FROM stock_action_revisions WHERE id=stock_action_events.current_revision_id)))
+             FROM stock_action_events
+             WHERE product='calendar' AND stock_action_events.id=:event_id
+            """),
+            ids,
+        )
+    for _ in range(2):
+        result = await run_dividend_cycle(sessionmaker=worker, settings=settings)
+        assert result == CycleResult("ok", accepted=1)
+    cash, rows = await books(factory, ids["user_id"])
+    assert cash == 101 and rows[0] == original
+    [decision] = rows[1]
+    assert decision["outcome"] == "held_uncertain"
+
+
 @pytest.mark.parametrize("classification", ["uncertain", "cancelled"])
 async def test_uncertain_paid_anchor_helper_empty_dedup_and_reconciliation(
     dividend_case, worker, classification
