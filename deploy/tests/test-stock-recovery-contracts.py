@@ -209,6 +209,21 @@ class RevisionContracts(unittest.TestCase):
         self.assertNotIn('stock_dividend_launch_policy_id_seq', query)
         self.assertNotIn('stock_dividend_launch_policy', producer.manifest_sql('0028'))
 
+    def test_successor_restore_compares_the_bound_launch_policy(self):
+        restore = load('verify-restore')
+        common = dict.fromkeys(('tables', 'identity_state', 'financial', 'schema',
+                                'portfolio_state', 'management_state', 'closure_state',
+                                'stock_invalid', 'catalog_active_generation',
+                                'catalog_finance_invalid', 'daily_value_state'))
+        source = {**common, 'revision': '0029', 'dividend_launch_policy': {
+            'launch_date': '2026-12-01', 'bound_at': '2026-12-02T03:04:05.000000Z',
+        }}
+        restore.closure_evidence_matches(copy.deepcopy(source), source)
+        changed = copy.deepcopy(source)
+        changed['dividend_launch_policy']['bound_at'] = '2026-12-02T03:04:06.000000Z'
+        with self.assertRaises(ValueError):
+            restore.closure_evidence_matches(changed, source)
+
     def test_dividend_pregrant_structure_refuses_ambiguous_query(self):
         restore=load('verify-restore')
         producer=load('backup-snapshot')
