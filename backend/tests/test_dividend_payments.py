@@ -83,19 +83,33 @@ async def test_due_uses_new_york_payable_day(authority_case, day_offset):
 
 
 @pytest.mark.parametrize("quantity", [0])
-async def test_due_verified_zero_ownership_with_positive_rate_is_zero_original(
-    authority_case, quantity
-):
+async def test_due_verified_zero_ownership_creates_no_original(authority_case, quantity):
     conn, ids = authority_case
+    with pytest.raises(dividends.DividendRefused) as refused:
+        await process(conn, ids)
+    assert refused.value.code == "authority_unavailable"
+    assert await cash(conn, ids) == Decimal(100)
+    assert await conn.scalar(text("SELECT count(*) FROM stock_dividend_payments")) == 0
+
+
+async def test_positive_ownership_preserves_verified_payout_rounded_to_zero(authority_case):
+    conn, ids = authority_case
+    await conn.execute(
+        text("""UPDATE stock_action_revisions SET normalized_terms=jsonb_set(
+            normalized_terms,'{rate}','"0.00000001"'::jsonb) WHERE id=:revision_id"""),
+        ids,
+    )
+    await complete_featured_dividend_fixture(conn, ids["event_id"])
     result = await process(conn, ids)
-    assert result.outcome == "original"
-    assert await process(conn, ids) == result
+    assert result.outcome == "original" and await process(conn, ids) == result
     assert await cash(conn, ids) == Decimal(100)
     assert (
         await conn.execute(
-            text("SELECT eligible_quantity,rate,original_amount FROM stock_dividend_payments")
+            text("""SELECT eligible_quantity,rate,original_amount
+          FROM stock_dividend_payments WHERE id=:payment"""),
+            {"payment": result.payment_id},
         )
-    ).one() == (Decimal(0), Decimal(".5"), Decimal(0))
+    ).one() == (Decimal(2), Decimal("0.00000001"), Decimal(0))
 
 
 async def test_due_declared_zero_rate_is_unverified_not_zero_original(authority_case):
