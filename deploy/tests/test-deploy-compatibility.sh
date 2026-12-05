@@ -55,7 +55,13 @@ maybe_reexec() { :; }
 app_services() { echo 'backend scheduler'; }
 dc() {
   event "dc $*"
-  if [ "$1" = exec ]; then printf '%s\n' "${CANDIDATE_DB_REVISION:-0028}"; fi
+  case "$1 $2" in
+    "exec -T") printf '%s\n' "${CANDIDATE_DB_REVISION:-0028}" ;;
+    "config --format")
+      printf '{"services":{"scheduler":{"environment":{"STOCK_DIVIDEND_POSTING_ENABLED":"%s"}}}}\n' "${FIXTURE_DIVIDEND_POSTING:-false}" ;;
+    "run --rm")
+      printf '%s\n' '{"status":"disabled","revision":"0029","configured_date":null,"bound_date":null,"posting_enabled":false}' ;;
+  esac
 }
 bindings() { event bindings; }
 build_frontend_release() { event build; RELEASE_DIR=$WEB_ROOT/releases/good; }
@@ -79,6 +85,10 @@ run_case() {
     grep -q 'application_schema_incompatible=true' "$TMP/output"
     [ ! -s "$TMP/calls" ]
     [ "$before" = "$(sha256sum "$DEPLOY_LOG"; if [ -e "$PENDING_MARK" ]; then sha256sum "$PENDING_MARK"; fi)" ]
+  elif [ "$want" = posting-refused ]; then
+    [ "$rc" != 0 ] || { echo "FAIL started with a non-staged dividend configuration"; return 1; }
+    grep -q 'dividend_posting_stage_required=true' "$TMP/output"
+    ! grep -Eq '^dc (stop|up|build)|^configure-db |^record$' "$TMP/calls"
   elif [ "$want" = migration-refused ]; then
     [ "$rc" != 0 ] || { echo "FAIL started writer with an incompatible migrated revision"; return 1; }
     grep -q 'application_schema_incompatible=true' "$TMP/output"
@@ -324,12 +334,13 @@ run_case deploy 0028 "$RETAINED_0027" no refuse
 # The 0028 candidate permits migration from its qualified 0027 predecessor.
 # Its app/scheduler can start only once the selected database reaches 0028.
 git -C "$APP_DIR" checkout -q --detach "$NYSE_TESTED"
+RETAINED_0028=ad67c345da074258e3907082331c44721bece68a
 for name in backend/alembic/sql/0028_portfolio_daily_values.sql backend/alembic/versions/0028_portfolio_daily_values.py \
   backend/app/db/{dev_bootstrap,portfolio_bootstrap,portfolio_migrate,schema_contract}.py \
   backend/app/models/{__init__,portfolio_daily_value}.py \
   backend/app/{schemas,services,tasks}/portfolio_daily_values.py deploy/db/bootstrap-roles.sql; do
   mkdir -p "$APP_DIR/$(dirname "$name")"
-  cp "$HERE/../../$name" "$APP_DIR/$name"
+  git -C "$HERE/../.." show "$RETAINED_0028:$name" > "$APP_DIR/$name"
   git -C "$APP_DIR" add "$name"
 done
 git -C "$APP_DIR" -c user.name=Test -c user.email=test@example.invalid commit -q -m daily-value-tested
@@ -356,4 +367,31 @@ for name in backend/alembic/sql/0028_portfolio_daily_values.sql \
   BIRJA_TESTED_SOURCE=$(git -C "$APP_DIR" rev-parse HEAD)
   run_case deploy 0027 "$BIRJA_TESTED_SOURCE" no refuse
   run_case rollback 0028 main yes refuse
+done
+
+# 0029 stages only from the reviewed 0028 or current 0029 database, and the
+# older scheduler cannot start against the new authority.
+git -C "$APP_DIR" checkout -q --detach "$DAILY_TESTED"
+git -C "$HERE/../.." archive HEAD backend deploy/db/bootstrap-roles.sql | tar -xf - -C "$APP_DIR"
+git -C "$APP_DIR" add backend deploy/db/bootstrap-roles.sql
+git -C "$APP_DIR" -c user.name=Test -c user.email=test@example.invalid commit -q -m dividend-launch-tested
+DIVIDEND_TESTED=$(git -C "$APP_DIR" rev-parse HEAD)
+cp "$HERE/../backup-snapshot.py" "$BIRJA_RETAINED_DIR/deploy/backup-snapshot.py"
+BIRJA_TESTED_SOURCE=$DIVIDEND_TESTED
+run_case deploy 0027 "$DIVIDEND_TESTED" no refuse
+CANDIDATE_DB_REVISION=0029 run_case deploy 0028 "$DIVIDEND_TESTED" no pass
+CANDIDATE_DB_REVISION=0029 run_case deploy 0029 "$DIVIDEND_TESTED" no pass
+CANDIDATE_DB_REVISION=0028 run_case deploy 0028 "$DIVIDEND_TESTED" no migration-refused
+FIXTURE_DIVIDEND_POSTING=true run_case deploy 0028 "$DIVIDEND_TESTED" no posting-refused
+run_case rollback 0028 main yes refuse
+run_case rollback 0029 main yes pass
+run_case rollback 0029 main no refuse
+for name in backend/alembic/sql/0029_stock_dividend_launch.sql \
+  backend/app/tasks/stock_dividend_activation.py; do
+  git -C "$APP_DIR" checkout -q --detach "$DIVIDEND_TESTED"
+  printf '\n# altered synthetic contract\n' >> "$APP_DIR/$name"
+  git -C "$APP_DIR" add "$name"
+  git -C "$APP_DIR" -c user.name=Test -c user.email=test@example.invalid commit -q -m dividend-launch-corrupt
+  BIRJA_TESTED_SOURCE=$(git -C "$APP_DIR" rev-parse HEAD)
+  run_case deploy 0028 "$BIRJA_TESTED_SOURCE" no refuse
 done
