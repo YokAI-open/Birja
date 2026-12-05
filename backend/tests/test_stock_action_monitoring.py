@@ -1376,6 +1376,133 @@ async def test_incomplete_pagination_keeps_start_and_records_continuation(monito
     assert all(r.health == "reconciling" for r in rows)
 
 
+@pytest.fixture
+def action_scope_monitor(request):
+    return request.getfixturevalue(request.param)
+
+
+async def action_scope_state(configured):
+    rows = await states(configured[0])
+    return next(row for row in rows if len(configured) == 3 or row.coin_id == configured[3].coin_id)
+
+
+async def demand_action_scope(configured, redis):
+    if len(configured) == 3:
+        return None
+    binding = configured[3]
+    await record_catalog_action_interest(
+        redis,
+        account=ACCOUNT,
+        server=SERVER,
+        catalog_id=binding.catalog_id,
+        listing_id=binding.listing_id,
+    )
+    return redis
+
+
+@pytest.mark.parametrize("action_scope_monitor", ["monitor", "catalog_monitor"], indirect=True)
+async def test_completed_replay_witness_survives_rest_only_continuation(
+    action_scope_monitor, redis_client
+):
+    factory, settings, origin = action_scope_monitor[:3]
+    settings.stock_actions_segment_days = 31
+    settings.stock_actions_max_attempts = 2
+    catalog = await demand_action_scope(action_scope_monitor, redis_client)
+    with respx.mock(assert_all_called=False) as router:
+        rest, replay = routes(router)
+        for _ in range(3):
+            await redis_client.delete(stock_actions.WINDOW_KEY)
+            async with httpx.AsyncClient(trust_env=False) as http:
+                result = await cycle(
+                    (factory, settings, origin), redis_client, http, catalog_redis=catalog
+                )
+            if result.status == "ok":
+                break
+            row = await action_scope_state(action_scope_monitor)
+            assert row.valid_until is None
+            assert "last_completed" not in row.staged_continuation
+            assert row.staged_continuation["replay_terminal"]["reason"] == "historical_until_close"
+        assert result.status == "ok"
+        assert rest.call_count == 3 and replay.call_count == 1
+        row = await action_scope_state(action_scope_monitor)
+        proof = row.staged_continuation["last_completed"]
+        assert proof["quiet"] and proof["observations"] == 0
+        assert proof["replay"]["end"] == replay.calls.last.request.url.params["until"]
+        assert row.valid_until > datetime.now(UTC)
+
+
+@pytest.mark.parametrize("action_scope_monitor", ["monitor", "catalog_monitor"], indirect=True)
+async def test_known_id_sweep_resumes_frozen_set_after_restart(action_scope_monitor, redis_client):
+    factory, settings, origin = action_scope_monitor[:3]
+    binding = action_scope_monitor[3] if len(action_scope_monitor) > 3 else None
+    catalog = await demand_action_scope(action_scope_monitor, redis_client)
+    now = datetime.now(UTC)
+    symbol = "FQA" if binding else "AAPL"
+    original, _ = dividend_wire_facts(origin, now, symbol, "unused", "NASDAQ")
+    originals = [original | {"id": str(uuid4())} for _ in range(3)]
+    expected_ids = {row["id"] for row in originals}
+    known_tokens = []
+
+    def reply(request):
+        parameters = request.url.params
+        if "ids" not in parameters:
+            data, next_page = originals, None
+        else:
+            assert set(parameters["ids"].split(",")) == expected_ids
+            token = parameters.get("page_token")
+            known_tokens.append(token)
+            match len(known_tokens):
+                case 1:
+                    data, next_page = originals[:1], "rejected"
+                case 2:
+                    assert token == "rejected"
+                    return httpx.Response(400, json={"message": "Expired page token"})
+                case 3:
+                    assert token is None
+                    data, next_page = originals[:1], "valid"
+                case _:
+                    assert token == "valid"
+                    data, next_page = originals[:2], None
+        return httpx.Response(
+            200, json={"corporate_actions": {"cash_dividends": data}, "next_page_token": next_page}
+        )
+
+    async def missing_count():
+        async with factory() as db:
+            return len(
+                (
+                    await db.scalars(
+                        select(StockActionObservation.id).where(
+                            StockActionObservation.source_kind == "missing_or_uncertain"
+                        )
+                    )
+                ).all()
+            )
+
+    fingerprint = None
+    with respx.mock(assert_all_called=False) as router:
+        routes(router)
+        router.get("https://data.alpaca.markets/v1/corporate-actions").mock(side_effect=reply)
+        for _ in range(6):
+            settings.stock_actions_max_attempts = 1
+            await redis_client.delete(stock_actions.WINDOW_KEY)
+            async with httpx.AsyncClient(trust_env=False) as http:
+                result = await cycle(
+                    (factory, settings, origin), redis_client, http, catalog_redis=catalog
+                )
+            assert result.status == "source_error"
+            if len(known_tokens) == 4:
+                assert await missing_count() == 1
+                break
+            assert await missing_count() == 0
+            row = await action_scope_state(action_scope_monitor)
+            if sweep := row.staged_continuation.get("known_sweep"):
+                assert sweep["count"] == 3
+                fingerprint = fingerprint or sweep["key"]
+                assert sweep["key"] == fingerprint
+    assert known_tokens == [None, "rejected", None, "valid"]
+
+
 @pytest.mark.parametrize("product", ["actions", "calendar", "reference"])
 async def test_revoked_rights_create_no_http_or_monitor_authority(monitor, redis_client, product):
     async with monitor[0].begin() as db:
