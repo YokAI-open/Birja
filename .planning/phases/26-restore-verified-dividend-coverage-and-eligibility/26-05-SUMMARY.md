@@ -103,8 +103,8 @@ waits, retained entitlement and movement watermark, and current catalog
 terms. An observation-only rollover needs a reviewed immutable SQL
 successor with matching observation/generation, exact catalog terms,
 access controls and restore verification. The existing cash procedure
-continues applying its original revision-generation check. Deployment,
-live source verification and verified production settings remain in
-Plan 26-06.
+continues applying its original revision-generation check. Live source
+verification remains in Plan 26-06. Production settings, deployment and
+activation belong to Phase 27.
 
 ## Self-Check: PASSED

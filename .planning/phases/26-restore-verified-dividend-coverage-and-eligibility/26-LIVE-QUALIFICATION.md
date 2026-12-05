@@ -1,0 +1,51 @@
+---
+phase: 26
+status: pending
+observed: 2026-12-05
+---
+
+# Phase 26 live source qualification
+
+The bounded campaign is pending. The 2026-12-05 production observation
+found that the featured action and reference grants expired on
+2026-12-01 at 21:30:09 UTC. All 9,688 recorded catalog action admissions
+had also expired. No action-state row met both the validity and current
+health conditions. The separate calendar grant was current when checked.
+
+| Required evidence | Observed result |
+|---|---|
+| Current private account scope and reviewed use of action data | No current qualifying grant was found in the committed state or the retained local renewal packet |
+| REST discovery and exact event lookup | Pending current scope and exact inputs. The current campaign made zero provider requests |
+| Finite all-US replay and terminal proof | Pending current replay scope and measured quota |
+| AAPL featured event | Public issuer corroboration is available. The exact provider event, verified cutoff and qualifying ownership journal range remain pending |
+| ORCL catalog event | The latest published terms located refer to a historical cutoff. A fresh December promotion needs a retained earlier journal or a post-origin event |
+| Existing first renewal failure | The service exited 1 during guarded restore. The exact failing assertion was unavailable in the retained records |
+| Cash and History comparison | Pending for the live run. The synthetic two-cohort campaign completed with equal financial state |
+
+The retained restore log matched the 2026-11-28 05:13:14 UTC service
+exit. It recorded the running restore image and the exact marker
+`recovery=false step=guard-or-verification`. A separate restore
+succeeded at 16:12:05 UTC that day. [Renewal log summary](26-RENEWAL-REHEARSAL.md)
+
+The November 25 private probes are dated evidence. Public sources
+corroborate Apple’s USD 0.27 common-stock dividend with a November 12
+record date and November 16 payable date, and Oracle’s USD 0.50 dividend
+with October 9 record and October 23 payable dates.
+[Apple announcement](https://www.apple.com/newsroom/2026/11/apple-reports-fourth-quarter-results/) ·
+[Oracle announcement](https://investor.oracle.com/files/content_files/1q27-pressrelease-September_FINAL.pdf#page=3)
+
+Merck’s announced USD 0.88 dividend has a December 15 ex-date and a
+January 8 payable date. It is a possible catalog subject for a later
+exact scope and listing review. [Merck declaration](https://www.merck.com/news/merck-announces-first-quarter-2027-dividend/) ·
+[Merck ex-date](https://www.merck.com/investor-relations/stock-info/)
+
+The selected private manifest will be named
+`phase26-stock-action-qualification.json` in reviewed local custody.
+It requires the exact tested source and store bindings, current grants
+and field purposes, qualifying event IDs and journal origins, separately
+reviewed REST and replay windows, and the private destination. The
+manifest is pending those inputs. The command limits the campaign to
+15 minutes, 24 combined attempts, eight per cycle and four replay attempts,
+subject to any lower currently admitted limit. [Qualification command and contract](26-03-SUMMARY.md#qualification-handoff)
+
+Production deployment and cash activation belong to Phase 27.

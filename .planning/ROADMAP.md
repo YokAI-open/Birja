@@ -53,8 +53,8 @@ a failed renewal and zero dividend payments. [Project baseline](PROJECT.md#curre
 
 **Wave 3** · Depends on 26-03
 
-- [ ] 26-04 — [Report source health and rehearse reviewed renewal](phases/26-restore-verified-dividend-coverage-and-eligibility/26-04-PLAN.md).
-- [ ] 26-05 — [Verify historical ownership and launch-date eligibility](phases/26-restore-verified-dividend-coverage-and-eligibility/26-05-PLAN.md).
+- [x] 26-04 — [Report source health and rehearse reviewed renewal](phases/26-restore-verified-dividend-coverage-and-eligibility/26-04-PLAN.md).
+- [x] 26-05 — [Verify historical ownership and launch-date eligibility](phases/26-restore-verified-dividend-coverage-and-eligibility/26-05-PLAN.md).
 
 **Wave 4** · Depends on 26-04 and 26-05
 
@@ -91,7 +91,7 @@ scope. Posting remains reserved for Phase 27.
 
 | Phase | Plans Complete | Status | Completed |
 |---|---|---|---|
-| 26. Restore verified dividend coverage and eligibility | 3/6 | In Progress|  |
+| 26. Restore verified dividend coverage and eligibility | 5/6 | In Progress|  |
 | 27. Credit dividends and verify live delivery | TBD | Not started | — |
 
 All eight requirements map once in [REQUIREMENTS.md](REQUIREMENTS.md).
