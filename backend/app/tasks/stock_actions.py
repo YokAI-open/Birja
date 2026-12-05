@@ -471,6 +471,7 @@ def _completed_window(
     sweep: _KnownSweep,
     replay: dict[str, str],
     calendar: ProductAdmission,
+    segment_days: int,
 ) -> dict[str, Any]:
     return {
         "policy_key": policy_key,
@@ -482,6 +483,7 @@ def _completed_window(
         "known_sweep_key": sweep.key,
         "known_count": len(sweep.sources),
         "calendar_generation": calendar.generation,
+        "segment_days": segment_days,
         "replay": replay,
     }
 
@@ -982,6 +984,7 @@ async def _refresh(
                     sweep,
                     terminal,
                     original["calendar"],
+                    settings.stock_actions_segment_days,
                 )
                 if current:
                     current_ids.add(state.coin_id)
@@ -1341,6 +1344,7 @@ async def _publish_catalog_action_window(
                 sweep,
                 progress["replay_terminal"],
                 authority.calendar,
+                settings.stock_actions_segment_days,
             ),
         }
         state.health = "current" if checked < deadline else "reconciling"

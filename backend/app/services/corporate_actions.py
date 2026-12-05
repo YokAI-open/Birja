@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from sqlalchemy import (
     BigInteger,
+    and_,
     case,
     exists,
     func,
@@ -318,6 +319,7 @@ async def _guard(
     require_monitor: bool = False,
     expected_units: int | None = None,
     expected_epoch: int | None = None,
+    expected_monitor: StockActionState | None = None,
 ) -> None:
     """Final SQL statement snapshots ALL permission fields and current DB time.
 
@@ -357,6 +359,18 @@ async def _guard(
         if calendar is not None
         else true()
     )
+    monitor = (
+        and_(
+            StockActionState.health == expected_monitor.health,
+            StockActionState.checked_at == expected_monitor.checked_at,
+            StockActionState.valid_until == expected_monitor.valid_until,
+            StockActionState.coverage_start == expected_monitor.coverage_start,
+            StockActionState.covered_until == expected_monitor.covered_until,
+            StockActionState.staged_continuation == expected_monitor.staged_continuation,
+        )
+        if expected_monitor is not None
+        else true()
+    )
     changed = (
         await db.execute(
             update(StockActionState)
@@ -365,6 +379,7 @@ async def _guard(
                 permission,
                 identity,
                 calendar_permission,
+                monitor,
                 StockActionState.valid_until > func.clock_timestamp()
                 if require_monitor
                 else true(),
@@ -1295,6 +1310,67 @@ async def latest_verified_entitlements(
     return tuple(result)
 
 
+async def _completed_dividend_scope(
+    db: AsyncSession,
+    state: StockActionState,
+    cutoff: CutoffEvidence,
+    at: datetime,
+    *,
+    evidence: ProductAdmission | None,
+    catalog: CatalogActionAuthority | None,
+    account: str,
+    server: str,
+    required: bool,
+) -> bool:
+    stage = state.staged_continuation or {}
+    marker = stage.get("last_completed")
+    if not isinstance(marker, dict) or "segment_days" not in marker:
+        # Retained snapshots predate the versioned completion witness.
+        return not required
+    segment_days = marker["segment_days"]
+    if (
+        type(segment_days) is not int
+        or not 1 <= segment_days <= 366
+        or state.coverage_start is None
+        or state.covered_until is None
+        or state.checked_at is None
+        or not state.coverage_start <= state.covered_until <= state.checked_at <= at
+        or stage.get("state_epoch") != state.epoch
+        or marker.get("calendar_generation") != cutoff.calendar_generation
+        or marker.get("start") != state.coverage_start.isoformat()
+        or marker.get("end") != state.covered_until.isoformat()
+        or marker.get("checked_at") != state.checked_at.isoformat()
+        or not _sweep_key(marker.get("known_sweep_key"))
+        or not _sweep_key(marker.get("policy_key"))
+    ):
+        return False
+    replay = marker.get("replay")
+    if (
+        not isinstance(replay, dict)
+        or replay.get("end") != marker["end"]
+        or replay.get("target") != marker["end"]
+        or replay.get("reason") != "historical_until_close"
+    ):
+        return False
+
+    from app.tasks.stock_actions import _catalog_proof_key, _featured_proof_key
+
+    if catalog is not None:
+        return stage.get("completed_policy") == _catalog_proof_key(catalog, 90, segment_days)
+    calendar = await _load_admission(db, "calendar")
+    reference = await _load_admission(db, "reference")
+    if evidence is None or calendar is None or reference is None:
+        return False
+    policy = _featured_proof_key(
+        {"actions": evidence, "calendar": calendar, "reference": reference},
+        await load_stock_catalog(db),
+        {"account": account, "server": server},
+        state.coverage_start,
+        segment_days,
+    )
+    return bool(policy == stage.get("policy_key") == marker["policy_key"])
+
+
 async def current_dividend_revision(
     db: AsyncSession,
     revision: StockActionRevision,
@@ -1308,6 +1384,8 @@ async def current_dividend_revision(
     catalog: CatalogActionAuthority | None,
     account: str,
     server: str,
+    require_completed: bool = False,
+    historical: bool = True,
 ) -> bool:
     """Prove current rights for the exact revision without rewriting its economic history."""
     generation = (
@@ -1315,13 +1393,28 @@ async def current_dividend_revision(
     )
     if (
         revision.classification != "supported_dividend"
-        or cutoff.cutoff > at
         or state.admission_generation != generation
         or state.health != "current"
         or state.valid_until is None
         or at >= state.valid_until
+        or state.coverage_start is None
         or state.covered_until is None
-        or cutoff.cutoff > state.covered_until
+        or state.journal_start_at is None
+        or state.complete_from is None
+        or not state.journal_start_at <= state.complete_from <= cutoff.cutoff
+        or cutoff.cutoff < state.coverage_start
+        or (historical and (cutoff.cutoff > at or cutoff.cutoff > state.covered_until))
+        or not await _completed_dividend_scope(
+            db,
+            state,
+            cutoff,
+            at,
+            evidence=evidence,
+            catalog=catalog,
+            account=account,
+            server=server,
+            required=require_completed,
+        )
     ):
         return False
     revision_current = revision.admission_generation == generation and (
@@ -1329,13 +1422,14 @@ async def current_dividend_revision(
     )
     if action.dividend_evidence_ref is None:
         # Retained internal and catalog fixture proof precedes reviewed wire terms.
-        return revision_current and (catalog is None or cutoff.cutoff == revision.verified_cutoff)
+        return (
+            not require_completed
+            and revision_current
+            and (catalog is None or cutoff.cutoff == revision.verified_cutoff)
+        )
     terms = revision.normalized_terms
     if (
         cutoff.cutoff != revision.verified_cutoff
-        or state.coverage_start is None
-        or state.covered_until is None
-        or not state.coverage_start <= cutoff.cutoff <= state.covered_until
         or (
             catalog is None
             and (mapping is None or terms.get("provider_asset_id") != mapping.provider_asset_id)
@@ -1418,6 +1512,43 @@ async def current_dividend_revision(
                 StockActionObservation.observed_at <= state.checked_at,
             )
             .limit(1)
+        )
+    )
+
+
+async def _verified_dividend_history(
+    db: AsyncSession,
+    revision: StockActionRevision,
+    action: NormalizedAction,
+    cutoff: CutoffEvidence,
+    state: StockActionState,
+    now: datetime,
+    *,
+    evidence: ProductAdmission | None,
+    mapping: StockMapping | None,
+    catalog: CatalogActionAuthority | None,
+    account: str,
+    server: str,
+    require_completed: bool = False,
+    historical: bool = True,
+) -> bool:
+    return (
+        not await persistent_action_holds(db, state.coin_id)
+        and (catalog is None or await _check_catalog_action(db, catalog, state=state))
+        and await current_dividend_revision(
+            db,
+            revision,
+            action,
+            cutoff,
+            state,
+            now,
+            evidence=evidence,
+            mapping=mapping,
+            catalog=catalog,
+            account=account,
+            server=server,
+            require_completed=require_completed,
+            historical=historical,
         )
     )
 
@@ -1518,6 +1649,7 @@ async def derive_dividend_entitlements(
             )
         ).scalars()
     )
+    await db.refresh(state)
     applications = list(
         (
             await db.execute(
@@ -1528,38 +1660,19 @@ async def derive_dividend_entitlements(
         ).scalars()
     )
     now = await _clock(db)
-    verified = (
-        cutoff is not None
-        and cutoff.cutoff <= now
-        and revision.classification == "supported_dividend"
-        and state.health == "current"
-        and state.valid_until is not None
-        and now < state.valid_until
-        and state.admission_generation == generation
-        and state.covered_until is not None
-        and cutoff.cutoff <= state.covered_until
-        and not await persistent_action_holds(db, event.coin_id)
-        and await current_dividend_revision(
-            db,
-            revision,
-            action,
-            cutoff,
-            state,
-            now,
-            evidence=evidence,
-            mapping=mapping,
-            catalog=catalog,
-            account=account,
-            server=server,
-        )
+    verified = cutoff is not None and await _verified_dividend_history(
+        db,
+        revision,
+        action,
+        cutoff,
+        state,
+        now,
+        evidence=evidence,
+        mapping=mapping,
+        catalog=catalog,
+        account=account,
+        server=server,
     )
-    if catalog is not None:
-        verified = (
-            verified
-            and cutoff is not None
-            and cutoff.cutoff == revision.verified_cutoff
-            and await _check_catalog_action(db, catalog, state=state)
-        )
     units = 0
     if cutoff is not None:
         units = sum(a.cutoff < cutoff.cutoff for a in applications)
@@ -1662,7 +1775,7 @@ async def derive_dividend_entitlements(
     if (
         verified
         and cutoff is not None
-        and not await current_dividend_revision(
+        and not await _verified_dividend_history(
             db,
             revision,
             action,
@@ -1691,5 +1804,6 @@ async def derive_dividend_entitlements(
             require_monitor=verified,
             expected_units=state.unit_epoch,
             expected_epoch=state.epoch,
+            expected_monitor=state if verified else None,
         )
     return tuple(result)
