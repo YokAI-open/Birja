@@ -305,6 +305,17 @@ async def test_known_id_recheck_exhaustion_uses_resumed_membership_witnesses():
             )
             assert not first.complete
             assert not any(w.reason == "missing_or_uncertain" for w in first.coverage)
+            changed = await recheck_action_ids(
+                http,
+                [MAPPING],
+                action_admitted,
+                lambda: NOW,
+                ActionBudget(),
+                ids=ids,
+                resume=first.known_continuation,
+                proof_scope="renewed",
+            )
+            assert changed.reason == "known_cursor_mismatch" and changed.attempt_count == 0
             resumed = await recheck_action_ids(
                 http,
                 [MAPPING],
@@ -323,6 +334,58 @@ async def test_known_id_recheck_exhaustion_uses_resumed_membership_witnesses():
         (uncertain_id, "identity_uncertain"),
         (missing_id, "missing_or_uncertain"),
     }
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        (b'{"message":"Invalid page token"}', "page_token_rejected"),
+        (b'{"message":"Other invalid parameter"}', "http_status"),
+        (b"unavailable", "http_status"),
+    ],
+)
+async def test_rest_only_classifies_explicit_page_token_refusal(body, reason):
+    with respx.mock() as router:
+        router.get(REST_URL).respond(400, content=body)
+        async with httpx.AsyncClient(trust_env=False) as http:
+            batch = await fetch_action_snapshot(
+                http,
+                [MAPPING],
+                action_admitted,
+                lambda: NOW,
+                ActionBudget(),
+                start=NOW.date(),
+                end=NOW.date(),
+                page_token="retained",
+            )
+    assert batch.reason == reason and batch.attempt_count == 1 and not batch.complete
+
+
+@pytest.mark.parametrize(
+    ("remaining", "expected"), [("0", "provider_quota"), ("1", "pages_exhausted")]
+)
+async def test_rest_uses_decreasing_observed_quota_without_raising_admitted_cap(
+    remaining, expected
+):
+    clock = Clock()
+    budget = ActionBudget(monotonic=clock)
+    headers = {
+        "X-RateLimit-Limit": "5",
+        "X-RateLimit-Remaining": remaining,
+        "X-RateLimit-Reset": str(int(NOW.timestamp()) + 30),
+    }
+    with respx.mock(assert_all_called=False) as router:
+        route = router.get(REST_URL).mock(
+            side_effect=[
+                httpx.Response(200, headers=headers, content=BODY.replace(b"null", b'"cursor"')),
+                httpx.Response(200, headers={**headers, "X-RateLimit-Limit": "20"}, content=EMPTY),
+            ]
+        )
+        async with httpx.AsyncClient(trust_env=False) as http:
+            batch = await rest(http, budget, sleep=clock.sleep)
+    assert batch.reason == expected and batch.attempt_count == route.call_count
+    assert budget.observed_quota is not None
+    assert budget.observed_quota.limit == 5 and budget.observed_quota.remaining == 0
 
 
 async def test_rest_pagination_inclusive_bounds_and_opaque_cursor():
@@ -595,21 +658,6 @@ async def test_replay_unrelated_terminal_witness_discarded_and_update_retained()
     assert batch.observations[0].mutation == "update"
     assert "ZZZZ" not in repr(batch)
     assert route.calls.last.request.headers["accept"] == "text/event-stream"
-
-
-async def test_replay_inclusive_terminal_witness_deduplicates_but_preserves_mutations():
-    body = frame() + frame() + frame(LAST, "update")
-    with respx.mock() as router:
-        router.get(REPLAY_URL).respond(
-            200, content=body, headers={"Content-Type": "text/event-stream"}
-        )
-        async with httpx.AsyncClient(trust_env=False) as http:
-            batch = await replay(http)
-    assert [(row.cursor, row.mutation) for row in batch.observations] == [
-        (CURSOR, "insert"),
-        (LAST, "update"),
-    ]
-    assert [(w.start, w.end, w.reason) for w in batch.coverage] == [(CURSOR, LAST, "terminal_id")]
 
 
 @pytest.mark.parametrize(

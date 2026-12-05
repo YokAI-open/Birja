@@ -15,8 +15,8 @@ import random
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any, Literal, cast
 from uuid import UUID
@@ -91,6 +91,15 @@ class ActionCoverage:
 
 
 @dataclass(frozen=True)
+class KnownIDContinuation:
+    query_key: str
+    token: str
+    page_keys: tuple[str, ...]
+    matches: tuple[tuple[str, str], ...]
+    uncertain: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class ActionBatch:
     records: tuple[NormalizedAction, ...] = ()
     observations: tuple[ActionObservation, ...] = ()
@@ -100,6 +109,14 @@ class ActionBatch:
     attempt_count: int = 0
     reason: str = "source_gap"
     uncertain_coin_ids: frozenset[int] = frozenset()
+    known_continuation: KnownIDContinuation | None = None
+
+
+@dataclass(frozen=True)
+class ActionQuota:
+    limit: int
+    remaining: int
+    resets_at: datetime
 
 
 @dataclass
@@ -119,6 +136,7 @@ class ActionBudget:
     pages: int = field(default=0, init=False)
     total_bytes: int = field(default=0, init=False)
     mutations: int = field(default=0, init=False)
+    observed_quota: ActionQuota | None = field(default=None, init=False)
     _started: float | None = field(default=None, init=False, repr=False)
     _last_attempt: float | None = field(default=None, init=False, repr=False)
     _busy: bool = field(default=False, init=False, repr=False)
@@ -147,6 +165,22 @@ class ActionBudget:
             for value, limit in ((self.total_seconds, 30), (self.attempt_seconds, 5))
         ):
             raise ActionError("invalid_budget")
+
+    def observe_quota(self, headers: httpx.Headers, now: datetime) -> None:
+        values = tuple(
+            headers.get(f"x-ratelimit-{name}", "") for name in ("limit", "remaining", "reset")
+        )
+        if not all(re.fullmatch(r"[0-9]{1,12}", value) for value in values):
+            return
+        limit, remaining, reset = map(int, values)
+        if 1 <= limit <= 200 and 0 <= remaining < limit and 0 < reset - now.timestamp() <= 60:
+            previous = self.observed_quota
+            if previous is not None and now < previous.resets_at:
+                # A cross-endpoint report cannot raise a stricter active limit.
+                limit = min(limit, previous.limit)
+                remaining = min(remaining, previous.remaining)
+                reset = max(reset, int(previous.resets_at.timestamp()))
+            self.observed_quota = ActionQuota(limit, remaining, datetime.fromtimestamp(reset, UTC))
 
 
 async def _resolve[T](value: T | Awaitable[T]) -> T:
@@ -558,6 +592,11 @@ async def _pause(ctx: _Context, seconds: float) -> None:
 async def _attempt(ctx: _Context) -> int:
     requests, _ = await ctx.guard()
     budget = ctx.budget
+    observed = budget.observed_quota
+    if observed is not None and ctx.now() < observed.resets_at:
+        if observed.remaining <= 0:
+            raise ActionError("provider_quota")
+        requests = min(requests, observed.limit)
     if budget.attempts >= min(budget.max_attempts, requests):
         raise ActionError("attempt_budget")
     cadence = 60 / requests
@@ -566,7 +605,40 @@ async def _attempt(ctx: _Context) -> int:
     _, max_bytes = await ctx.guard()
     budget.attempts += 1
     budget._last_attempt = budget.monotonic()
+    if observed is not None and ctx.now() < observed.resets_at:
+        budget.observed_quota = replace(observed, remaining=observed.remaining - 1)
     return min(budget.max_response_bytes, max_bytes)
+
+
+async def _response_bytes(ctx: _Context, response: httpx.Response, limit: int) -> bytes:
+    body = bytearray()
+    async for chunk in response.aiter_bytes():
+        await ctx.guard()
+        ctx.budget.total_bytes += len(chunk)
+        if len(body) + len(chunk) > limit:
+            raise ActionError("response_limit")
+        if ctx.budget.total_bytes > ctx.budget.max_total_bytes:
+            raise ActionError("byte_budget")
+        body.extend(chunk)
+    await ctx.guard()
+    return bytes(body)
+
+
+async def _page_token_rejected(ctx: _Context, response: httpx.Response, limit: int) -> bool:
+    # Provider documents a 400 with a parameter-specific message. Match only
+    # the explicit token diagnosis, keeping unrelated 400s as ordinary errors.
+    try:
+        body = _decode(await _response_bytes(ctx, response, min(limit, 4096)))
+    except ActionError as exc:
+        if str(exc) in ("admission", "admission_changed", "lease", "cycle_budget", "byte_budget"):
+            raise
+        return False
+    message = body.get("message") if isinstance(body, dict) else None
+    return (
+        isinstance(message, str)
+        and re.fullmatch(r"(?:invalid|expired) page[_ ]token[.!]?", message, re.IGNORECASE)
+        is not None
+    )
 
 
 async def _request(ctx: _Context, params: dict[str, str]) -> bytes:
@@ -585,6 +657,7 @@ async def _request(ctx: _Context, params: dict[str, str]) -> bytes:
                     headers={"Accept-Encoding": "identity"},
                 ) as response:
                     await ctx.guard()
+                    ctx.budget.observe_quota(response.headers, ctx.now())
                     if response.headers.get("Content-Encoding", "identity").lower() != "identity":
                         raise ActionError("content_encoding")
                     if response.status_code in (429, 500, 502, 503, 504):
@@ -597,19 +670,15 @@ async def _request(ctx: _Context, params: dict[str, str]) -> bytes:
                         if retry:
                             raise ActionError("http_retry_exhausted")
                     elif response.status_code != 200:
+                        if (
+                            response.status_code == 400
+                            and "page_token" in params
+                            and await _page_token_rejected(ctx, response, limit)
+                        ):
+                            raise ActionError("page_token_rejected")
                         raise ActionError("http_status")
                     else:
-                        body = bytearray()
-                        async for chunk in response.aiter_bytes():
-                            await ctx.guard()
-                            ctx.budget.total_bytes += len(chunk)
-                            if len(body) + len(chunk) > limit:
-                                raise ActionError("response_limit")
-                            if ctx.budget.total_bytes > ctx.budget.max_total_bytes:
-                                raise ActionError("byte_budget")
-                            body.extend(chunk)
-                        await ctx.guard()
-                        return bytes(body)
+                        return await _response_bytes(ctx, response, limit)
         except httpx.TransportError:
             if retry:
                 raise ActionError("transport") from None
@@ -686,6 +755,7 @@ def _batch(
     budget: ActionBudget,
     reason: str,
     uncertain_coin_ids: set[int] | None = None,
+    known_continuation: KnownIDContinuation | None = None,
 ) -> ActionBatch:
     return ActionBatch(
         tuple(row.action for row in rows),
@@ -696,6 +766,53 @@ def _batch(
         budget.attempts,
         reason,
         frozenset(uncertain_coin_ids or ()),
+        known_continuation,
+    )
+
+
+def _known_query_key(ctx: _Context, ids: Mapping[str, str], proof_scope: str) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            {
+                "account": ctx.account,
+                "server": ctx.server,
+                "scope": proof_scope,
+                "ids": sorted(ids.items()),
+                "mappings": sorted(
+                    (
+                        m.coin_id,
+                        m.symbol,
+                        m.provider_asset_id,
+                        m.listing_exchange,
+                        m.provider_verified_at,
+                    )
+                    for m in ctx.mappings
+                ),
+                "authority": asdict(ctx.initial)
+                if ctx.initial is not None
+                else [asdict(row) for row in ctx.catalog],
+                "calendar": asdict(ctx.featured_calendar) if ctx.featured_calendar else None,
+            },
+            default=str,
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
+
+
+def _cursor_key(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _known_coverage(matches: Mapping[str, str], uncertain: set[str]) -> tuple[ActionCoverage, ...]:
+    return (
+        *(
+            ActionCoverage("known_id", identity, identity, True, "matched")
+            for identity in sorted(matches)
+        ),
+        *(
+            ActionCoverage("known_id", identity, identity, False, "identity_uncertain")
+            for identity in sorted(uncertain)
+        ),
     )
 
 
@@ -705,11 +822,20 @@ async def _rest(
     coverage: ActionCoverage,
     ids: Mapping[str, str] | None = None,
     initial_token: str | None = None,
+    known_resume: KnownIDContinuation | None = None,
+    known_query_key: str = "",
 ) -> ActionBatch:
     rows: list[ActionObservation] = []
-    token = initial_token
-    seen_tokens: set[str] = {initial_token} if initial_token is not None else set()
+    token = known_resume.token if known_resume is not None else initial_token
+    seen_tokens = (
+        set(known_resume.page_keys)
+        if known_resume is not None
+        else ({_cursor_key(token)} if token is not None else set())
+    )
     seen_ids: set[str] = set()
+    matches = dict(known_resume.matches) if known_resume is not None else {}
+    uncertain = set(known_resume.uncertain) if known_resume is not None else set()
+    known_coins = {m.symbol: m.coin_id for m in ctx.mappings}
     try:
         async with asyncio.timeout(ctx.budget.remaining()):
             while True:
@@ -727,6 +853,7 @@ async def _rest(
                 if not isinstance(groups, dict) or groups.keys() - _TYPES.keys():
                     raise ActionError("unknown_schema")
                 page: list[ActionObservation] = []
+                page_matches, page_uncertain = matches.copy(), uncertain.copy()
                 count = 0
                 for group, entries in groups.items():
                     if not isinstance(entries, list):
@@ -737,27 +864,34 @@ async def _rest(
                     for entry in entries:
                         normalized = _normalize(entry, _TYPES[group], ctx)
                         event_id = _uuid(entry.get("id"))
+                        if ids is not None:
+                            if event_id not in ids:
+                                raise ActionError("unexpected_identity")
+                            if event_id in page_uncertain:
+                                continue
+                            if not normalized or {row.symbol for row in normalized} != {
+                                ids[event_id]
+                            }:
+                                page_uncertain.add(event_id)
+                                page_matches.pop(event_id, None)
+                                continue
+                            signature = hashlib.sha256(
+                                json.dumps((group, entry), sort_keys=True, default=str).encode()
+                            ).hexdigest()
+                            if event_id in page_matches:
+                                if page_matches[event_id] == signature:
+                                    continue
+                                page_uncertain.add(event_id)
+                                page_matches.pop(event_id)
+                            else:
+                                page_matches[event_id] = signature
+                            page.extend(ActionObservation(row) for row in normalized)
+                            continue
                         if event_id in seen_ids:
                             raise ActionError("duplicate_identity")
                         seen_ids.add(event_id)
                         if (
                             ctx.catalog
-                            and ids is not None
-                            and event_id in ids
-                            and (
-                                not normalized
-                                or {row.symbol for row in normalized} != {ids[event_id]}
-                            )
-                        ):
-                            ctx.uncertain_coin_ids.update(
-                                mapping.coin_id
-                                for mapping in ctx.mappings
-                                if mapping.symbol == ids[event_id]
-                            )
-                            continue
-                        if (
-                            ctx.catalog
-                            and ids is None
                             and not normalized
                             and any(
                                 target.binding.coin_id in ctx.uncertain_coin_ids
@@ -768,22 +902,12 @@ async def _rest(
                             )
                         ):
                             continue
-                        if (
-                            ctx.catalog
-                            and ids is None
-                            and any(row.process_date is None for row in normalized)
-                        ):
+                        if ctx.catalog and any(row.process_date is None for row in normalized):
                             ctx.uncertain_coin_ids.update(row.coin_id for row in normalized)
                             continue
-                        if not normalized or (
-                            ids is not None
-                            and (
-                                event_id not in ids
-                                or {row.symbol for row in normalized} != {ids[event_id]}
-                            )
-                        ):
+                        if not normalized:
                             raise ActionError("unexpected_identity")
-                        if ids is None and any(
+                        if any(
                             row.process_date is None
                             or not coverage.start <= row.process_date.isoformat() <= coverage.end
                             for row in normalized
@@ -791,39 +915,66 @@ async def _rest(
                             raise ActionError("outside_window")
                         page.extend(ActionObservation(row) for row in normalized)
                 next_token = _token(body["next_page_token"])
-                if next_token is not None and next_token in seen_tokens:
-                    raise ActionError("cursor_loop")
+                if next_token is not None:
+                    next_key = _cursor_key(next_token)
+                    if next_key in seen_tokens:
+                        raise ActionError("cursor_loop")
+                    if ids is not None and len(seen_tokens) >= 64:
+                        raise ActionError("known_page_limit")
+                    seen_tokens.add(next_key)
                 await ctx.guard()
                 ctx.budget.pages += 1
                 rows.extend(page)
+                matches, uncertain = page_matches, page_uncertain
+                if ids is not None:
+                    ctx.uncertain_coin_ids.update(known_coins[ids[id_]] for id_ in uncertain)
                 token = next_token
                 if token is None:
                     missing = tuple(
                         ActionCoverage(
                             "known_id", identity, identity, False, "missing_or_uncertain"
                         )
-                        for identity in sorted(set(ids or {}) - seen_ids)
+                        for identity in sorted(set(ids or {}) - matches.keys() - uncertain)
                     )
                     completed = ActionCoverage(
                         coverage.kind, coverage.start, coverage.end, True, "pages_exhausted"
                     )
                     return _batch(
                         rows,
-                        (completed, *missing),
+                        (completed, *_known_coverage(matches, uncertain), *missing),
                         None,
-                        not missing,
+                        not (missing or uncertain),
                         ctx.budget,
-                        "missing_or_uncertain" if missing else "pages_exhausted",
+                        "missing_or_uncertain" if missing or uncertain else "pages_exhausted",
                         ctx.uncertain_coin_ids,
                     )
-                seen_tokens.add(token)
     except ActionError as exc:
         reason = str(exc)
     except TimeoutError:
         reason = "cycle_budget"
     if reason in ("admission", "admission_changed", "lease"):
-        rows.clear()
-    return _batch(rows, (coverage,), token, False, ctx.budget, reason, ctx.uncertain_coin_ids)
+        return _batch([], (coverage,), token if ids is None else None, False, ctx.budget, reason)
+    continuation = (
+        KnownIDContinuation(
+            known_query_key,
+            token,
+            tuple(sorted(seen_tokens)),
+            tuple(sorted(matches.items())),
+            tuple(sorted(uncertain)),
+        )
+        if ids is not None and token is not None
+        else None
+    )
+    return _batch(
+        rows,
+        (coverage, *_known_coverage(matches, uncertain)),
+        token,
+        False,
+        ctx.budget,
+        reason,
+        ctx.uncertain_coin_ids,
+        continuation,
+    )
 
 
 async def fetch_action_snapshot(
@@ -909,6 +1060,8 @@ async def recheck_action_ids(
     server: str = "birja",
     catalog: tuple[CatalogActionAuthority, ...] = (),
     featured_calendar: ProductAdmission | None = None,
+    resume: KnownIDContinuation | None = None,
+    proof_scope: str = "",
 ) -> ActionBatch:
     """Known-ID absence is uncertain; never fabricate deletion/cancellation."""
     try:
@@ -936,12 +1089,36 @@ async def recheck_action_ids(
     except ActionError as exc:
         return ActionBatch(attempt_count=budget.attempts, reason=str(exc))
     try:
+        await ctx.guard()
+        key = _known_query_key(ctx, ids, proof_scope)
+        if resume is not None:
+            matches = dict(resume.matches)
+            uncertain = set(resume.uncertain)
+            if (
+                resume.query_key != key
+                or not _token(resume.token)
+                or not 1 <= len(resume.page_keys) <= 64
+                or _cursor_key(resume.token) not in resume.page_keys
+                or len(matches) != len(resume.matches)
+                or len(uncertain) != len(resume.uncertain)
+                or matches.keys() & uncertain
+                or (matches.keys() | uncertain) - ids.keys()
+                or any(
+                    not re.fullmatch(r"[a-f0-9]{64}", digest)
+                    for digest in (*matches.values(), *resume.page_keys)
+                )
+            ):
+                raise ActionError("known_cursor_mismatch")
         return await _rest(
             ctx,
             {"ids": ",".join(sorted(ids)), "limit": "1000"},
             ActionCoverage("known_id", "", "", False, "source_gap"),
             dict(ids),
+            known_resume=resume,
+            known_query_key=key,
         )
+    except ActionError as exc:
+        return ActionBatch(attempt_count=budget.attempts, reason=str(exc))
     finally:
         budget._busy = False
 
@@ -1056,6 +1233,7 @@ async def _replay(
                     headers={"Accept": "text/event-stream", "Accept-Encoding": "identity"},
                 ) as response:
                     await ctx.guard()
+                    ctx.budget.observe_quota(response.headers, ctx.now())
                     if response.headers.get("Content-Encoding", "identity").lower() != "identity":
                         raise ActionError("content_encoding")
                     if response.status_code != 200:
