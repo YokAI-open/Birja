@@ -8,7 +8,7 @@ import ast
 import json
 import re
 from dataclasses import asdict, replace
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
@@ -18,6 +18,7 @@ import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from tests.dividend_fixtures import bind_synthetic_launch, complete_featured_dividend_fixture
 from tests.test_stock_action_migrations import event
 from tests.test_stock_admission import action_admitted, admitted
 from tests.test_stock_sessions import evidence
@@ -32,7 +33,7 @@ SIGNATURES = {
 
 
 @pytest_asyncio.fixture
-async def dividend_portfolio_case(engine, migrated):
+async def dividend_portfolio_case(engine, migrated, request):
     """Admin-only synthetic evidence setup; business calls use installed roles.
 
     No privileges or functions are created here. The actual0017 migration must
@@ -208,6 +209,9 @@ async def dividend_portfolio_case(engine, migrated):
                         "entitlement_fingerprint": fp,
                     }
                 )
+            if getattr(request, "param", None) != "unbound":
+                await bind_synthetic_launch(conn, date.fromisoformat(terms["payable_date"]))
+                await complete_featured_dividend_fixture(conn, eid)
             yield conn, targets
         finally:
             await tx.rollback()
@@ -285,6 +289,7 @@ async def successor(
     await conn.execute(
         text("UPDATE stock_action_state SET epoch=epoch+1 WHERE coin_id=:coin_id"), target
     )
+    await complete_featured_dividend_fixture(conn, target["event_id"])
     new = {**target, "revision_id": rid, "revision_fingerprint": fp}
     if eligible:
         efp = uuid4().hex * 2

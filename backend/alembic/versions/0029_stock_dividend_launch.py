@@ -17,7 +17,7 @@ revision: str = "0029"
 down_revision: str | Sequence[str] | None = "0028"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
-SQL_SHA256 = "695dee20e40d9308d20a7d5be46e046afe034dcdbe1e96c595e6c8807533abb2"
+SQL_SHA256 = "d44230d2b4ca2cb0618001f1ebe79d6feea38af50c43155dbfd84ea94deed4be"
 PREDECESSOR_SQL_SHA256 = "6aa0c43d7554fdb7ab85ee557bfcbee6a0fc8e286a5b118d999b3937139a28c3"
 
 
@@ -62,6 +62,7 @@ def downgrade() -> None:
         raise RuntimeError("dividend launch downgrade refused; the activation date is retained")
 
     replaced = (
+        "CREATE FUNCTION public.stock_catalog_action_context(",
         "CREATE OR REPLACE FUNCTION public.stock_dividend_authority(",
         "CREATE OR REPLACE FUNCTION public.apply_stock_dividend(",
         "CREATE OR REPLACE FUNCTION public.record_stock_dividend_hold(",
@@ -74,6 +75,16 @@ def downgrade() -> None:
     if len(restored) != len(replaced):
         raise RuntimeError("Missing immutable predecessor dividend routines")
     for statement in restored:
+        if "CREATE FUNCTION public.stock_catalog_action_context(" in statement:
+            statement = statement.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1)
         bind.exec_driver_sql(statement)
+    bind.exec_driver_sql(
+        "DROP FUNCTION public.stock_dividend_observation(public.stock_action_revisions,"
+        "public.stock_action_state,public.stock_instruments,bigint,jsonb,jsonb,timestamptz)"
+    )
+    bind.exec_driver_sql(
+        "DROP FUNCTION public.stock_catalog_action_context("
+        "bigint,bigint,bigint,timestamptz,timestamptz,boolean,boolean)"
+    )
     bind.exec_driver_sql("DROP FUNCTION public.bind_stock_dividend_launch(date)")
     op.drop_table("stock_dividend_launch_policy", schema="public")

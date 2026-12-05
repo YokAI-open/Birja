@@ -163,7 +163,13 @@ def migration_objects(revision: str | None) -> tuple[frozenset[str], frozenset[s
         }
     if revision == "0029":
         tables |= {"stock_dividend_launch_policy"}
-        signatures |= {"bind_stock_dividend_launch(date)"}
+        signatures |= {
+            "bind_stock_dividend_launch(date)",
+            "stock_catalog_action_context(bigint,bigint,bigint,"
+            "timestampwithtimezone,timestampwithtimezone,boolean,boolean)",
+            "stock_dividend_observation(stock_action_revisions,stock_action_state,"
+            "stock_instruments,bigint,jsonb,jsonb,timestampwithtimezone)",
+        }
     return frozenset(tables), frozenset(signatures)
 
 

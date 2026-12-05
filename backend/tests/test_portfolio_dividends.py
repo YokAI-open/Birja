@@ -17,6 +17,7 @@ from app.services import dividends, trading
 from app.services.portfolios import OwnedActivePortfolio
 from app.services.trade_math import TradeRefused
 from app.tasks import dividends as worker
+from tests.dividend_fixtures import complete_featured_dividend_fixture
 from tests.helpers import put_price
 from tests.stock_action_fixtures import synthetic_opening
 from tests.test_corporate_actions import batch
@@ -65,6 +66,10 @@ async def dividend_books(strategy_events):
         await actions.persist_action_batch(
             db, batch(replace(action, rate=Decimal(".5"))), admission
         )
+        await db.commit()
+    async with factory.begin() as db:
+        await complete_featured_dividend_fixture(db, event)
+    async with scheduler(engine) as db:
         entitlements = await actions.derive_dividend_entitlements(db, event)
         targets = [
             {
@@ -85,6 +90,7 @@ async def dividend_books(strategy_events):
             for row in entitlements
         ]
         await db.commit()
+    assert all(snapshot.state == "eligible" for snapshot in entitlements)
     assert [t["portfolio_id"] for t in targets] == [int(r) for r in roots] + [foreign]
     yield engine, factory, targets
 

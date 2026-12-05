@@ -9,6 +9,7 @@ from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services import dividends
+from tests.dividend_fixtures import complete_featured_dividend_fixture
 from tests.test_dividend_authority import authority_case
 from tests.test_dividend_schema import dividend_case
 from tests.test_stock_action_migrations import ledger
@@ -67,6 +68,7 @@ async def test_due_uses_new_york_payable_day(authority_case, day_offset):
         ),
         {**ids, "offset": day_offset},
     )
+    await complete_featured_dividend_fixture(conn, ids["event_id"])
     if day_offset:
         with pytest.raises(dividends.DividendRefused) as error:
             await process(conn, ids)
@@ -173,6 +175,9 @@ async def derive_current(conn, ids):
             ),
             {"d": session.session_date, "o": session.opens_at, "c": session.closes_at},
         )
+        await db.flush()
+        await complete_featured_dividend_fixture(conn, ids["event_id"])
+        await db.refresh(rv)
         result = (await derive_dividend_entitlements(db, ids["event_id"]))[0]
         retained = await db.get(StockDividendEntitlement, result.id)
         await db.flush()

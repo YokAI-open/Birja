@@ -155,7 +155,13 @@ def migration_inventory(revision: str | None) -> tuple[frozenset[str], frozenset
             }
         if revision == "0029":
             tables |= {"stock_dividend_launch_policy"}
-            functions |= {"bind_stock_dividend_launch(date)"}
+            functions |= {
+                "bind_stock_dividend_launch(date)",
+                "stock_catalog_action_context(bigint,bigint,bigint,"
+                "timestampwithtimezone,timestampwithtimezone,boolean,boolean)",
+                "stock_dividend_observation(stock_action_revisions,stock_action_state,"
+                "stock_instruments,bigint,jsonb,jsonb,timestampwithtimezone)",
+            }
         return tables, frozenset(functions)
     if revision is not None and revision not in {f"{n:04}" for n in range(1, 21)}:
         raise RuntimeError("unexpected disposable migration revision inventory")
