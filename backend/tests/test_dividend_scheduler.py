@@ -17,6 +17,7 @@ from app.services.event_history import list_event_history
 from app.services.portfolios import OwnedActivePortfolio
 from app.tasks import dividends
 from app.tasks.dividends import run_dividend_cycle
+from app.tasks.scheduler import CycleResult
 from tests.dividend_fixtures import (  # noqa: F401
     books,
     dividend_case,
@@ -196,15 +197,46 @@ async def test_bounded_retained_keyset_reaches_later_owners_and_wraps(dividend_c
                 ) == len(owners)
 
 
-async def test_disabled_cycle_never_opens_database():
+@pytest.mark.parametrize(
+    "worker_settings",
+    [
+        SimpleNamespace(stock_actions_enabled=False, stock_dividend_posting_enabled=True),
+        SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=False),
+        SimpleNamespace(stock_actions_enabled=True),
+    ],
+)
+async def test_disabled_cycle_never_opens_database(worker_settings):
     def forbidden():
-        raise AssertionError("disabled cycle must not access data")
+        pytest.fail("disabled cycle must not open a database session")
 
-    assert (
-        await run_dividend_cycle(
-            sessionmaker=forbidden, settings=SimpleNamespace(stock_actions_enabled=False)
-        )
-    ).accepted == 0
+    result = await run_dividend_cycle(sessionmaker=forbidden, settings=worker_settings)
+    assert result == CycleResult("ok")
+
+
+async def test_posting_off_preserves_due_entitlement_cash_and_history(dividend_case, worker):
+    factory, ids = dividend_case
+    portfolio = OwnedActivePortfolio(ids["portfolio_id"], ids["user_id"])
+    async with factory() as db:
+        entitlements = await latest_verified_entitlements(db, ids["event_id"])
+        assert [
+            (entitlement.id, entitlement.eligible_quantity) for entitlement in entitlements
+        ] == [
+            (ids["entitlement_id"], Decimal(2)),
+        ]
+        history_before = await list_event_history(db, portfolio=portfolio)
+    books_before = await books(factory, ids["user_id"])
+    assert books_before == (Decimal(100), [[], [], []])
+
+    result = await run_dividend_cycle(
+        sessionmaker=worker,
+        settings=SimpleNamespace(stock_actions_enabled=True, stock_dividend_posting_enabled=False),
+    )
+
+    assert await books(factory, ids["user_id"]) == books_before
+    async with factory() as db:
+        assert await list_event_history(db, portfolio=portfolio) == history_before
+        assert await latest_verified_entitlements(db, ids["event_id"]) == entitlements
+    assert result == CycleResult("ok")
 
 
 async def test_revoked_rights_refuse_each_candidate_without_publication(dividend_case, worker):

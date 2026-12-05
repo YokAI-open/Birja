@@ -529,6 +529,7 @@ async def test_dividend_loop_is_independent_and_awaits_cancellation(
         database_url="postgresql+asyncpg://birja_test:test@127.0.0.1:55432/birja_test",
         redis_url="redis://:test@127.0.0.1:56379/0",
         stock_actions_enabled=True,
+        stock_dividend_posting_enabled=True,
         stock_actions_coverage_start="2026-11-01T00:00:00Z",
         alpaca_api_key="synthetic-key",
         alpaca_secret_key="synthetic-secret",

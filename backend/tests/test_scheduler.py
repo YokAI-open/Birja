@@ -33,21 +33,24 @@ NOW = datetime(2026, 10, 28, 12, 0, 0, tzinfo=UTC)
 
 
 @pytest.mark.parametrize(
-    "quotes,actions_enabled,raises",
+    "quotes,actions_enabled,posting_enabled,raises",
     [
-        (False, False, False),
-        (False, True, False),
-        (True, False, False),
-        (True, True, False),
-        (True, True, True),
+        (False, False, False, False),
+        (False, True, False, False),
+        (True, False, True, False),
+        (True, True, True, False),
+        (True, True, True, True),
     ],
 )
-async def test_independent_stock_loops(monkeypatch, quotes, actions_enabled, raises):
+async def test_independent_stock_loops(
+    monkeypatch, quotes, actions_enabled, posting_enabled, raises
+):
     settings = SchedulerSettings(
         env="test",
         database_url="postgresql+asyncpg://birja_test:test@127.0.0.1:55432/birja_test",
         redis_url="redis://:test@127.0.0.1:56379/0",
         stock_actions_enabled=actions_enabled,
+        stock_dividend_posting_enabled=posting_enabled,
         stock_data_enabled=quotes,
         stock_actions_coverage_start=datetime(2026, 11, 1, tzinfo=UTC),
         alpaca_api_key="synthetic-key",
@@ -56,6 +59,7 @@ async def test_independent_stock_loops(monkeypatch, quotes, actions_enabled, rai
     monkeypatch.setattr(scheduler, "get_scheduler_settings", lambda: settings)
     seen = []
     stop = asyncio.Event()
+    posting = actions_enabled and posting_enabled
 
     async def run_loop(*, cycle, interval, stop, heartbeat=scheduler.HEARTBEAT_PATH):
         # This case counts the scheduled health-bearing loops. Independent
@@ -64,7 +68,7 @@ async def test_independent_stock_loops(monkeypatch, quotes, actions_enabled, rai
             return
         result = await cycle()
         seen.append(result.accepted)
-        if len(seen) == 1 + int(quotes) + 2 * int(actions_enabled):
+        if len(seen) == 1 + int(quotes) + int(actions_enabled) + int(posting):
             stop.set()
 
     async def crypto(**kwargs):
@@ -100,7 +104,7 @@ async def test_independent_stock_loops(monkeypatch, quotes, actions_enabled, rai
     expected = (
         [15]
         + ([0 if raises else 20] if actions_enabled else [])
-        + ([0 if raises else 40] if actions_enabled else [])
+        + ([0 if raises else 40] if posting else [])
         + ([0 if raises else 30] if quotes else [])
     )
     assert sorted(seen) == sorted(expected)
@@ -113,6 +117,7 @@ async def test_personal_stock_loops_pause_when_another_address_is_listed(monkeyp
     settings = SchedulerSettings(
         stock_data_enabled=True,
         stock_actions_enabled=True,
+        stock_dividend_posting_enabled=True,
         stock_actions_coverage_start=datetime(2026, 11, 1, tzinfo=UTC),
         alpaca_api_key="synthetic-key",
         alpaca_secret_key="synthetic-secret",
