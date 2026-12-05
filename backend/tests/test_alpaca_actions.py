@@ -21,6 +21,7 @@ import pytest
 import respx
 
 from app.services.alpaca_actions import (
+    _REPLAY_DISPATCHED,
     REPLAY_URL,
     REST_URL,
     ActionBudget,
@@ -267,15 +268,20 @@ async def test_known_id_recheck_exhaustion_uses_resumed_membership_witnesses():
     second_id = "1dbc7685-9517-4a77-a236-8527d49cefd1"
     uncertain_id = "1dbc7685-9517-4a77-a236-8527d49cefd2"
     missing_id = "1dbc7685-9517-4a77-a236-8527d49cefd3"
-    ids = {identity: "AAPL" for identity in (EVENT_ID, second_id, uncertain_id, missing_id)}
+    conflicting_id = "1dbc7685-9517-4a77-a236-8527d49cefd4"
+    ids = {
+        identity: "AAPL"
+        for identity in (EVENT_ID, second_id, uncertain_id, missing_id, conflicting_id)
+    }
     original = json.loads(BODY)["corporate_actions"]["cash_dividends"][0]
+    conflicting = original | {"id": conflicting_id}
     with respx.mock() as router:
         route = router.get(REST_URL).mock(
             side_effect=[
                 httpx.Response(
                     200,
                     json={
-                        "corporate_actions": {"cash_dividends": [original]},
+                        "corporate_actions": {"cash_dividends": [original, conflicting]},
                         "next_page_token": "second-page",
                     },
                 ),
@@ -287,6 +293,8 @@ async def test_known_id_recheck_exhaustion_uses_resumed_membership_witnesses():
                                 original,
                                 original | {"id": second_id},
                                 original | {"id": uncertain_id, "symbol": "MSFT"},
+                                conflicting | {"rate": 0.25},
+                                conflicting,
                             ]
                         },
                         "next_page_token": None,
@@ -326,14 +334,76 @@ async def test_known_id_recheck_exhaustion_uses_resumed_membership_witnesses():
                 resume=first.known_continuation,
             )
     assert route.calls.last.request.url.params["page_token"] == "second-page"
-    assert {row.provider_event_id for row in resumed.records} == {second_id}
+    assert {row.provider_event_id for row in resumed.records} == {second_id, conflicting_id}
     assert not resumed.complete and resumed.reason == "missing_or_uncertain"
     assert {(w.start, w.reason) for w in resumed.coverage if w.start} == {
         (EVENT_ID, "matched"),
         (second_id, "matched"),
         (uncertain_id, "identity_uncertain"),
         (missing_id, "missing_or_uncertain"),
+        (conflicting_id, "identity_uncertain"),
     }
+    assert {identity for identity, _ in resumed.known_matches} == {EVENT_ID, second_id}
+
+
+async def test_known_id_recheck_refuses_unrequested_identity():
+    requested_id = "1dbc7685-9517-4a77-a236-8527d49cefd1"
+    with respx.mock() as router:
+        router.get(REST_URL).respond(200, content=BODY)
+        async with httpx.AsyncClient(trust_env=False) as http:
+            batch = await recheck_action_ids(
+                http,
+                [MAPPING],
+                action_admitted,
+                lambda: NOW,
+                ActionBudget(),
+                ids={requested_id: "AAPL"},
+            )
+    assert batch.reason == "unexpected_identity" and batch.attempt_count == 1
+    assert not batch.complete and not batch.records and not batch.known_matches
+
+
+async def test_known_id_recheck_enforces_page_limit_across_resumes():
+    clock = Clock()
+
+    def page(request):
+        number = int(request.url.params.get("page_token", "0")) + 1
+        body = json.loads(BODY if number == 1 else EMPTY)
+        return httpx.Response(200, json=body | {"next_page_token": str(number)})
+
+    with respx.mock() as router:
+        route = router.get(REST_URL).mock(side_effect=page)
+        async with httpx.AsyncClient(trust_env=False) as http:
+            continuation = None
+            for _ in range(8):
+                batch = await recheck_action_ids(
+                    http,
+                    [MAPPING],
+                    action_admitted,
+                    lambda: NOW,
+                    ActionBudget(monotonic=clock),
+                    ids={EVENT_ID: "AAPL"},
+                    sleep=clock.sleep,
+                    resume=continuation,
+                )
+                assert batch.reason == "attempt_budget" and not batch.complete
+                continuation = batch.known_continuation
+                assert continuation is not None
+            limited = await recheck_action_ids(
+                http,
+                [MAPPING],
+                action_admitted,
+                lambda: NOW,
+                ActionBudget(monotonic=clock),
+                ids={EVENT_ID: "AAPL"},
+                sleep=clock.sleep,
+                resume=continuation,
+            )
+    assert len(continuation.page_keys) == 64 and route.call_count == 65
+    assert limited.reason == "known_page_limit" and limited.attempt_count == 1
+    assert not limited.complete and not limited.records
+    assert limited.known_continuation == continuation
+    assert limited.known_matches == continuation.matches
 
 
 @pytest.mark.parametrize(
@@ -361,6 +431,23 @@ async def test_rest_only_classifies_explicit_page_token_refusal(body, reason):
     assert batch.reason == reason and batch.attempt_count == 1 and not batch.complete
 
 
+async def test_rest_lost_lease_during_page_token_refusal_takes_precedence():
+    permitted = True
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            nonlocal permitted
+            permitted = False
+            yield b'{"message":"Expired page token"}'
+
+    with respx.mock() as router:
+        router.get(REST_URL).respond(400, stream=Body())
+        async with httpx.AsyncClient(trust_env=False) as http:
+            batch = await rest(http, lease=lambda: permitted, page_token="retained")
+    assert batch.reason == "lease" and batch.attempt_count == 1
+    assert not batch.complete and not batch.records
+
+
 @pytest.mark.parametrize(
     ("remaining", "expected"), [("0", "provider_quota"), ("1", "pages_exhausted")]
 )
@@ -386,6 +473,25 @@ async def test_rest_uses_decreasing_observed_quota_without_raising_admitted_cap(
     assert batch.reason == expected and batch.attempt_count == route.call_count
     assert budget.observed_quota is not None
     assert budget.observed_quota.limit == 5 and budget.observed_quota.remaining == 0
+
+
+@pytest.mark.parametrize("remaining,reset_seconds", [(5, 30), (0, 0), (0, 61)])
+def test_invalid_quota_report_preserves_the_active_limit(remaining, reset_seconds):
+    budget = ActionBudget()
+    headers = httpx.Headers(
+        {
+            "X-RateLimit-Limit": "5",
+            "X-RateLimit-Remaining": "2",
+            "X-RateLimit-Reset": str(int(NOW.timestamp()) + 30),
+        }
+    )
+    budget.observe_quota(headers, NOW)
+    original = budget.observed_quota
+    assert original is not None
+    headers["X-RateLimit-Remaining"] = str(remaining)
+    headers["X-RateLimit-Reset"] = str(int(NOW.timestamp()) + reset_seconds)
+    budget.observe_quota(headers, NOW)
+    assert budget.observed_quota == original
 
 
 async def test_rest_pagination_inclusive_bounds_and_opaque_cursor():
@@ -806,6 +912,32 @@ async def test_replay_timeout_before_transport_preserves_request_window():
     assert not batch.complete and batch.reason == "cycle_budget"
 
 
+async def test_replay_marks_only_its_request_and_reports_dispatched_deadline():
+    clock = Clock()
+    budget = ActionBudget(monotonic=clock)
+
+    def expire(request):
+        assert request.extensions[_REPLAY_DISPATCHED] is True
+        clock.value = budget.total_seconds
+        return httpx.Response(200, content=b"", headers={"Content-Type": "text/event-stream"})
+
+    async def check_shared_client(request):
+        if request.url.host == "stream.data.alpaca.markets":
+            unrelated = await http.get(REST_URL)
+            assert _REPLAY_DISPATCHED not in unrelated.request.extensions
+
+    with respx.mock() as router:
+        router.get(REST_URL).respond(200, content=EMPTY)
+        router.get(REPLAY_URL).mock(side_effect=expire)
+        async with httpx.AsyncClient(
+            trust_env=False, event_hooks={"request": [check_shared_client]}
+        ) as http:
+            batch = await replay(http, budget)
+            assert http.event_hooks["request"] == [check_shared_client]
+    assert not batch.complete and not batch.records and batch.attempt_count == 1
+    assert batch.reason == "replay_timeout"
+
+
 @pytest.mark.parametrize(
     "budget_changes",
     [
@@ -813,6 +945,7 @@ async def test_replay_timeout_before_transport_preserves_request_window():
         {"max_pages": False},
         {"attempt_seconds": 6},
         {"total_seconds": float("nan")},
+        {"total_seconds": 1, "persistence_reserve_seconds": 1},
         {"max_frame_bytes": 0},
     ],
 )

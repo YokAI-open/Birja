@@ -1868,8 +1868,17 @@ async def test_eight_attempt_rest_bound_resumes_token_after_process_restart(moni
     assert all(r.health == "current" for r in await states(monitor[0]))
 
 
-async def test_large_replay_gap_bisects_and_advances_only_completed_frontier(monitor, redis_client):
+@pytest.mark.parametrize("tail_microseconds", [0, 1], ids=["even-window", "one-microsecond-tail"])
+async def test_large_replay_gap_bisects_and_advances_only_completed_frontier(
+    monitor, redis_client, monkeypatch, tail_microseconds
+):
     monitor[1].stock_actions_max_response_bytes = 1024
+    target = monitor[2] + timedelta(days=2, microseconds=tail_microseconds)
+
+    async def clock(_db):
+        return target
+
+    monkeypatch.setattr(stock_actions, "_clock", clock)
     intervals = []
 
     def replay(request):
@@ -1893,11 +1902,20 @@ async def test_large_replay_gap_bisects_and_advances_only_completed_frontier(mon
             assert second.covered_until is None
             assert second.staged_continuation["replay_frontier"] == intervals[1][1].isoformat()
             await redis_client.delete(stock_actions.WINDOW_KEY)
-            assert (await cycle(monitor, redis_client, http)).status == "ok"
+            result = await cycle(monitor, redis_client, http)
+            if tail_microseconds:
+                assert result.status == "source_error"
+                partial = (await states(monitor[0]))[0]
+                assert partial.covered_until is None
+                assert partial.staged_continuation["replay_frontier"] == intervals[2][1].isoformat()
+                assert target - intervals[2][1] == timedelta(microseconds=tail_microseconds)
+                await redis_client.delete(stock_actions.WINDOW_KEY)
+                result = await cycle(monitor, redis_client, http)
+            assert result.status == "ok"
     assert rest.call_count == 1
     assert intervals[0][0] == intervals[1][0] == monitor[2]
-    assert intervals[1][1] == intervals[2][0]  # Inclusive shared endpoint; no gap.
-    assert intervals[0][1] == intervals[2][1]
+    assert intervals[0][1] == intervals[-1][1] == target
+    assert [end for _, end in intervals[1:-1]] == [start for start, _ in intervals[2:]]
 
 
 async def test_unfinishable_same_instant_density_stays_explicitly_held(

@@ -213,6 +213,11 @@ async def test_launch_eligibility_both_source_paths(
         )
     assert result.status == "ok"
     assert await _books(factory) == before
+    async with scheduler(factory) as db:
+        missing_date = await actions.dividend_launch_eligibility(db, -1, launch_date=None)
+        missing_event = await actions.dividend_launch_eligibility(db, -1, launch_date=day)
+        assert (missing_date.status, missing_date.reason) == ("held", "launch_date_required")
+        assert (missing_event.status, missing_event.reason) == ("held", "unknown_event")
     if historical:
         await _move_book(factory, featured, owner, cutoff + timedelta(seconds=1), "sell")
         await _move_book(factory, featured, late_owner, cutoff, "buy")
@@ -231,6 +236,13 @@ async def test_launch_eligibility_both_source_paths(
                 else None
             )
             if historical:
+                before_snapshot = await actions.dividend_launch_eligibility(
+                    db, event.id, launch_date=day, catalog=catalog
+                )
+                assert (before_snapshot.status, before_snapshot.reason) == (
+                    "held",
+                    "historical_snapshot_unavailable",
+                )
                 retained = await actions.derive_dividend_entitlements(db, event.id, catalog=catalog)
                 assert {row.user_id: row.eligible_quantity for row in retained} == (
                     {owner: Decimal(2), late_owner: Decimal(0)}
@@ -253,6 +265,51 @@ async def test_launch_eligibility_both_source_paths(
                 assert selected.proof is not None and selected.proof.observation_id > 0
                 assert selected.proof.cutoff.cutoff == cutoff
                 assert after_launch == selected
+                expires = selected.proof.effective_expiry
+                read_snapshots = actions._launch_snapshots
+
+                async def expired_clock(_db, at=expires):
+                    return at
+
+                with monkeypatch.context() as proof_clock:
+
+                    async def read_then_expire(db, proof, action, original=read_snapshots):
+                        snapshots = await original(db, proof, action)
+                        proof_clock.setattr(actions, "_clock", expired_clock)
+                        return snapshots
+
+                    proof_clock.setattr(actions, "_launch_snapshots", read_then_expire)
+                    expired = await actions.dividend_launch_eligibility(
+                        db, event.id, launch_date=day, catalog=catalog
+                    )
+                assert (expired.status, expired.reason) == ("held", "source_proof_changed")
+                if catalog is None:
+                    reconstruct = actions.reconstruct_stock_quantity
+                    with monkeypatch.context() as derivation_clock:
+
+                        async def reconstruct_then_expire(*args, original=reconstruct):
+                            quantity = await original(*args)
+                            derivation_clock.setattr(actions, "_clock", expired_clock)
+                            return quantity
+
+                        derivation_clock.setattr(
+                            actions, "reconstruct_stock_quantity", reconstruct_then_expire
+                        )
+                        with pytest.raises(actions.ActionHeld, match="dividend_proof_changed"):
+                            await actions.derive_dividend_entitlements(db, event.id)
+
+                async def unconfirmed_units(*_args):
+                    return 0, False
+
+                with monkeypatch.context() as split_proof:
+                    split_proof.setattr(actions, "_dividend_cutoff_units", unconfirmed_units)
+                    no_split_proof = await actions.dividend_launch_eligibility(
+                        db, event.id, launch_date=day, catalog=catalog
+                    )
+                assert (no_split_proof.status, no_split_proof.reason) == (
+                    "held",
+                    "historical_snapshot_unavailable",
+                )
             else:
                 assert selected.status == before_launch.status == after_launch.status == "forecast"
                 assert not selected.candidates
@@ -660,12 +717,25 @@ async def test_renewed_resolved_dividend_keeps_exact_hold_fill_and_eligibility(
         (
             {
                 "staged_continuation": current_stage
+                | {
+                    "last_completed": marker
+                    | {"calendar_generation": marker["calendar_generation"] + 1}
+                }
+            },
+            "held",
+        ),
+        (
+            {
+                "staged_continuation": current_stage
                 | {"last_completed": marker | {"replay": replay}}
             },
             "held",
         ),
     ]
     if catalog is not None:
+        checks.append(
+            ({"staged_continuation": current_stage | {"completed_policy": "f" * 64}}, "held")
+        )
         earlier = (case.origin - timedelta(seconds=1)).isoformat()
         replay = marker["replay"] | {"start": earlier, "terminal_start": earlier}
         cohort_policy = _catalog_cohort_key(
