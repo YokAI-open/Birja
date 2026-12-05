@@ -65,7 +65,9 @@ scope. Posting remains reserved for Phase 27.
 
 [Context](phases/26-restore-verified-dividend-coverage-and-eligibility/26-CONTEXT.md) ·
 [Research](phases/26-restore-verified-dividend-coverage-and-eligibility/26-RESEARCH.md) ·
-[Validation](phases/26-restore-verified-dividend-coverage-and-eligibility/26-VALIDATION.md)
+[Validation](phases/26-restore-verified-dividend-coverage-and-eligibility/26-VALIDATION.md) ·
+[Candidate](phases/26-restore-verified-dividend-coverage-and-eligibility/26-CANDIDATE.md) ·
+[Verification](phases/26-restore-verified-dividend-coverage-and-eligibility/26-VERIFICATION.md)
 
 ### Phase 27: Credit dividends and verify live delivery
 
