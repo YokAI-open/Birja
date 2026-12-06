@@ -98,7 +98,7 @@ class BrowserContracts(unittest.TestCase):
         expected = ('auth', 'csp', 'health', 'markets', 'trade', 'stocks',
                     'stock-trades', 'stock-catalog', 'stock-actions', 'dividends-history',
                     'portfolio-history', 'portfolio-ownership', 'portfolio-strategies',
-                    'portfolio-deletion')
+                    'portfolio-deletion', 'bond-trades')
         self.assertEqual(runner.browser_specs('all'),
                          ['e2e/' + name + '.spec.ts' for name in expected])
         with self.assertRaises(ValueError):
@@ -109,6 +109,14 @@ class BrowserContracts(unittest.TestCase):
         browser = next(c for c in calls if c[0].endswith('/playwright'))
         self.assertEqual([c for c in browser if c.endswith('.spec.ts')],
                          ['e2e/stock-catalog.spec.ts'])
+
+    def test_bond_journey_uses_only_the_disposable_current_schema_fixture(self):
+        calls = self.command(suite='bonds')
+        browser = next(c for c in calls if c[0].endswith('/playwright'))
+        self.assertEqual([c for c in browser if c.endswith('.spec.ts')],
+                         ['e2e/bond-trades.spec.ts'])
+        self.assertTrue(any('bond-publish' in c for c in calls))
+        self.assertTrue(any('images' in c and '--format' in c for c in calls))
 
     def test_missing_or_symlinked_journey_refuses_before_collection(self):
         with tempfile.TemporaryDirectory(prefix='birja-browser-spec-contract-') as tmp:
