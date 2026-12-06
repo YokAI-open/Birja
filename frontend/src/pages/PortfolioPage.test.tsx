@@ -8,6 +8,7 @@ import PortfolioPage from "./PortfolioPage";
 import { PortfolioAllocation } from "@/components/PortfolioAllocation";
 import { cashPortfolio, mixedPortfolio, stockHolding } from "@/test/portfolioFixtures";
 import type { Portfolio } from "@/api/portfolio";
+import { portfolioGuardFor, projectPortfolio } from "@/hooks/usePortfolio";
 import { PortfolioTargetBoundary } from "@/components/PortfolioTargetBoundary";
 import type { PortfolioSummary } from "@/api/portfolios";
 import { broadcastMetadataChange } from "@/lib/portfolioMetadataEvents";
@@ -550,6 +551,59 @@ it("shows exact server incomplete subtotal with no allocation fills or overall r
   expect(table).toHaveTextContent("Quantity unavailable");
   expect(document.querySelector("[data-allocation-fill]")).toBeNull();
   expect(screen.getAllByRole("status")).toHaveLength(1);
+});
+
+function withUnvaluedBond(portfolio: Portfolio): Portfolio {
+  return {
+    ...portfolio,
+    unvalued_bond_count: 1,
+    unvalued_holding_count: 1,
+    valuation_complete: false,
+    total_value: null,
+    total_pl: null,
+    total_pl_percent: null,
+    cash_allocation_percent: null,
+    class_allocation_percent: { cash: null, stocks: null, crypto: null },
+    holdings: portfolio.holdings.map((holding) => ({ ...holding, allocation_percent: null })),
+  };
+}
+
+it.each([false, true])(
+  "keeps exact known values with unvalued bonds (mixed: %s)",
+  async (mixed) => {
+    const portfolio = withUnvaluedBond(mixed ? mixedPortfolio() : cashPortfolio());
+    show(portfolio);
+    expect(await screen.findByText("Bond holdings are excluded from valuation.")).toBeVisible();
+    const summary = screen.getByRole("region", { name: "Total portfolio value" });
+    expect(summary).toHaveTextContent(
+      mixed ? "Known value: $9,998.00 — incomplete" : "Known value: $10,000.00 — incomplete",
+    );
+    expect(within(summary).getByRole("region", { name: "Cash" })).toHaveTextContent(
+      mixed ? "$9,796.00" : "$10,000.00",
+    );
+    expect(screen.queryByText("No holdings yet")).toBeNull();
+    if (mixed) expect(screen.getByRole("list", { name: "Holdings" })).toHaveTextContent("$202.00");
+  },
+);
+
+it("retains the bond count when shared stock mark redaction makes the subtotal unavailable", () => {
+  const client = new QueryClient();
+  const owner = "first@example.test";
+  client.setQueryData(["stocks", owner], { admission: { state: "unavailable" } });
+  const guard = portfolioGuardFor(client, owner, "1", 0);
+  const portfolio = {
+    ...withUnvaluedBond(mixedPortfolio()),
+    transport: { received_at: performance.now(), round_trip_ms: 0 },
+  };
+  const projected = projectPortfolio(client, guard, portfolio);
+  expect(projected).toMatchObject({
+    valuation_complete: false,
+    known_value: null,
+    total_value: null,
+    unvalued_holding_count: 2,
+    unvalued_bond_count: 1,
+  });
+  expect(projectPortfolio(client, guard, projected).unvalued_holding_count).toBe(2);
 });
 
 const catalogId = "9007199254740993";

@@ -5,6 +5,7 @@ import PortfoliosPage from "./PortfoliosPage";
 import { usePortfolioOverview } from "@/hooks/usePortfolioOverview";
 import { usePortfolioManagement } from "@/hooks/usePortfolioManagement";
 import { cashPortfolio } from "@/test/portfolioFixtures";
+import { parsePortfolioOverview } from "@/api/portfolioOverview";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { usePortfolioDeletion } from "@/hooks/usePortfolioDeletion";
 import { usePortfolioValueHistory } from "@/hooks/usePortfolioValueHistory";
@@ -187,6 +188,37 @@ it("shows server values and incomplete returns without a valuation disclosure", 
   ]);
   expect(screen.queryByText("No description.")).toBeNull();
 });
+it("shows a bond valuation reason only on the affected portfolio card", () => {
+  const { portfolio_id, ...statement } = cashPortfolio();
+  const sibling = { ...statement, id: portfolio_id, description: "" };
+  const bonds = {
+    ...sibling,
+    id: "2",
+    name: "Bond strategy",
+    cash: "9796.00",
+    known_value: "9796.00",
+    class_values: { ...sibling.class_values, cash: "9796.00" },
+    class_allocation_percent: { cash: null, stocks: null, crypto: null },
+    unvalued_bond_count: 1,
+    unvalued_holding_count: 1,
+    valuation_complete: false,
+    total_value: null,
+    total_pl: null,
+    total_pl_percent: null,
+    cash_allocation_percent: null,
+  };
+  show(parsePortfolioOverview([sibling, bonds]));
+  const bondCard = screen.getByRole("link", { name: "Bond strategy" });
+  expect(bondCard).toHaveTextContent("Known value: $9,796.00 — incomplete");
+  expect(bondCard).toHaveTextContent("$9,796.00 cash");
+  expect(within(bondCard).getAllByText("Bond holdings are excluded from valuation.")).toHaveLength(
+    1,
+  );
+  const siblingCard = screen.getByRole("link", { name: "My portfolio" });
+  expect(siblingCard).toHaveTextContent("$10,000.00 cash");
+  expect(siblingCard).not.toHaveTextContent("Bond holdings");
+});
+
 it("distinguishes loading, initial error and failed refresh without hiding permitted rows", () => {
   const view = show(undefined, { isPending: true });
   expect(screen.getByRole("status")).toHaveTextContent("Loading portfolios");
