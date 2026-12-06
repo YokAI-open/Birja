@@ -1,0 +1,49 @@
+---
+phase: 29
+slug: trade-bonds-in-existing-portfolios
+status: draft
+nyquist_compliant: false
+wave_0_complete: false
+created: 2026-12-06
+---
+
+# Phase 29 — Validation strategy
+
+| Tool | Command and scope |
+|---|---|
+| Guarded backend | From `backend/`, run `uv run --offline --locked --no-sync pytest -q` with the affected bond test file names. Prepare the locked runtime and dev groups and pinned disposable Postgres/Redis first. Use the repo's owned test-stack guard if the shared test ports are busy. |
+| Browser unit | From `frontend/`, run `npm test --` with the affected Markets, bond trade and portfolio parser tests after installing from the existing lock. |
+| Candidate browser | Run `python3 deploy/tests/run-stock-browser.py --suite bonds` after adding the `bonds` suite to the existing isolated runner. Exercise regular deployment-oriented schema and roles plus normal admission publication. |
+
+## Required evidence
+
+| Behavior | Requirements | Verification |
+|---|---|---|
+| Current immutable input versions, independent expiries, supported order sessions and reproduced receipts | BOND-03, BOND-04 | Pure fixtures, guarded DB publisher and API tests, post-replacement source evidence replay and controlled clocks at session/expiry/entitlement boundaries |
+| Discover, preview and complete by owned portfolio | BOND-05, BOND-06, BOND-07, BOND-11 | Runtime API and full browser rounds in both bond categories, exact projected cents and persisted cash, face and receipt data |
+| Changed evidence and single-confirmation semantics | BOND-08, BOND-10 | Revised preview refusal, lost-response receipt recovery, same key / different payload, portfolio or existing trade lane conflict |
+| Shared cash, valid lots, rollback and closure | BOND-09 | Populated real Postgres same-root contention tests against crypto and both stock paths, concurrent close, no orphan/mismatch ledger rows, refusal leaves money and position unchanged |
+| Read compatibility and migration | BOND-03, BOND-07, BOND-09, BOND-11 | Restricted 0029→0030 migration and candidate boot, preserved prior assets/stock dividend policy, bond-holding portfolio reports incomplete, existing typed History paging remains valid |
+
+## Sampling
+
+Run affected tests after every implementation task, including coverage on
+new money and transaction rules. Run the prior Phase 28 math and admission
+suite when the reusable boundary changes. Run real migration, transaction
+contention and isolated browser candidate checks after integration. The
+finished plans must pin each task to a command and its test files.
+
+## Wave 0
+
+Existing test infrastructure is used. New fixtures are created alongside the
+first affected tests. Normal automated tests use no provider network and keep
+controlled market clocks in fixtures. Phase 28's archived clock is historical
+reproduction evidence and the candidate obtains its own admitted inputs.
+
+## Validation sign-off
+
+- [ ] Every task has an executable check with its prerequisite fixtures.
+- [ ] Mixed-asset concurrency and migrations pass on guarded real Postgres.
+- [ ] Exact preview, immutable receipt and expiry/refusal pass for both categories.
+- [ ] Candidate browser reaches actual server and confirms both round trips.
+- [ ] Keyboard, mobile, 200% zoom and interruption checks pass on the ticket.
