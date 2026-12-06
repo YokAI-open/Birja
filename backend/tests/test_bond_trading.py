@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
@@ -9,9 +10,10 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.models.bond import BondFillFacts, BondInputVersion
+from app.models.bond import BondFillFacts, BondInputVersion, BondIssue
 from app.models.trade import Holding, Trade
 from app.models.user import Account
 from app.schemas.bond_trades import BondTradeConfirmation, BondTradeRequest
@@ -269,23 +271,63 @@ async def test_waiting_confirmation_observes_expiry_after_account_lock(
 
 @pytest.mark.parametrize("first", ["bond", "closure"])
 async def test_closure_and_fill_serialize_without_side_effects_on_refusal(
-    bond_book, settings, first
+    bond_book, settings, first, monkeypatch
 ):
     factory, (root, _, _), _ = bond_book
     _, order = await confirmed_request(factory, root, TREASURY_KEY, settings)
-    if first == "bond":
-        receipt, created = await submit(factory, root, TREASURY_KEY, order, settings)
-        assert created
-    async with factory() as db:
-        result = await close_owned_portfolio(
-            db,
-            ClosureIntent(
-                user_id=root.user_id,
-                portfolio_id=root.portfolio_id,
-                intent_key=uuid4(),
-                confirmation_name="My portfolio",
-            ),
-        )
+    owns_root = asyncio.Event()
+    second_started = asyncio.Event()
+    book = bond_trading._book
+
+    async def hold_first_fill(*args):
+        receipt = await book(*args)
+        owns_root.set()
+        await second_started.wait()
+        return receipt
+
+    async def close():
+        async with factory() as db:
+            if first == "closure":
+                commit = db.commit
+
+                async def hold_first_close():
+                    owns_root.set()
+                    await second_started.wait()
+                    await commit()
+
+                monkeypatch.setattr(db, "commit", hold_first_close)
+            else:
+                second_started.set()
+            return await close_owned_portfolio(
+                db,
+                ClosureIntent(
+                    user_id=root.user_id,
+                    portfolio_id=root.portfolio_id,
+                    intent_key=uuid4(),
+                    confirmation_name="My portfolio",
+                ),
+            )
+
+    async def submit_order():
+        if first == "closure":
+            second_started.set()
+        return await submit(factory, root, TREASURY_KEY, order, settings)
+
+    async with asyncio.timeout(15):
+        if first == "bond":
+            monkeypatch.setattr(bond_trading, "_book", hold_first_fill)
+            pending_fill = asyncio.create_task(submit_order())
+            await owns_root.wait()
+            result = await close()
+            receipt, created = await pending_fill
+            assert created
+        else:
+            pending_close = asyncio.create_task(close())
+            await owns_root.wait()
+            with pytest.raises(HTTPException) as closed:
+                await submit_order()
+            assert closed.value.status_code == 404
+            result = await pending_close
     assert result.outcome == "closed"
     with pytest.raises(HTTPException) as closed:
         await submit(factory, root, TREASURY_KEY, order, settings)
@@ -471,3 +513,62 @@ async def test_expiry_after_deferred_constraints_rolls_back_fill(bond_book, sett
         await submit(factory, root, TREASURY_KEY, order, settings, restricted=True)
     assert refused.value.code == "preview_expired"
     assert await snapshot(factory, root) == (Decimal(10000), [], 0)
+
+
+async def test_unavailable_bond_and_unassociated_fill_leave_the_ledger_intact(bond_book, settings):
+    factory, (root, _, _), _ = bond_book
+    draft, order = await confirmed_request(factory, root, TREASURY_KEY, settings)
+    with pytest.raises(TradeRefused) as refused:
+        await submit(factory, root, "unlisted-bond", order, settings)
+    assert refused.value.code == "bond_not_found"
+    async with factory() as db:
+        state = await bond_markets.load_bond_market_state(db, TREASURY_KEY, as_of=BOND_TEST_NOW)
+        assert state is not None and state.decision == "open"
+        with pytest.raises(TradeRefused) as incomplete:
+            bond_trading._project(
+                replace(state, version=None), root, order, Decimal(10000), Decimal(0), Decimal(0)
+            )
+        assert incomplete.value.code == "quote_unavailable"
+    receipt, created = await submit(factory, root, TREASURY_KEY, order, settings)
+    assert created and receipt.total == draft.total
+    async with factory() as db:
+        trade = await db.get(Trade, int(receipt.trade_id))
+        issue = await db.scalar(select(BondIssue).where(BondIssue.issue_key == CORPORATE_KEY))
+        assert trade is not None and issue is not None
+        with pytest.raises(TradeRefused) as unmatched:
+            await bond_trading._stored_receipt(db, trade, issue)
+        assert unmatched.value.code == "receipt_unavailable"
+    assert (await snapshot(factory, root))[2] == 1
+
+
+async def test_unrelated_integrity_error_rolls_back_booked_effects(
+    bond_book, settings, monkeypatch
+):
+    factory, (root, _, _), _ = bond_book
+    _, order = await confirmed_request(factory, root, TREASURY_KEY, settings)
+    book = bond_trading._book
+
+    async def fail_after_book(*args):
+        await book(*args)
+        raise IntegrityError("isolated database failure", None, ValueError("unrelated constraint"))
+
+    monkeypatch.setattr(bond_trading, "_book", fail_after_book)
+    with pytest.raises(IntegrityError):
+        await submit(factory, root, TREASURY_KEY, order, settings, restricted=True)
+    assert await snapshot(factory, root) == (Decimal(10000), [], 0)
+
+
+async def test_two_bond_cohorts_share_the_same_remaining_cash(bond_book, settings):
+    factory, (root, _, _), _ = bond_book
+    async with factory.begin() as db:
+        await db.execute(
+            update(Account).where(Account.id == root.portfolio_id).values(cash=Decimal(2000))
+        )
+    _, treasury = await confirmed_request(factory, root, TREASURY_KEY, settings)
+    _, corporate = await confirmed_request(factory, root, CORPORATE_KEY, settings, face="2000")
+    await _assert_single_funded_fill(
+        factory,
+        root,
+        submit(factory, root, TREASURY_KEY, treasury, settings),
+        submit(factory, root, CORPORATE_KEY, corporate, settings),
+    )

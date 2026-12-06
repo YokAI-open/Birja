@@ -240,15 +240,13 @@ def _confirmation_digest(order: BondTradeConfirmation) -> str:
     return sha256(order.preview_token.encode()).hexdigest()
 
 
-async def _replay(
+async def _original_receipt(
     db: AsyncSession,
     portfolio: OwnedActivePortfolio,
     issue: BondIssue,
     order: BondTradeConfirmation,
-) -> BondTradeReceipt | None:
-    prior = await find_user_trade(db, portfolio.user_id, order.idempotency_key)
-    if prior is None:
-        return None
+    prior: Trade,
+) -> BondTradeReceipt:
     require_same_order(
         prior,
         same_instrument=prior.coin_id == issue.coin_id,
@@ -343,10 +341,11 @@ async def execute(
         issue = await db.scalar(select(BondIssue).where(BondIssue.issue_key == issue_key))
         if issue is None:
             raise TradeRefused("bond_not_found", "This bond is unavailable.")
-        prior = await _replay(db, portfolio, issue, order)
+        prior = await find_user_trade(db, portfolio.user_id, order.idempotency_key)
         if prior is not None:
+            receipt = await _original_receipt(db, portfolio, issue, order, prior)
             await db.rollback()
-            return prior, False
+            return receipt, False
         holding = await db.scalar(
             select(Holding)
             .where(Holding.portfolio_id == account.id, Holding.coin_id == issue.coin_id)
@@ -383,9 +382,16 @@ async def execute(
                 issue = (
                     await db.scalars(select(BondIssue).where(BondIssue.issue_key == issue_key))
                 ).one()
-                saved = await _replay(db, portfolio, issue, order)
-                if saved is not None:
-                    return saved, False
+                # The unique constraint refers to a committed, immutable trade.
+                prior = (
+                    await db.scalars(
+                        select(Trade).where(
+                            Trade.user_id == portfolio.user_id,
+                            Trade.idempotency_key == order.idempotency_key,
+                        )
+                    )
+                ).one()
+                return await _original_receipt(db, portfolio, issue, order, prior), False
             finally:
                 await db.rollback()
         raise
