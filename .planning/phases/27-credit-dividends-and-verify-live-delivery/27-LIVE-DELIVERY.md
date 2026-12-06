@@ -86,6 +86,19 @@ CI will verify the eventual PR and released source. [Candidate](27-CANDIDATE.md)
   exact schema required by that campaign and by Plan 27-06. The six
   qualification, renewal and status cases passed after the fixture fix.
 
+## Retained rollback and portfolio fixtures
+
+- [CI run 47631182690](https://github.com/YokAI-open/Birja/actions/runs/47631182690)
+  passed frontend, browser tests, the image scan and six recovery stages.
+  The final rollback's exact dependency comparison still expected the old
+  filelock. It now verifies the complete old and approved new records.
+- The offline retained installer fixture carries the two datastore build
+  files its installer requires. CI runs that lock and installer check
+  before the serial recovery stages.
+- The closure privacy test now calls the current correction helper. The
+  post-split ownership test records a fresh completed observation before
+  comparing historical dividend quantities in pre-split units.
+
 [Debug record](../../debug/pr64-container-scans.md) ·
 [Independent review](../../debug/pr64-container-review.md)
 

@@ -340,6 +340,7 @@ jobs:
           python3 deploy/tests/test-ci-ops.py
           bash deploy/tests/test-backup.sh
           bash deploy/tests/test-deploy-compatibility.sh
+          sudo -- bash deploy/tests/test-rollback-db-security.sh --self-test-retained-install
           python3 deploy/tests/test-selected-cutover-contracts.py
           bash deploy/tests/test-restore-safety.sh
           bash deploy/tests/test-db-config.sh

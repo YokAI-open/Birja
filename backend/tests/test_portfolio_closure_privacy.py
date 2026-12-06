@@ -115,7 +115,7 @@ async def test_metadata_late_read_cannot_publish_closed_identity(closure_api, mo
 async def test_cursor_original_retry_and_closed_foreign_missing_matrix(strategy_events):
     from app.services import event_history
 
-    api, roots, _, _, action, admission, event_id, engine = strategy_events
+    api, roots, _, _, action, _, event_id, engine = strategy_events
     root, sibling = roots
     crypto_key, stock_key = uuid4(), uuid4()
     for stock, key in ((False, crypto_key), (True, stock_key)):
@@ -123,7 +123,7 @@ async def test_cursor_original_retry_and_closed_foreign_missing_matrix(strategy_
         assert made.status_code == 201, made.text
     work = await target(api, root, event_id)
     await pay(engine, work)
-    await revise_event(engine, action, admission, event_id, Decimal(".75"))
+    await revise_event(engine, action, event_id, Decimal(".75"))
     await pay(engine, await target(api, root, event_id))
     histories = {}
     for name in ("history", "event-history"):

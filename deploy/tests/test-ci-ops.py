@@ -148,6 +148,7 @@ def recovery_policy(ops, runner_source=None):
         if required not in source:
             raise ValueError("missing source-frozen graph: " + required)
     for command in ("bash deploy/tests/test-deploy-compatibility.sh",
+                    "sudo -- bash deploy/tests/test-rollback-db-security.sh --self-test-retained-install",
                     "python3 deploy/tests/test-selected-cutover-contracts.py"):
         if command not in ops:
             raise ValueError("missing selected compatibility contract")
