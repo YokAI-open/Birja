@@ -1,0 +1,425 @@
+"""PostgreSQL confirmation, receipt and shared-portfolio tests on 0030."""
+
+import asyncio
+import json
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import func, select, text, update
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.models.bond import BondFillFacts, BondInputVersion
+from app.models.trade import Holding, Trade
+from app.models.user import Account
+from app.schemas.bond_trades import BondTradeConfirmation, BondTradeRequest
+from app.schemas.stock_catalog_quotes import CatalogConfirmIn
+from app.schemas.stock_trades import TradeIn
+from app.services import bond_markets, bond_trading, stock_catalog_trading, stock_trading, trading
+from app.services.bond_authority import BondInputPacket
+from app.services.bond_qualification import qualify_replay_issue
+from app.services.portfolio_closure import ClosureIntent, close_owned_portfolio
+from app.services.portfolios import OwnedActivePortfolio
+from app.services.trade_math import TradeRefused
+from app.tasks.bond_publish import publish_bond_input
+from tests.helpers import put_price
+from tests.stock_trade_fixtures import ownership, status_case, stock_trade_case
+from tests.test_bond_publish import (
+    BOND_TEST_NOW,
+    CORPORATE_KEY,
+    TREASURY_KEY,
+    bond_packet,
+    publish_fixture,
+    updated_treasury,
+)
+from tests.test_bond_publish import bond_publisher as bond_publisher
+from tests.test_migrations import install_current_test_grants, run_test_migration
+from tests.test_migrations import test_migration_url as migration_url
+from tests.test_stock_catalog_trading import (
+    catalog_market,
+    execution_market,
+    finance_0025,
+    finance_0026,
+)
+
+__all__ = [
+    "ownership",
+    "status_case",
+    "stock_trade_case",
+    "catalog_market",
+    "execution_market",
+    "finance_0025",
+    "finance_0026",
+]
+
+
+@pytest.fixture
+async def bond_book(engine, bond_publisher, new_user, monkeypatch):
+    owner = await new_user()
+    outsider = await new_user()
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with factory.begin() as db:
+        first = await db.scalar(select(Account).where(Account.user_id == owner))
+        assert first is not None
+        sibling = Account(
+            name="Sibling",
+            name_key="sibling",
+            user_id=owner,
+            cash=Decimal(10000),
+            starting_cash=Decimal(10000),
+        )
+        db.add(sibling)
+        await db.flush()
+        roots = (
+            OwnedActivePortfolio(first.id, owner),
+            OwnedActivePortfolio(sibling.id, owner),
+            OwnedActivePortfolio(first.id, outsider),
+        )
+    versions = {}
+    for key in (TREASURY_KEY, CORPORATE_KEY):
+        versions[key] = await publish_fixture(bond_publisher, bond_packet(key))
+    monkeypatch.setattr(bond_markets, "bond_clock", lambda: BOND_TEST_NOW)
+    return factory, roots, versions
+
+
+async def confirmed_request(factory, root, key, settings, *, face="100", side="buy", id_key=None):
+    order = BondTradeRequest.model_validate({"side": side, "face": face})
+    async with factory() as db:
+        draft = await bond_trading.preview(
+            db, portfolio=root, issue_key=key, order=order, settings=settings
+        )
+    body = BondTradeConfirmation.model_validate(
+        {
+            "side": side,
+            "face": face,
+            "preview_token": draft.preview_token,
+            "idempotency_key": id_key or uuid4(),
+        }
+    )
+    return draft, body
+
+
+async def submit(factory, root, issue, order, settings, *, restricted=False):
+    async with factory() as db:
+        if restricted:
+            await db.execute(text("SET LOCAL ROLE birja_app"))
+        return await bond_trading.execute(
+            db, portfolio=root, issue_key=issue, order=order, settings=settings
+        )
+
+
+async def snapshot(factory, root):
+    async with factory() as db:
+        cash = await db.scalar(select(Account.cash).where(Account.id == root.portfolio_id))
+        holdings = (
+            await db.execute(
+                select(Holding.quantity, Holding.cost_basis)
+                .where(Holding.portfolio_id == root.portfolio_id)
+                .order_by(Holding.coin_id)
+            )
+        ).all()
+        trades = await db.scalar(
+            select(func.count()).select_from(Trade).where(Trade.portfolio_id == root.portfolio_id)
+        )
+        return cash, holdings, trades
+
+
+@pytest.mark.parametrize(("key", "face"), [(TREASURY_KEY, "100"), (CORPORATE_KEY, "2000")])
+async def test_exact_restricted_trade_and_retained_receipt(
+    bond_book, bond_publisher, settings, monkeypatch, key, face
+):
+    factory, (root, sibling, _), versions = bond_book
+    before = await snapshot(factory, sibling)
+    draft, order = await confirmed_request(factory, root, key, settings, face=face)
+    purchase, created = await submit(factory, root, key, order, settings, restricted=True)
+    assert created and purchase.face_after == Decimal(face)
+    assert purchase.cash_after == draft.cash_after == Decimal(10000) + draft.cash_delta
+    assert purchase.price == draft.price
+    sell_draft, sale = await confirmed_request(factory, root, key, settings, face=face, side="sell")
+    sold, created = await submit(factory, root, key, sale, settings, restricted=True)
+    assert created and sold.cash_delta == sell_draft.total == -purchase.cash_delta
+    assert sold.cash_after == 10000 and sold.face_after == 0
+    assert await snapshot(factory, root) == (Decimal(10000), [(Decimal(0), Decimal(0))], 2)
+    assert await snapshot(factory, sibling) == before
+    if key == TREASURY_KEY:
+        await publish_fixture(bond_publisher, updated_treasury())
+    monkeypatch.setattr(bond_markets, "bond_clock", lambda: BOND_TEST_NOW + timedelta(days=4))
+    async with factory() as db:
+        recovered = await bond_trading.lookup_receipt(
+            db, portfolio=root, issue_key=key, idempotency_key=order.idempotency_key
+        )
+        assert recovered == purchase
+        facts = await db.get(BondFillFacts, int(purchase.trade_id))
+        assert facts is not None and facts.input_version_id == versions[key].version_id
+        assert facts.executed_at == BOND_TEST_NOW
+        version = await db.get(BondInputVersion, facts.input_version_id)
+        assert version is not None
+        original = BondInputPacket.model_validate_json(json.dumps(version.payload))
+        repro = qualify_replay_issue(original.issue, facts.executed_at)
+        assert repro.price is not None
+        assert (repro.price.clean_per_100, repro.price.dirty_per_100) == (
+            purchase.price.clean_per_100,
+            purchase.price.dirty_per_100,
+        )
+    assert await submit(factory, root, key, order, settings) == (purchase, False)
+
+
+async def test_exact_confirmation_is_bound_to_book_issue_and_original_token(bond_book, settings):
+    factory, (root, sibling, outsider), _ = bond_book
+    _, body = await confirmed_request(factory, root, TREASURY_KEY, settings)
+    with pytest.raises(TradeRefused, match="review") as changed:
+        await submit(factory, sibling, TREASURY_KEY, body, settings)
+    assert changed.value.code == "preview_changed"
+    with pytest.raises(HTTPException) as forbidden:
+        await submit(factory, outsider, TREASURY_KEY, body, settings)
+    assert forbidden.value.status_code == 404
+    await submit(factory, root, TREASURY_KEY, body, settings)
+    for target, issue, request in (
+        (sibling, TREASURY_KEY, body),
+        (root, CORPORATE_KEY, body),
+        (root, TREASURY_KEY, body.model_copy(update={"face": Decimal(200)})),
+        (root, TREASURY_KEY, body.model_copy(update={"preview_token": "123." + "a" * 64})),
+    ):
+        with pytest.raises(TradeRefused) as refused:
+            await submit(factory, target, issue, request, settings)
+        assert refused.value.code == "idempotency_conflict"
+    async with factory() as db:
+        for target, issue in ((sibling, TREASURY_KEY), (root, CORPORATE_KEY)):
+            assert (
+                await bond_trading.lookup_receipt(
+                    db, portfolio=target, issue_key=issue, idempotency_key=body.idempotency_key
+                )
+                is None
+            )
+    assert (await snapshot(factory, root))[2] == 1
+    assert (await snapshot(factory, sibling))[2] == 0
+
+
+async def test_concurrent_same_key_books_one_original(bond_book, settings):
+    factory, (root, _, _), _ = bond_book
+    _, order = await confirmed_request(factory, root, TREASURY_KEY, settings)
+    async with asyncio.timeout(15):
+        a, b = await asyncio.gather(
+            *(
+                submit(factory, root, TREASURY_KEY, order, settings, restricted=True)
+                for _ in range(2)
+            )
+        )
+    assert a[0] == b[0]
+    assert {a[1], b[1]} == {True, False}
+    assert (await snapshot(factory, root))[2] == 1
+
+
+async def test_waiting_confirmation_uses_new_publication_not_preview(
+    bond_book, bond_publisher, settings, monkeypatch
+):
+    from app.services.bond_authority import lock_bond_issue
+
+    factory, (root, _, _), _ = bond_book
+    _, order = await confirmed_request(factory, root, TREASURY_KEY, settings)
+    entered = asyncio.Event()
+
+    async def watch_lock(db, issue_key):
+        entered.set()
+        await lock_bond_issue(db, issue_key)
+
+    monkeypatch.setattr(bond_trading, "lock_bond_issue", watch_lock)
+    async with asyncio.timeout(15):
+        async with bond_publisher.begin() as publisher:
+            await lock_bond_issue(publisher, TREASURY_KEY)
+            pending = asyncio.create_task(submit(factory, root, TREASURY_KEY, order, settings))
+            await entered.wait()
+            assert not pending.done()
+            await publish_bond_input(publisher, updated_treasury(), clock=lambda: BOND_TEST_NOW)
+        with pytest.raises(TradeRefused) as refused:
+            await pending
+    assert refused.value.code == "preview_changed"
+    assert await snapshot(factory, root) == (Decimal(10000), [], 0)
+
+
+async def test_waiting_confirmation_observes_expiry_after_account_lock(
+    bond_book, settings, monkeypatch
+):
+    factory, (root, _, _), _ = bond_book
+    draft, order = await confirmed_request(factory, root, TREASURY_KEY, settings)
+    acquired = asyncio.Event()
+    lock_issue = bond_trading.lock_bond_issue
+
+    async def watched_lock(db, issue_key):
+        await lock_issue(db, issue_key)
+        acquired.set()
+
+    monkeypatch.setattr(bond_trading, "lock_bond_issue", watched_lock)
+    async with asyncio.timeout(15):
+        async with factory.begin() as blocker:
+            await blocker.scalar(
+                select(Account).where(Account.id == root.portfolio_id).with_for_update()
+            )
+            pending = asyncio.create_task(submit(factory, root, TREASURY_KEY, order, settings))
+            await acquired.wait()
+            assert not pending.done()
+            monkeypatch.setattr(bond_markets, "bond_clock", lambda: draft.valid_until)
+        with pytest.raises(TradeRefused) as refused:
+            await pending
+    assert refused.value.code == "preview_expired"
+    assert await snapshot(factory, root) == (Decimal(10000), [], 0)
+
+
+@pytest.mark.parametrize("first", ["bond", "closure"])
+async def test_closure_and_fill_serialize_without_side_effects_on_refusal(
+    bond_book, settings, first
+):
+    factory, (root, _, _), _ = bond_book
+    _, order = await confirmed_request(factory, root, TREASURY_KEY, settings)
+    if first == "bond":
+        receipt, created = await submit(factory, root, TREASURY_KEY, order, settings)
+        assert created
+    async with factory() as db:
+        result = await close_owned_portfolio(
+            db,
+            ClosureIntent(
+                user_id=root.user_id,
+                portfolio_id=root.portfolio_id,
+                intent_key=uuid4(),
+                confirmation_name="My portfolio",
+            ),
+        )
+    assert result.outcome == "closed"
+    with pytest.raises(HTTPException) as closed:
+        await submit(factory, root, TREASURY_KEY, order, settings)
+    assert closed.value.status_code == 404
+    if first == "bond":
+        assert (await snapshot(factory, root)) == (
+            receipt.cash_after,
+            [(receipt.face_after, receipt.total)],
+            1,
+        )
+    else:
+        assert await snapshot(factory, root) == (Decimal(10000), [], 0)
+
+
+@pytest.mark.parametrize("same_key", [False, True])
+async def test_bond_and_crypto_serialize_on_existing_cash_row(
+    bond_book, engine, settings, clean_prices, same_key
+):
+    factory, (root, sibling, _), _ = bond_book
+    await put_price(engine, "BTC", "100", datetime.now(UTC))
+    async with factory.begin() as db:
+        await db.execute(
+            update(Account).where(Account.id == root.portfolio_id).values(cash=Decimal(102))
+        )
+    _, order = await confirmed_request(factory, root, TREASURY_KEY, settings)
+    before = await snapshot(factory, sibling)
+
+    async def crypto():
+        async with factory() as db:
+            return await trading.execute(
+                db,
+                portfolio=root,
+                order=trading.Order("BTC", "buy", "usd", Decimal(102)),
+                expected_mid=Decimal(100),
+                idempotency_key=order.idempotency_key if same_key else uuid4(),
+                settings=settings,
+            )
+
+    async with asyncio.timeout(15):
+        results = await asyncio.gather(
+            submit(factory, root, TREASURY_KEY, order, settings),
+            crypto(),
+            return_exceptions=True,
+        )
+    assert sum(isinstance(result, tuple) for result in results) == 1
+    refused = next(result for result in results if isinstance(result, TradeRefused))
+    assert refused.code == ("idempotency_conflict" if same_key else "insufficient_cash")
+    cash, holdings, trade_count = await snapshot(factory, root)
+    assert cash >= 0 and len(holdings) == trade_count == 1
+    assert await snapshot(factory, sibling) == before
+
+
+async def test_bond_and_curated_stock_compete_on_shared_cash(
+    bond_publisher, stock_trade_case, settings, monkeypatch
+):
+    factory, _, owner, _ = stock_trade_case
+    root = await _funded_root(factory, owner, Decimal(102))
+    await publish_fixture(bond_publisher, bond_packet(TREASURY_KEY))
+    monkeypatch.setattr(bond_markets, "bond_clock", lambda: BOND_TEST_NOW)
+    _, order = await confirmed_request(factory, root, TREASURY_KEY, settings)
+    stock = TradeIn.model_validate(
+        {
+            "symbol": "AAPL",
+            "side": "buy",
+            "quantity": "1",
+            "expected_exec_price": "102",
+            "idempotency_key": uuid4(),
+        }
+    )
+
+    async def place_stock():
+        async with factory() as db:
+            return await stock_trading.execute(db, portfolio=root, order=stock, settings=settings)
+
+    await _assert_single_funded_fill(
+        factory, root, submit(factory, root, TREASURY_KEY, order, settings), place_stock()
+    )
+
+
+async def _funded_root(factory, owner, cash):
+    async with factory.begin() as db:
+        account = (
+            await db.scalars(
+                select(Account).where(Account.user_id == owner).order_by(Account.id).limit(1)
+            )
+        ).one()
+        account.cash = cash
+        return OwnedActivePortfolio(account.id, owner)
+
+
+async def _assert_single_funded_fill(factory, root, bond, other):
+    async with asyncio.timeout(15):
+        results = await asyncio.gather(bond, other, return_exceptions=True)
+    assert sum(isinstance(result, tuple) for result in results) == 1, results
+    refused = next(result for result in results if isinstance(result, TradeRefused))
+    assert refused.code == "insufficient_cash"
+    cash, holdings, trade_count = await snapshot(factory, root)
+    assert cash >= 0 and len(holdings) == trade_count == 1
+
+
+async def test_bond_and_catalog_stock_compete_on_shared_cash(
+    catalog_market, finance_0026, engine, monkeypatch
+):
+    market = catalog_market
+    await asyncio.to_thread(run_test_migration, "head")
+    await install_current_test_grants()
+    root = await _funded_root(finance_0026, market["u"], Decimal(105))
+    async with engine.begin() as conn:
+        await conn.execute(text("ALTER SCHEMA public OWNER TO pg_database_owner"))
+    migrator = create_async_engine(migration_url())
+    try:
+        await publish_fixture(async_sessionmaker(migrator), bond_packet(TREASURY_KEY))
+    finally:
+        await migrator.dispose()
+    monkeypatch.setattr(bond_markets, "bond_clock", lambda: BOND_TEST_NOW)
+    cfg = market["settings"]
+    _, order = await confirmed_request(finance_0026, root, TREASURY_KEY, cfg)
+    stock = CatalogConfirmIn.model_validate(
+        {
+            "listing_version": str(market["listing"]),
+            "side": "buy",
+            "quantity": "1",
+            "expected_exec_price": "10.005",
+            "idempotency_key": uuid4(),
+        }
+    )
+
+    async def place_catalog():
+        async with finance_0026() as db:
+            await db.execute(text("SET LOCAL ROLE birja_app"))
+            return await stock_catalog_trading.execute(
+                db, portfolio=root, catalog_id=market["catalog"], order=stock, settings=cfg
+            )
+
+    await _assert_single_funded_fill(
+        finance_0026, root, submit(finance_0026, root, TREASURY_KEY, order, cfg), place_catalog()
+    )
