@@ -22,7 +22,6 @@ from tests.test_stock_action_monitoring import (
     action_scope_monitor as action_scope_monitor,
 )
 from tests.test_stock_action_monitoring import catalog_monitor as catalog_monitor
-from tests.test_stock_action_monitoring import clean_account_attempts as clean_account_attempts
 from tests.test_stock_action_monitoring import (
     cycle,
     demand_action_scope,
@@ -33,6 +32,8 @@ from tests.test_stock_action_monitoring import finance_0025 as finance_0025
 from tests.test_stock_action_monitoring import finance_0026 as finance_0026
 from tests.test_stock_action_monitoring import monitor as monitor
 from tests.test_stock_admission import action_admitted, admitted
+
+pytestmark = pytest.mark.usefixtures("clean_account_attempts")
 
 
 async def test_known_sweep_refuses_changed_saved_membership(monitor):

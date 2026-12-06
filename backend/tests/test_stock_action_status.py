@@ -4,6 +4,7 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import httpx
+import pytest
 import respx
 from sqlalchemy import select, text
 
@@ -12,11 +13,12 @@ from app.models.stock import StockDataAdmission
 from app.models.stock_catalog import StockCatalogAdmission
 from app.tasks import stock_action_status as status
 from tests.test_stock_action_monitoring import catalog_monitor as catalog_monitor
-from tests.test_stock_action_monitoring import clean_account_attempts as clean_account_attempts
 from tests.test_stock_action_monitoring import cycle, routes, states
 from tests.test_stock_action_monitoring import finance_0025 as finance_0025
 from tests.test_stock_action_monitoring import finance_0026 as finance_0026
 from tests.test_stock_action_monitoring import monitor as monitor
+
+pytestmark = pytest.mark.usefixtures("clean_account_attempts")
 
 
 def settings_for(scheduler):

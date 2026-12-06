@@ -46,7 +46,7 @@ from app.services.stock_catalog_promotion import CATALOG_ACTION_FIELDS
 from app.services.stock_ownership import acquire_stock_gate
 from app.services.stock_quote_rules import StockMapping
 from app.services.stock_sessions import build_sessions
-from app.tasks import stock_actions, stock_catalog_import, stock_scheduler
+from app.tasks import stock_actions, stock_catalog_import
 from tests.test_dividend_source_evidence import REVIEWED_DIVIDEND
 from tests.test_stock_admission import action_admitted, admitted
 from tests.test_stock_catalog_promotion import (
@@ -63,14 +63,7 @@ from tests.test_stock_catalog_promotion import finance_0026 as finance_0026
 from tests.test_stock_catalog_publish import _manifest, _publish, _rights, _sha
 from tests.test_stock_sessions import evidence
 
-
-@pytest_asyncio.fixture(autouse=True)
-async def clean_account_attempts(redis_client):
-    async for key in redis_client.scan_iter(match=stock_scheduler.ACCOUNT_WINDOW_PREFIX + "*"):
-        await redis_client.delete(key)
-    yield
-    async for key in redis_client.scan_iter(match=stock_scheduler.ACCOUNT_WINDOW_PREFIX + "*"):
-        await redis_client.delete(key)
+pytestmark = pytest.mark.usefixtures("clean_account_attempts")
 
 
 @pytest_asyncio.fixture
@@ -305,7 +298,7 @@ def dividend_wire_facts(origin, now, symbol, asset, exchange, *, catalog=None):
 
 
 @pytest_asyncio.fixture
-async def catalog_monitor(engine, finance_0026, redis_client, request):
+async def catalog_monitor(engine, finance_0026, redis_client, request, clean_account_attempts):
     now = datetime.now(UTC)
     origin = now - timedelta(minutes=4)
     additional = tuple(

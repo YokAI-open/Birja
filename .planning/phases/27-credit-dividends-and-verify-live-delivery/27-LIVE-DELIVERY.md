@@ -19,7 +19,7 @@ CI will verify the eventual PR and released source. [Candidate](27-CANDIDATE.md)
 | Condition | Status |
 |---|---|
 | Feature publication and PR | Owner approved push and PR. [PR #64](https://github.com/YokAI-open/Birja/pull/64) is open into `develop`. |
-| Required PR, release and main CI | The [initial run](https://github.com/YokAI-open/Birja/actions/runs/47568127097) passed browser and recovery checks. The [image remediation run](https://github.com/YokAI-open/Birja/actions/runs/47628577875) passed frontend. The runner's Docker compatibility fixes await their hosted result. |
+| Required PR, release and main CI | The [initial run](https://github.com/YokAI-open/Birja/actions/runs/47568127097) passed browser and recovery checks. The [Docker compatibility run](https://github.com/YokAI-open/Birja/actions/runs/47629311747) passed frontend and the strict five-image scan. A backend fixture isolation fix awaits its hosted result. |
 | Selected production recovery and staged deployment | Pending a tested release and protected host readiness. The staged scheduler starts with posting disabled. |
 | Current featured and catalog qualification | Pending Phase 26 plan 06. The latest recorded attempt could not verify the same-date NYSE reference input. The existing active paper account check does not establish current coverage. |
 | Fixed New York launch date and first eligible payable | Pending production activation and observation. |
@@ -73,6 +73,15 @@ CI will verify the eventual PR and released source. [Candidate](27-CANDIDATE.md)
 - The database fixture reads the approved local datastore IDs and checks
   the running containers against those IDs. It passed 175 cases against an
   isolated Docker daemon with the patched PostgreSQL and Redis images.
+
+## Shared account quota in the backend fixture
+
+- The hosted forecast test exhausted its synthetic account's rolling
+  20-request quota after the renewal and payable fixtures ran on the same
+  Redis instance. An isolated three-case replay reproduced the two quota
+  refusals and the resulting `source_error` at the forecast assertion.
+- The reusable catalog fixture now requests the shared quota reset before
+  and after each test. The tests still execute the actual Redis quota checks.
 
 [Debug record](../../debug/pr64-container-scans.md) ·
 [Independent review](../../debug/pr64-container-review.md)

@@ -34,7 +34,6 @@ from app.tasks import stock_actions, stock_calendar_renew, stock_catalog_import
 from tests.portfolio_fixtures import economic_snapshot, seed_portfolio_world
 from tests.stock_action_fixtures import synthetic_opening
 from tests.test_migrations import install_current_test_grants, run_test_migration
-from tests.test_stock_action_monitoring import clean_account_attempts as clean_account_attempts
 from tests.test_stock_action_monitoring import dividend_wire_facts
 from tests.test_stock_admission import action_admitted, admitted
 from tests.test_stock_catalog_finance_migration import finance_0025 as finance_0025
@@ -50,6 +49,8 @@ from tests.test_stock_catalog_promotion import finance_0026 as finance_0026
 from tests.test_stock_catalog_publish import _manifest, _publish, _rights
 from tests.test_stock_sessions import _calendar_files, evidence
 from tests.test_stock_sessions import calendar_operator as calendar_operator
+
+pytestmark = pytest.mark.usefixtures("clean_account_attempts")
 
 
 def _past_dividend(origin, now, symbol, asset, venue, day, *, catalog=None):

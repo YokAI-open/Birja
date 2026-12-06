@@ -23,9 +23,6 @@ from tests.test_stock_action_monitoring import (
     catalog_monitor as catalog_monitor,
 )
 from tests.test_stock_action_monitoring import (
-    clean_account_attempts as clean_account_attempts,
-)
-from tests.test_stock_action_monitoring import (
     dividend_wire_facts,
 )
 from tests.test_stock_action_monitoring import (
@@ -35,6 +32,8 @@ from tests.test_stock_action_monitoring import (
     finance_0026 as finance_0026,
 )
 from tests.test_stock_admission import action_admitted, admitted
+
+pytestmark = pytest.mark.usefixtures("clean_account_attempts")
 
 
 async def test_both_cohorts_complete_qualification_within_campaign_caps(
