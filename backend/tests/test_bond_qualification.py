@@ -1,6 +1,6 @@
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -9,9 +9,12 @@ from app.services.bond_qualification import (
     BondRefused,
     Cohort,
     CouponPayment,
+    CurveObservation,
+    CurvePoint,
     IssueReview,
     IssueTerms,
     TreasuryAuctionTerms,
+    price_bond,
     validate_terms,
 )
 
@@ -154,3 +157,97 @@ def test_terms_refuse_unusable_contracts() -> None:
     ):
         with pytest.raises(BondRefused, match=reason):
             validate_terms(invalid, as_of=AS_OF)
+
+
+def observation(cohort: Cohort) -> CurveObservation:
+    if cohort == "treasury":
+        points = (("0.25", "4"), ("0.5", "4"), ("1", "4"), ("2", "4"))
+        source_id = "treasury_cmt"
+        observed_on = date(2026, 12, 3)
+    else:
+        points = (("0.5", "5"), ("1", "6"), ("1.5", "6.5"))
+        source_id = "treasury_hqm_eom"
+        observed_on = date(2026, 11, 30)
+    return CurveObservation(
+        cohort=cohort,
+        source_id=source_id,
+        source_version="test-v1",
+        observed_on=observed_on,
+        acquired_at=AS_OF,
+        digest="b" * 64,
+        points=tuple(CurvePoint(Decimal(tenor), Decimal(rate)) for tenor, rate in points),
+    )
+
+
+def test_price_treasury_coupon_date_and_first_accrual() -> None:
+    terms = issue("treasury")
+    curve = observation("treasury")
+    par = price_bond(terms, curve, date(2026, 6, 15))
+    assert par.price_kind == "modeled"
+    assert par.model_version == "treasury_cmt_ytm_v1"
+    assert par.clean_per_100 == par.dirty_per_100 == Decimal(100)
+    assert par.accrued_per_100 == Decimal(0)
+    assert par.minimum_cash_usd == Decimal("100.00")
+
+    # Independent first-period table: 92 elapsed and 91 remaining of 183 days.
+    # Coupon 2 plus the final 102/1.02, then divide by 1 + .02*(91/183).
+    accrued = price_bond(terms, curve, date(2026, 9, 15))
+    assert accrued.dirty_per_100.quantize(Decimal("0.00000001")) == Decimal("100.99556325")
+    assert accrued.accrued_per_100.quantize(Decimal("0.00000001")) == Decimal("1.00546448")
+    assert accrued.clean_per_100.quantize(Decimal("0.00000001")) == Decimal("99.99009877")
+    assert accrued.minimum_cash_usd == Decimal("101.00")
+
+
+def test_price_corporate_hqm_cashflows_and_accrual() -> None:
+    # Independent table: 2 due at 164/365 years at 5.0% simple, then 102 due
+    # at 348/365 at the interpolated spot rate and compounded semiannually.
+    # November 19 to December 6 is 17 days on 30/360.
+    result = price_bond(issue("corporate"), observation("corporate"), date(2026, 12, 6))
+    assert result.model_version == "corporate_hqm_spot_v1"
+    assert result.dirty_per_100.quantize(Decimal("0.00000001")) == Decimal("98.44911494")
+    assert result.accrued_per_100.quantize(Decimal("0.00000001")) == Decimal("0.18888889")
+    assert result.clean_per_100.quantize(Decimal("0.00000001")) == Decimal("98.26022605")
+    assert result.minimum_cash_usd == Decimal("1968.98")
+
+
+def test_price_corporate_half_year_switch() -> None:
+    terms = issue("corporate")
+    curve = observation("corporate")
+    maturity = terms.maturity_date
+    # Only the last payment remains on these dates. The exact face amount
+    # and final coupon are discounted together on either side of 0.5 years.
+    with localcontext() as ctx:
+        ctx.prec = 64
+        for days, expected in (
+            (182, Decimal(102) / (1 + Decimal("0.05") * 182 / 365)),
+            (
+                183,
+                Decimal(102)
+                / (1 + (Decimal("0.05") + Decimal("0.01") / 365) / 2) ** (Decimal(366) / 365),
+            ),
+        ):
+            mark = price_bond(terms, curve, maturity - timedelta(days=days))
+            assert mark.dirty_per_100.quantize(Decimal("0.00000001")) == expected.quantize(
+                Decimal("0.00000001")
+            )
+
+
+def test_price_refuses_cutoff_and_bad_curve_coverage() -> None:
+    terms = issue("treasury")
+    curve = observation("treasury")
+    with pytest.raises(BondRefused, match="entitlement_window"):
+        price_bond(terms, curve, date(2026, 12, 10))
+    with pytest.raises(BondRefused, match="invalid_curve"):
+        price_bond(terms, replace(curve, points=(curve.points[0],) * 2), date(2026, 9, 15))
+    with pytest.raises(BondRefused, match="curve_out_of_range"):
+        price_bond(terms, replace(curve, points=curve.points[:2]), date(2026, 9, 15))
+
+
+def test_price_minimum_cash_at_starting_balance() -> None:
+    terms = issue("treasury")
+    curve = observation("treasury")
+    valuation_date = date(2026, 6, 15)
+    at_limit = price_bond(replace(terms, minimum_face=Decimal(10000)), curve, valuation_date)
+    over = price_bond(replace(terms, minimum_face=Decimal(10001)), curve, valuation_date)
+    assert at_limit.minimum_cash_usd == Decimal("10000.00")
+    assert over.minimum_cash_usd == Decimal("10001.00")
