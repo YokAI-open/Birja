@@ -25,7 +25,8 @@ services:
   postgres:
     # Run the entrypoint as70: existing UID999 data must fail, never auto-chown.
     user: "70:70"
-    image: cgr.dev/chainguard/postgres@sha256:adbf3d8db097696ed6e997b108b51393786be999c04d543502f8959e1bafa8de
+    image: sha256:cfa2e71288d77dfaae646f2e34b8f8a3a0bf081118208d3f276e566684f2b13b
+    pull_policy: never
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
     logging: *logging
@@ -61,7 +62,8 @@ services:
       retries: 20
 
   redis:
-    image: cgr.dev/chainguard/redis@sha256:26bb2dd4412f902f3decd44fba5dfaef4360d97004d44f6cff7f28d6aba19c48
+    image: sha256:0e5c99f2ed80c2011fcfa9a8b46b423c8236af90c4466ca794f2d9add4498cdd
+    pull_policy: never
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
     logging: *logging
@@ -80,7 +82,8 @@ services:
       retries: 20
 
   catalog-quote-redis:
-    image: cgr.dev/chainguard/redis@sha256:26bb2dd4412f902f3decd44fba5dfaef4360d97004d44f6cff7f28d6aba19c48
+    image: sha256:0e5c99f2ed80c2011fcfa9a8b46b423c8236af90c4466ca794f2d9add4498cdd
+    pull_policy: never
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
     logging: *logging

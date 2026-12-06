@@ -2517,7 +2517,14 @@ def _bundle_package(output, *, recovery=None, payload_version):
     tools = Path("/tmp/birja-test-tools/restic-0.19.1")
     require(digest(tools / "restic") == RESTIC_SHA)
     require(all(digest(tools / n) == h for n, h in PROVENANCE.items()))
-    image_inspect(REGISTRY_REF)
+    successor = payload_version == 9
+    if successor:
+        image_ref = image_inspect(recovery.SUCCESSOR_POSTGRES_BUILD, successor=True)
+        IMAGE_ID = recovery.SUCCESSOR_IMAGE_ID
+        PLATFORM_DIGEST = recovery.SUCCESSOR_PLATFORM_DIGEST
+    else:
+        image_inspect(REGISTRY_REF)
+        image_ref = REGISTRY_REF
     index_bytes, manifest_bytes = registry_manifests()
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp)
@@ -2526,6 +2533,9 @@ def _bundle_package(output, *, recovery=None, payload_version):
                          6: PORTFOLIO_PAYLOAD_V6, 7: PORTFOLIO_PAYLOAD_V7,
                          8: PORTFOLIO_PAYLOAD_V8, 9: PORTFOLIO_PAYLOAD_V9}[payload_version]
         files = CORE + UNITS + payload_files
+        if successor:
+            files.append(recovery.SUCCESSOR_COMPOSE)
+            require(digest(HERE.parent / recovery.SUCCESSOR_COMPOSE) == recovery.SUCCESSOR_COMPOSE_SHA)
         for name in files:
             src = HERE.parent / name
             require(src.is_file() and not src.is_symlink())
@@ -2567,7 +2577,7 @@ def _bundle_package(output, *, recovery=None, payload_version):
         )
         with (stage / "images/postgres.tar").open("wb") as f:
             run = subprocess.run(
-                ["docker", "image", "save", "--platform", "linux/amd64", REGISTRY_REF],
+                ["docker", "image", "save", "--platform", "linux/amd64", image_ref],
                 check=False,
                 stdout=f,
                 stderr=subprocess.DEVNULL,
@@ -2580,7 +2590,7 @@ def _bundle_package(output, *, recovery=None, payload_version):
         ):
             (stage / name).write_bytes(data)
         with (stage / "images/postgres.tar").open("rb") as saved:
-            verify_saved_image(saved, index_bytes, manifest_bytes)
+            verify_saved_image(saved, index_bytes, manifest_bytes, **({"successor": True} if successor else {}))
         files = sorted(
             p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file()
         )
@@ -2596,6 +2606,8 @@ def _bundle_package(output, *, recovery=None, payload_version):
             "files": files,
             "units": UNITS,
             "image_id": IMAGE_ID,
+            # For the patched v10 image, registry fields authenticate the
+            # immutable base. The platform digest identifies the built image.
             "registry_reference": REGISTRY_REF,
             "registry_index_digest": INDEX_DIGEST,
             "platform_manifest_digest": PLATFORM_DIGEST,
@@ -2609,6 +2621,8 @@ def _bundle_package(output, *, recovery=None, payload_version):
         }
         if source_payloads:
             inventory["retained_source_payloads"] = RETAINED_SOURCE_PAYLOADS
+        if successor:
+            inventory["postgres_profile"] = recovery.SUCCESSOR_POSTGRES_PROFILE
         (stage / "INVENTORY.json").write_text(json.dumps(inventory, sort_keys=True))
         files.append("INVENTORY.json")
         (stage / "SHA256SUMS").write_text(

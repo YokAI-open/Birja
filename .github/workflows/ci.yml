@@ -42,8 +42,10 @@ jobs:
       - name: Mypy
         working-directory: backend
         run: uv run mypy app
+      - name: Build current datastores
+        run: bash deploy/datastores/build.sh
       - name: Start test stack
-        run: docker compose -f docker-compose.test.yml up -d --wait
+        run: docker compose -f docker-compose.test.yml up --no-build -d --wait
       - name: Pytest with coverage gate
         working-directory: backend
         env:
@@ -124,14 +126,30 @@ jobs:
           push: false
           tags: birja-node-toolchain:ci
           cache-from: type=gha
-      - name: Acquire immutable datastore and scanner images
+      - name: Verify the production frontend build
         run: |
           set -Eeuo pipefail
-          docker pull --platform linux/amd64 cgr.dev/chainguard/postgres@sha256:adbf3d8db097696ed6e997b108b51393786be999c04d543502f8959e1bafa8de
-          docker pull --platform linux/amd64 cgr.dev/chainguard/redis@sha256:26bb2dd4412f902f3decd44fba5dfaef4360d97004d44f6cff7f28d6aba19c48
+          build="$(mktemp -d)"
+          trap 'rm -rf -- "$build"' EXIT
+          git archive HEAD frontend | tar -x -C "$build"
+          mkdir "$build/lock-check"
+          cp "$build/frontend/package.json" "$build/frontend/package-lock.json" "$build/lock-check/"
+          node_image="$(docker image inspect birja-node-toolchain:ci --format '{{.Id}}')"
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$build/lock-check:/app" -w /app "$node_image" pnpm import
+          cmp "$build/frontend/pnpm-lock.yaml" "$build/lock-check/pnpm-lock.yaml"
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$build/frontend:/app" -w /app "$node_image" \
+            sh -c 'pnpm install --frozen-lockfile --ignore-scripts && pnpm run build'
+          test -f "$build/frontend/dist/index.html"
+          test -z "$(find "$build/frontend/dist" ! -type f ! -type d -print -quit)"
+      - name: Build current datastores and acquire the pinned scanner
+        run: |
+          set -Eeuo pipefail
           docker pull --platform linux/amd64 aquasec/trivy@sha256:2e6c00d711ab4ae41d8a30c2c1fd3bd3b62704c177bb120f95012e939edfb3df
+          bash deploy/datastores/build.sh
       - name: Start test stack
-        run: docker compose -f docker-compose.test.yml up -d --wait
+        run: docker compose -f docker-compose.test.yml up --no-build -d --wait
       - name: In-image smoke test
         run: docker run --rm --network host birja-backend-test:ci pytest tests/test_smoke.py -q
       - name: Scan all five actual images
@@ -141,8 +159,8 @@ jobs:
           python3 deploy/scan-images.py --output image-reports \
             --runtime "$(docker image inspect birja-backend-runtime:ci --format '{{.Id}}' 2> image-reports/runtime-resolve.log)" \
             --builder "$(docker image inspect birja-backend-test:ci --format '{{.Id}}' 2> image-reports/builder-resolve.log)" \
-            --postgres cgr.dev/chainguard/postgres@sha256:adbf3d8db097696ed6e997b108b51393786be999c04d543502f8959e1bafa8de \
-            --redis cgr.dev/chainguard/redis@sha256:26bb2dd4412f902f3decd44fba5dfaef4360d97004d44f6cff7f28d6aba19c48 \
+            --postgres "$(docker image inspect birja-postgres:18.7-openssl-4.0.4-r0 --format '{{.Id}}' 2> image-reports/postgres-resolve.log)" \
+            --redis "$(docker image inspect birja-redis:8.10.3-openssl-4.0.4-r0 --format '{{.Id}}' 2> image-reports/redis-resolve.log)" \
             --node "$(docker image inspect birja-node-toolchain:ci --format '{{.Id}}' 2> image-reports/node-resolve.log)"
       - name: Upload public image evidence
         if: always()
@@ -199,6 +217,8 @@ jobs:
         if: steps.pw-cache.outputs.cache-hit == 'true'
         working-directory: frontend
         run: npx playwright install-deps chromium
+      - name: Build current datastores
+        run: bash deploy/datastores/build.sh
       - name: Run isolated browser suite
         run: python3 deploy/tests/run-stock-browser.py
       # The report holds no server logs. Its traces may show a throwaway code
@@ -317,13 +337,15 @@ jobs:
           bash deploy/tests/test-smoke-ports.sh
           bash deploy/tests/test-smoke-trading.sh
           sudo -- bash deploy/check-nginx-config.sh
+      - name: Build current datastores
+        run: bash deploy/datastores/build.sh --require-manifest
       - name: Real PostgreSQL recovery contracts with owned stack
         run: |
           python3 - <<'PY'
           import subprocess
           stack = ["docker", "compose", "-f", "docker-compose.test.yml"]
           try:
-              subprocess.run(stack + ["up", "-d", "--wait"], check=True)
+              subprocess.run(stack + ["up", "--no-build", "-d", "--wait"], check=True)
               subprocess.run(["sudo", "--", "python3", "deploy/tests/test-stock-recovery-contracts.py", "--postgres"], check=True)
           finally:
               subprocess.run(stack + ["down", "-v"], check=True)

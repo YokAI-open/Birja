@@ -20,6 +20,7 @@ import stat
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
+from runpy import run_path
 
 ROOT = Path(__file__).resolve().parents[2]
 ARCHIVE = Path("/tmp/birja-phase14-proof/recovery.tar.gz")
@@ -44,8 +45,6 @@ SUCCESSORS = {
     27: ("deploy-recovery-v10", 9, "0029", DIVIDEND_LAUNCH_STAGES),
 }
 STACK = ["docker", "compose", "--env-file", "/dev/null", "-f", "docker-compose.test.yml"]
-PG = "cgr.dev/chainguard/postgres@sha256:adbf3d8db097696ed6e997b108b51393786be999c04d543502f8959e1bafa8de"
-REDIS = "cgr.dev/chainguard/redis@sha256:26bb2dd4412f902f3decd44fba5dfaef4360d97004d44f6cff7f28d6aba19c48"
 SCANNER = "aquasec/trivy@sha256:2e6c00d711ab4ae41d8a30c2c1fd3bd3b62704c177bb120f95012e939edfb3df"
 RESTIC_SHA256 = "20d4142678d0d95ec11a4759def1b73fd9190abc9ca19e4b62d067c0b387e639"
 SOURCE_SCOPES = ("backend", "frontend", "deploy", "nginx", ".github", "CLAUDE.md",
@@ -169,11 +168,12 @@ def security_commands():
                                  ("runtime", "birja-backend-runtime:ci", "backend"),
                                  ("toolchain", "birja-node-toolchain:ci", "frontend")):
         commands.append((".", ["docker", "build", "--target", target, "-t", tag, context]))
-    commands += [(".", ["docker", "pull", "--platform", "linux/amd64", image]) for image in (PG, REDIS, SCANNER)]
+    commands += [(".", ["docker", "pull", "--platform", "linux/amd64", SCANNER])]
     commands += [(".", ["docker", "run", "--rm", "--network", "host", "birja-backend-test:ci", "pytest", "tests/test_smoke.py", "-q"]),
                  (".", ["python3", "deploy/scan-images.py", "--output", "image-reports",
                         "--runtime", "birja-backend-runtime:ci", "--builder", "birja-backend-test:ci",
-                        "--postgres", PG, "--redis", REDIS, "--node", "birja-node-toolchain:ci"])]
+                        "--postgres", "birja-postgres:18.7-openssl-4.0.4-r0",
+                        "--redis", "birja-redis:8.10.3-openssl-4.0.4-r0", "--node", "birja-node-toolchain:ci"])]
     # The CI image/ops contract gates remain part of the whole security graph.
     commands[-1:-1] = [(".", ["python3", "deploy/tests/" + name + ".py"]) for name in (
         "test-image-contracts", "test-ci-ops", "test-portfolio-browser-contracts",
@@ -199,13 +199,14 @@ def execute_security(run=subprocess.run):
     if existing.stdout.strip():
         raise ValueError("refuse preexisting test stack")
     try:
-        run(STACK + ["up", "-d", "--wait"], cwd=ROOT, env=env, check=True)
+        run(["bash", "deploy/datastores/build.sh"], cwd=ROOT, env=env, check=True)
+        run(STACK + ["up", "--no-build", "-d", "--wait"], cwd=ROOT, env=env, check=True)
         for directory, argv in security_commands():
             if security_sources() != frozen:
                 raise ValueError("security campaign source changed")
             if argv[:2] == ["python3", "deploy/scan-images.py"]:
                 argv = argv.copy()
-                for flag in ("--runtime", "--builder", "--node"):
+                for flag in ("--runtime", "--builder", "--postgres", "--redis", "--node"):
                     index = argv.index(flag) + 1
                     argv[index] = run(["docker", "image", "inspect", argv[index], "--format", "{{.Id}}"],
                         cwd=ROOT, env=env, capture_output=True, check=True).stdout.decode().strip()
@@ -322,7 +323,10 @@ def security_sources():
 def campaign_files(recovery, *, successor=False, phase=21):
     version = SUCCESSORS[phase][1] if successor else 4
     payload = getattr(recovery, "PORTFOLIO_PAYLOAD_V" + str(version))
-    return recovery.CORE + recovery.UNITS + payload
+    files = recovery.CORE + recovery.UNITS + payload
+    if successor and phase == 27:
+        files.append(recovery.SUCCESSOR_COMPOSE)
+    return files
 
 
 def campaign_sources(ops, *, successor=False, phase=21):
@@ -412,6 +416,8 @@ def authenticate(ops, archive, expected, source, image_records=None, *, successo
         profile = SUCCESSORS[phase][:3] if successor else ("deploy-recovery-v5", 4, "0024")
         if (inventory.get("recovery_profile"), payload.get("version"), payload.get("revision")) != profile:
             raise ValueError("current campaign requires successor inventory")
+        if successor and phase == 27 and not ops.r.successor_postgres(inventory):
+            raise ValueError("Phase 27 requires the exact patched PostgreSQL restore image")
         for name in campaign_files(ops.r, successor=successor, phase=phase):
             if retained.extractfile(name).read() != (ROOT / name).read_bytes():
                 raise ValueError("packaged/current source substitution")
@@ -515,8 +521,18 @@ def dividend_replay(ops, archive):
         # Rendered Compose retains the original explicit default network name.
         # Give the unique project a new bridge for its loopback publications.
         config["networks"] = {"default": {}}
+        approved_images = run_path(ROOT / "deploy/datastore-bindings.py")["images"]()
         for service in ("postgres", "redis"):
-            [port] = config["services"][service]["ports"]
+            definition = config["services"][service]
+            image = subprocess.check_output(
+                ["docker", "image", "inspect", "--platform", "linux/amd64", "--format", "{{.Id}}", definition["image"]],
+                env=env, text=True, timeout=30,
+            ).strip()
+            if image != approved_images[service]:
+                raise ValueError("exact dividend recovery release image required")
+            definition["image"] = image
+            definition.pop("build", None)
+            [port] = definition["ports"]
             if port["host_ip"] != "127.0.0.1":
                 raise ValueError("isolated dividend recovery requires loopback ports")
             port["published"] = "0"

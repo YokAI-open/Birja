@@ -103,7 +103,8 @@ def install(source, args):
              'deploy/cloudflare-ips.sh','deploy/smoke-prod.sh',
              'deploy/configure-db.sh','deploy/provision-db-tls.sh',
              'deploy/backup-snapshot.py','deploy/db/bootstrap-roles.sql',
-             'frontend/Dockerfile','deploy/datastore-bindings.py']
+             'frontend/Dockerfile','deploy/datastore-bindings.py',
+             'deploy/datastores/Dockerfile','deploy/datastores/build.sh']
     names += call(['git','-C','/srv/birja','ls-files','deploy/nginx']).splitlines()
     names += call(['git','-C','/srv/birja','ls-files','backend']).splitlines()
     with tempfile.TemporaryDirectory(prefix='stage-', dir=base) as tmp:

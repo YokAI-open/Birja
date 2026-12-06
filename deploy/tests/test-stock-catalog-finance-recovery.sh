@@ -11,6 +11,8 @@ lane=paired
 revision=0027
 predecessor_revision=0023
 predecessor_binding=predecessor0023
+postgres_image=cgr.dev/chainguard/postgres@sha256:adbf3d8db097696ed6e997b108b51393786be999c04d543502f8959e1bafa8de
+redis_image=cgr.dev/chainguard/redis@sha256:26bb2dd4412f902f3decd44fba5dfaef4360d97004d44f6cff7f28d6aba19c48
 if (( $# )); then
   [[ ( $# == 6 || $# == 8 ) && $1 == --lane && $3 == --archive && $5 == --sha256 ]]
   lane=$2 archive=$4 archive_sha=$6
@@ -35,6 +37,14 @@ if (( $# )); then
     predecessor_image=$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' \
       "$archive_dir/$predecessor_binding-image-binding.json")
     [[ $predecessor_image =~ ^sha256:[a-f0-9]{64}$ ]]
+  fi
+  if [[ $revision == 0029 && $lane != retained0025 ]]; then
+    read -r postgres_image redis_image < <("$PYTHON" -c '
+import runpy
+images = runpy.run_path("deploy/datastore-bindings.py")["images"]()
+print(images["postgres"], images["redis"])
+')
+    [[ $postgres_image =~ ^sha256:[a-f0-9]{64}$ && $redis_image =~ ^sha256:[a-f0-9]{64}$ ]]
   fi
 fi
 test -x "$PYTHON"
@@ -95,7 +105,7 @@ start_postgres() {
     -e POSTGRES_PASSWORD=test -e POSTGRES_DB=birja_test \
     -v "$stage/ca.crt:/fixture-cert.crt:ro" -v "$stage/server.key:/fixture-key.key:ro" \
     -p 127.0.0.1:55434:5432 \
-    cgr.dev/chainguard/postgres@sha256:adbf3d8db097696ed6e997b108b51393786be999c04d543502f8959e1bafa8de \
+    "$postgres_image" \
     -c ssl=on -c ssl_cert_file=/fixture-cert.crt -c ssl_key_file=/fixture-key.key)
   if [[ -n "$network" ]]; then
     # The host-only seed client uses the loopback port. Application image clients
@@ -158,7 +168,7 @@ PY
 }
 start_cache() {
   redis=$(docker run -d --pull never --network none \
-    cgr.dev/chainguard/redis@sha256:26bb2dd4412f902f3decd44fba5dfaef4360d97004d44f6cff7f28d6aba19c48 \
+    "$redis_image" \
     --save '' --appendonly no)
   for try in {1..10}; do
     if [[ "$(docker exec "$redis" redis-cli ping 2>/dev/null)" == PONG ]]; then return; fi

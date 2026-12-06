@@ -40,7 +40,7 @@ HOST=birja.nist.one                         # public host name
 CERT=/etc/nginx/certs/nist.one/fullchain.pem  # installed origin certificate
 NODE_BASE_IMAGE=cgr.dev/chainguard/wolfi-base@sha256:24f549a7fcace88e69b9557941168c74645688ecc4acf7fb6d734a6b74e9019d # frontend toolchain base
 KEEP_RELEASES=3                             # static releases kept on disk
-BUILD_UID=1000                              # unprivileged uid for the npm build (node in the image)
+BUILD_UID=1000                              # unprivileged uid for the frontend build (node in the image)
 REF="${DEPLOY_REF:-main}"                   # D-05: ref override
 NEW_SCRIPT=$APP_DIR/deploy/deploy.sh        # this script as checked out by a deploy
 if [ -n "${BIRJA_RETAINED_DIR:-}" ]; then
@@ -447,7 +447,11 @@ recovery_gate() {
     # The unchanged gate authenticates this exact completed profile below.
     revision=$(startup_revision "$source_sha" "$snapshot") || return 1
   else
-    bindings --check-running || return 1
+    if [ "${MODE:-}" = deploy ]; then
+      bindings --check-running-before-upgrade || return 1
+    else
+      bindings --check-running || return 1
+    fi
     revision=$(database_revision 2>/dev/null) || return 1
   fi
   [[ "$revision" =~ ^[A-Za-z0-9_]{1,64}$ ]] || return 1
@@ -593,6 +597,8 @@ preflight() {
 }
 
 start_selected_datastores() {
+  STEP="build selected datastore images"
+  bash "$BIRJA_RETAINED_DIR/deploy/datastores/build.sh" --require-manifest || return 1
   STEP="selected datastore secure startup prerequisites"
   bindings --check-volumes || return 1
   BIRJA_BACKUP_LOCK_FD=9 "$BIRJA_RETAINED_DIR/deploy/provision-db-tls.sh" --production --check || return 1
@@ -626,7 +632,7 @@ health_check() {
 }
 
 # The frontend is built from a clean `git archive` copy, as an unprivileged
-# user, without npm lifecycle scripts (WR-06: a hostile dependency must not
+# user, without dependency lifecycle scripts (WR-06: a hostile dependency must not
 # get host root). Only regular files from dist/ are copied out, by root;
 # nothing else the container wrote is used or executed.
 build_frontend_release() {
@@ -647,9 +653,16 @@ build_frontend_release() {
   [[ "$node_image" =~ ^sha256:[0-9a-f]{64}$ ]]
   git -C "$APP_DIR" archive HEAD frontend | tar -x -C "$BUILD_TMP"
   chown -R "$BUILD_UID:$BUILD_UID" "$BUILD_TMP/frontend"
-  docker run --rm --user "$BUILD_UID:$BUILD_UID" -e HOME=/tmp -e npm_config_cache=/tmp/.npm \
+  # The explicitly supported historical rollback predates the derived lock.
+  if [ ! -f "$BUILD_TMP/frontend/pnpm-lock.yaml" ]; then
+    [ "$(git -C "$APP_DIR" rev-parse HEAD)" = "$(git -C "$APP_DIR" rev-parse --verify 'v0.3.1^{commit}')" ] \
+      || { echo "Reviewed pnpm lock is missing from the release source." >&2; return 1; }
+    docker run --rm --user "$BUILD_UID:$BUILD_UID" -e HOME=/tmp \
+      -v "$BUILD_TMP/frontend":/app -w /app "$node_image" pnpm import
+  fi
+  docker run --rm --user "$BUILD_UID:$BUILD_UID" -e HOME=/tmp \
     -v "$BUILD_TMP/frontend":/app -w /app "$node_image" \
-    sh -c 'npm ci --ignore-scripts && npm run build'
+    sh -c 'pnpm install --frozen-lockfile --ignore-scripts && pnpm run build'
   STEP="frontend release"
   dist="$BUILD_TMP/frontend/dist"
   [ -f "$dist/index.html" ] || { echo "build produced no dist/index.html" >&2; return 1; }
@@ -789,8 +802,10 @@ do_deploy() {
     exit 1
   fi
 
-  # Prepare everything that is likely to fail first (image build, npm,
+  # Prepare everything that is likely to fail first (image and frontend builds,
   # nginx config test). Nothing live changes until all of it has passed.
+  STEP="build selected datastore images"
+  bash "$BIRJA_RETAINED_DIR/deploy/datastores/build.sh" --require-manifest || return 1
   STEP="list services"
   local services
   services=$(app_services)
@@ -801,15 +816,13 @@ do_deploy() {
   STEP="nginx config check"
   "$BIRJA_RETAINED_DIR/deploy/check-nginx-config.sh"
 
-  # Go live: schema, backend, static release, nginx.
-  STEP="start postgres and redis"
-  dc up -d --wait postgres redis
-  bindings --check-running
-  STEP="stop financial writers for portfolio finalization"
-  # The old source must not write while0015/16 are migration-only. Keep
-  # writers stopped on failure; only the final-schema app may restart below.
+  # Quiesce both writer services before changing the datastore images or schema.
+  STEP="stop financial writers"
   # shellcheck disable=SC2086 # known service names from app_services
-  dc stop $services
+  dc stop $services || return 1
+  STEP="start postgres and redis"
+  dc up -d --wait postgres redis || return 1
+  bindings --check-running || return 1
   STEP="migrate"
   dc --profile migrate build migrate
   BIRJA_BACKUP_LOCK_FD=9 "$BIRJA_RETAINED_DIR/deploy/configure-db.sh" --production \

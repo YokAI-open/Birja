@@ -106,9 +106,8 @@ def run_scans(output, targets):
     require(len(set(resolved)) == len(resolved))
     require(
         all(
-            (ref == "" and name in {"runtime", "builder", "node"})
-            or re.fullmatch(r"(?:[a-z0-9./:_-]+@)?sha256:[0-9a-f]{64}", ref)
-            for name, ref in targets.items()
+            ref == "" or re.fullmatch(r"(?:[a-z0-9./:_-]+@)?sha256:[0-9a-f]{64}", ref)
+            for ref in targets.values()
         )
     )
     output = Path(output).resolve()

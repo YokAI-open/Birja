@@ -350,6 +350,63 @@ class Identity(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         r.verify_saved_image(saved, index, manifest)
 
+            # The successor's image and historical registry base are separate
+            # identities. Both are authenticated before any Docker image load.
+            saved.seek(0)
+            base_manifest = b"reviewed historical manifest"
+            with (
+                patch.object(r, "INDEX_DIGEST", sha(index)),
+                patch.object(r, "PLATFORM_DIGEST", sha(base_manifest)),
+                patch.object(r, "SUCCESSOR_PLATFORM_DIGEST", mid),
+                patch.object(r, "SUCCESSOR_IMAGE_ID", cid),
+            ):
+                if mutation is None:
+                    r.verify_saved_image(saved, index, base_manifest, successor=True)
+                    saved.seek(0)
+                    with self.assertRaises(ValueError):
+                        r.verify_saved_image(saved, index, base_manifest)
+                else:
+                    with self.assertRaises(ValueError):
+                        r.verify_saved_image(saved, index, base_manifest, successor=True)
+
+    def test_patched_restore_image_only_applies_to_explicit_v10_variant(self):
+        original = {"recovery_profile": "deploy-recovery-v10", "portfolio_payload": {"version": 9}}
+        self.assertFalse(r.successor_postgres(original))
+        patched = {**original, "postgres_profile": r.SUCCESSOR_POSTGRES_PROFILE}
+        self.assertTrue(r.successor_postgres(patched))
+        for inventory in (
+            {**patched, "recovery_profile": "deploy-recovery-v9"},
+            {**patched, "portfolio_payload": {"version": 8}},
+            {**patched, "postgres_profile": "unknown"},
+        ):
+            with self.assertRaises(ValueError):
+                r.successor_postgres(inventory)
+
+    def test_current_restore_cannot_fall_back_if_installed_inventory_is_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            override = root / r.SUCCESSOR_COMPOSE
+            override.parent.mkdir(parents=True)
+            override.touch()
+            with patch.object(r, "HERE", root / "deploy"):
+                with self.assertRaises(ValueError):
+                    r.installed_successor(synthetic=True)
+                (root / ".git").touch()
+                self.assertFalse(r.installed_successor(synthetic=True))
+                with self.assertRaises(ValueError):
+                    r.installed_successor()
+                inventory = root / "INVENTORY.json"
+                inventory.write_text(json.dumps({
+                    "recovery_profile": "deploy-recovery-v10",
+                    "portfolio_payload": {"version": 9},
+                    "postgres_profile": r.SUCCESSOR_POSTGRES_PROFILE,
+                }))
+                inventory.chmod(0o600)
+                self.assertTrue(r.installed_successor())
+                override.unlink()
+                with self.assertRaises(ValueError):
+                    r.installed_successor()
+
     def test_saved_config_and_manifest_cannot_be_substituted(self):
         config = json.dumps(
             {"os": "linux", "architecture": "amd64", "rootfs": {"diff_ids": []}}
@@ -403,14 +460,22 @@ class Identity(unittest.TestCase):
         self.assertIn("FROM " + WOLFI + " AS python-base", backend)
         self.assertIn("FROM python-base AS builder", backend)
         self.assertIn("FROM python-base AS runtime", backend)
-        for filename in [
-            "docker-compose.yml",
-            "docker-compose.test.yml",
-            "docker-compose.prod.yml",
-        ]:
+        datastores = (ROOT / "deploy/datastores/Dockerfile").read_text()
+        self.assertIn("FROM " + PG + " AS postgres", datastores)
+        self.assertIn("FROM " + REDIS + " AS redis", datastores)
+        for pin in ("openssl-4.0-libcrypto=4.0.4-r0", "openssl-4.0-libssl=4.0.4-r0"):
+            self.assertEqual(datastores.count(pin), 2)
+        self.assertNotIn("--allow-untrusted", datastores)
+        for filename in ["docker-compose.yml", "docker-compose.test.yml"]:
             source = (ROOT / filename).read_text()
-            self.assertIn("image: " + PG, source)
-            self.assertIn("image: " + REDIS, source)
+            self.assertIn("image: birja-postgres:18.7-openssl-4.0.4-r0", source)
+            self.assertIn("image: birja-redis:8.10.3-openssl-4.0.4-r0", source)
+        prod = (ROOT / "docker-compose.prod.yml").read_text()
+        self.assertIn("image: " + r.SUCCESSOR_PLATFORM_DIGEST, prod)
+        self.assertIn("image: sha256:0e5c99f2ed80c2011fcfa9a8b46b423c8236af90c4466ca794f2d9add4498cdd", prod)
+        for section in ("postgres", "redis"):
+            service = prod.split("  " + section + ":\n", 1)[1].split("\n\n", 1)[0]
+            self.assertIn("pull_policy: never", service)
         self.assertIn("FROM " + WOLFI, (ROOT / "frontend/Dockerfile").read_text())
         self.assertIn(
             "NODE_BASE_IMAGE=" + NODE, (ROOT / "deploy/deploy.sh").read_text()
@@ -421,6 +486,9 @@ class Identity(unittest.TestCase):
         frontend = (ROOT / "frontend/Dockerfile").read_text()
         self.assertIn("python-3.14=3.14.10_git20261111-r0", backend)
         self.assertIn("python-3.14-base=3.14.10_git20261111-r0", backend)
+        for pin in ("openssl-4.0-libcrypto=4.0.4-r0", "openssl-4.0-libssl=4.0.4-r0"):
+            self.assertIn(pin, backend)
+            self.assertIn(pin, frontend)
         self.assertIn("nodejs-24=24.22.3-r0", frontend)
         for pin in ("icu79-data-full=79.1-r1", "libicu79=79.1-r1", "libstdc++=16.2.0-r2"):
             self.assertIn(pin, frontend)
@@ -456,28 +524,37 @@ class Identity(unittest.TestCase):
         dns = distributions.pop("dnspython")
         self.assertEqual(dns["version"], "2.9.2")
         self.assertEqual(hashlib.sha256(json.dumps(dns, sort_keys=True, separators=(",", ":")).encode()).hexdigest(), "4ad11523a6d2c2d0989a1eb5dd28d6edfa8c86170728ffc04ca47e1b173d3f79")
+        # PR 64 verified the filelock update while preserving the audit group.
+        filelock = distributions.pop("filelock")
+        self.assertEqual(filelock["version"], "4.3.0")
+        self.assertEqual(hashlib.sha256(json.dumps(filelock, sort_keys=True, separators=(",", ":")).encode()).hexdigest(), "f3d9892fb17145f99763060b7ccc120ac07fc6a29ef67ad37e9bd0655d0923f6")
         encoded = json.dumps(distributions, sort_keys=True, separators=(",", ":"))
         self.assertEqual(
             hashlib.sha256(encoded.encode()).hexdigest(),
-            "e7415d7142069e6bca45afd4d37cd758a1d7c83ddd401a678b1b054c9b7b9509",
+            "04764c1691a6bcba000593fbffbf11b7ff0b7c2ae8f5252e911239c125db83eb",
         )
 
-    def test_complete_npm_distribution_and_retained_production_consumer(self):
+    def test_verified_pnpm_distribution_and_retained_production_consumer(self):
         dockerfile = (ROOT / "frontend/Dockerfile").read_text()
         self.assertIn("AS toolchain", dockerfile)
-        self.assertIn("npm-11.21.2.tgz", dockerfile)
-        self.assertIn("AbortSignal.timeout(60000)", dockerfile)
-        self.assertIn("10 * 1024 * 1024", dockerfile)
-        self.assertIn("for await", dockerfile)
-        self.assertIn(
-            "7HPApk+AflMUavSseL1Pm6CnYqMIHk53x+KmuhqmTDqPkjPMgxIpTPcTqsE91EKNw4gFBJV9fnXiSdGm1DXq9A==",
-            dockerfile,
-        )
-        self.assertLess(dockerfile.index("createHash"), dockerfile.index("tar -xzf"))
+        for pin in (
+            "12.27.0",
+            "793a9f711e7fad7d13e2feacf2c561a18c86804d86e2cebc35a0d6f036733f8a",
+            "6b0aafd6ce9018203dc8121818f011f74a822dbc55c172f96061f67f9e0d2e0a",
+            "https://github.com/pnpm/pnpm/releases/download/",
+            "AbortSignal.timeout(90_000)",
+            "32 * 1024 * 1024",
+            "for await",
+        ):
+            self.assertIn(pin, dockerfile)
+        self.assertLess(dockerfile.index("hash.digest('hex')"), dockerfile.index("execFileSync('tar'"))
+        self.assertIn("pnpm install --frozen-lockfile --ignore-scripts", dockerfile)
         deploy = (ROOT / "deploy/deploy.sh").read_text()
         self.assertIn('"$BIRJA_RETAINED_DIR/frontend/Dockerfile"', deploy)
         self.assertIn("--target toolchain", deploy)
         self.assertIn("--iidfile", deploy)
+        self.assertIn("pnpm install --frozen-lockfile --ignore-scripts && pnpm run build", deploy)
+        self.assertIn("Reviewed pnpm lock is missing from the release source.", deploy)
         retained = (ROOT / "deploy/deploy-entrypoint.sh").read_text()
         self.assertGreaterEqual(retained.count("'frontend/Dockerfile'"), 2)
 
@@ -659,6 +736,8 @@ class Scans(unittest.TestCase):
             "birja-backend-runtime:ci": "runtime",
             "birja-backend-test:ci": "builder",
             "birja-node-toolchain:ci": "node",
+            "birja-postgres:18.7-openssl-4.0.4-r0": "postgres",
+            "birja-redis:8.10.3-openssl-4.0.4-r0": "redis",
         }
         docker = binpath / "docker"
         docker.write_text(
@@ -719,6 +798,8 @@ class Scans(unittest.TestCase):
             "identity",
             "missing-node-id",
             "missing-runtime-id",
+            "missing-postgres-id",
+            "missing-redis-id",
         ]:
             seen = []
 
@@ -861,6 +942,8 @@ class Scans(unittest.TestCase):
                 unavailable = {
                     "missing-node-id": "node",
                     "missing-runtime-id": "runtime",
+                    "missing-postgres-id": "postgres",
+                    "missing-redis-id": "redis",
                 }.get(mode)
                 if unavailable:
                     handoff = self.workflow_handoff(Path(tmp), unavailable, inputs)
@@ -881,8 +964,7 @@ class Scans(unittest.TestCase):
                 self.assertEqual(
                     len(seen),
                     4
-                    if mode
-                    in ["inspect", "export", "missing-node-id", "missing-runtime-id"]
+                    if unavailable or mode in ["inspect", "export"]
                     else 5,
                 )
                 if unavailable:
@@ -905,7 +987,7 @@ class Scans(unittest.TestCase):
                 {**inputs, "node": inputs["redis"]},
                 {**inputs, "node": "node:latest"},
                 {**inputs, "node": "", "runtime": "runtime:latest"},
-                {**inputs, "postgres": ""},
+                {**inputs, "postgres": "postgres:latest"},
             ]:
                 with self.assertRaises(ValueError):
                     producer.run_scans(Path(tmp), invalid)

@@ -79,6 +79,7 @@ def recovery_ports(source: Path, project: str) -> tuple[int, int]:
         config = container["Config"]
         labels = config["Labels"]
         service = labels["com.docker.compose.service"]
+        image = config["Image"]
         if (
             service not in {"postgres", "redis"}
             or service in ports
@@ -86,9 +87,9 @@ def recovery_ports(source: Path, project: str) -> tuple[int, int]:
             or labels["com.docker.compose.project.config_files"] != str(source)
             or labels["com.docker.compose.project.working_dir"] != str(source.parent)
             or container["State"].get("Health", {}).get("Status") != "healthy"
-            or config["Image"] != services[service]["image"]
-            or "@sha256:" not in config["Image"]
-            or not re.fullmatch(r"sha256:[a-f0-9]{64}", container["Image"])
+            or image != services[service]["image"]
+            or not re.fullmatch(r"sha256:[a-f0-9]{64}", image)
+            or container["Image"] != image
         ):
             raise RuntimeError("Exact dividend recovery service identity required")
         configured = services[service]["ports"]

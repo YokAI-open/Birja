@@ -39,6 +39,13 @@ git -C "$APP_DIR" checkout -q --detach "$PORTFOLIO_TESTED"
 BIRJA_TESTED_SOURCE=$PORTFOLIO_TESTED
 git -C "$APP_DIR" branch -f main "$PORTFOLIO_TESTED"
 export BIRJA_TEST_CALLS="$TMP/calls"
+mkdir "$BIRJA_RETAINED_DIR/deploy/datastores"
+cat > "$BIRJA_RETAINED_DIR/deploy/datastores/build.sh" <<'DATASTORES'
+#!/bin/bash
+set -eu
+[ "$*" = '--require-manifest' ]
+printf 'build-datastores %s\n' "$*" >> "$BIRJA_TEST_CALLS"
+DATASTORES
 cat > "$BIRJA_RETAINED_DIR/deploy/configure-db.sh" <<'CONFIGURE'
 #!/bin/sh
 set -eu
@@ -67,7 +74,7 @@ dc() {
       fi ;;
   esac
 }
-bindings() { event bindings; }
+bindings() { event "bindings $*"; }
 build_frontend_release() { event build; RELEASE_DIR=$WEB_ROOT/releases/good; }
 swap_current() { event swap; }
 health_check() { event health; }
@@ -118,10 +125,13 @@ run_case() {
 import sys
 from pathlib import Path
 calls = Path(sys.argv[1]).read_text().splitlines()
+build = calls.index('build-datastores --require-manifest')
 stop = calls.index('dc stop backend scheduler')
+datastores = calls.index('dc up -d --wait postgres redis')
+checked = calls.index('bindings --check-running', datastores)
 configure = next(i for i, line in enumerate(calls) if line.startswith('configure-db '))
 start = calls.index('dc up -d --wait --remove-orphans backend scheduler')
-assert stop < configure < start, calls
+assert build < stop < datastores < checked < configure < start, calls
 for probe in (i for i, line in enumerate(calls) if line.startswith('dc exec -T postgres ')):
     assert configure < probe < start, calls
 ORDER

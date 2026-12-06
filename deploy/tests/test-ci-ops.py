@@ -43,11 +43,25 @@ def image_policy(image, aggregate):
         "target: test-builder",
         "target: runtime",
         "tags: birja-backend-runtime:ci",
+        "target: toolchain",
+        "tags: birja-node-toolchain:ci",
+        "Verify the production frontend build",
+        "git archive HEAD frontend",
+        "pnpm import",
+        'cmp "$build/frontend/pnpm-lock.yaml" "$build/lock-check/pnpm-lock.yaml"',
+        "pnpm install --frozen-lockfile --ignore-scripts && pnpm run build",
+        "docker image inspect birja-node-toolchain:ci --format",
         "python3 deploy/scan-images.py",
         "--runtime",
         "--builder",
         "--postgres",
         "--redis",
+        "bash deploy/datastores/build.sh",
+        "docker compose -f docker-compose.test.yml up --no-build -d --wait",
+        "docker image inspect birja-postgres:18.7-openssl-4.0.4-r0 --format",
+        "docker image inspect birja-redis:8.10.3-openssl-4.0.4-r0 --format",
+        "2> image-reports/postgres-resolve.log",
+        "2> image-reports/redis-resolve.log",
         "--node",
         "actions/upload-artifact@",
         "image-reports",
@@ -85,6 +99,9 @@ def recovery_policy(ops, runner_source=None):
         raise ValueError("missing exact serial runner")
     if steps.count(preflight) != 1:
         raise ValueError("missing exact successor preflight")
+    build = "run: bash deploy/datastores/build.sh --require-manifest"
+    if steps.count(build) != 1 or steps.index(build) > steps.index(preflight):
+        raise ValueError("successor recovery requires the exact local datastore manifests")
     if steps.count(clock) != 1 or not steps.index(preflight) < steps.index(clock) < steps.index(command):
         raise ValueError("archived fixture wait must follow preflight and precede serial recovery")
     source = runner_source if runner_source is not None else (ROOT / "deploy/tests/run-portfolio-validation.py").read_text()
@@ -159,7 +176,7 @@ def postgres_stack_policy(ops):
     code = compile(ast.fix_missing_locations(ast.Module(body=body, type_ignores=[])),
                    "<actual-postgres-stack-step>", "exec")
     stack = ["docker", "compose", "-f", "docker-compose.test.yml"]
-    expected = [stack + ["up", "-d", "--wait"],
+    expected = [stack + ["up", "--no-build", "-d", "--wait"],
                 ["sudo", "--", "python3", "deploy/tests/test-stock-recovery-contracts.py", "--postgres"],
                 stack + ["down", "-v"]]
     for failed in (None, 0, 1, 2):
@@ -511,10 +528,11 @@ class CI(unittest.TestCase):
     def test_actual_postgres_stack_order_and_failure_cleanup(self):
         ops = jobs()["ops"]
         postgres_stack_policy(ops)
-        up = 'subprocess.run(stack + ["up", "-d", "--wait"], check=True)'
+        up = 'subprocess.run(stack + ["up", "--no-build", "-d", "--wait"], check=True)'
         contracts = 'subprocess.run(["sudo", "--", "python3", "deploy/tests/test-stock-recovery-contracts.py", "--postgres"], check=True)'
         mutations = [
-            ops.replace('subprocess.run(stack + ["up", "-d", "--wait"], check=True)', 'pass'),
+            ops.replace(up, 'pass'),
+            ops.replace(up, up.replace('"--no-build", ', '')),
             ops.replace('subprocess.run(stack + ["down", "-v"], check=True)', 'pass'),
             ops.replace('          finally:', '          except Exception:'),
             ops.replace('"deploy/tests/test-stock-recovery-contracts.py", "--postgres"', '"deploy/tests/test-stock-recovery-contracts.py", "--offline"'),
@@ -1070,9 +1088,10 @@ class PortfolioValidation(unittest.TestCase):
     def test_security_failures_propagate_and_owned_stack_always_cleans(self):
         runner = self.runner()
         commands = runner.security_commands()
-        expected = [runner.STACK + ["ps", "-q"], runner.STACK + ["up", "-d", "--wait"],
+        expected = [runner.STACK + ["ps", "-q"], ["bash", "deploy/datastores/build.sh"],
+                    runner.STACK + ["up", "--no-build", "-d", "--wait"],
                     *[argv for _, argv in commands]]
-        for failed in range(2, len(expected)):
+        for failed in range(1, len(expected)):
             calls = []
             def run(argv, **kwargs):
                 self.assertTrue(kwargs["check"])
@@ -1085,7 +1104,7 @@ class PortfolioValidation(unittest.TestCase):
             # The scan argv is resolved to immutable IDs, so fail its real form.
             if failed == len(expected) - 1:
                 expected[failed] = commands[-1][1].copy()
-                for flag in ("--runtime", "--builder", "--node"):
+                for flag in ("--runtime", "--builder", "--postgres", "--redis", "--node"):
                     expected[failed][expected[failed].index(flag) + 1] = "sha256:" + "a" * 64
             # This finite command-failure matrix tests orchestration, not a
             # repeated multi-megabyte filesystem hash for every mocked command.

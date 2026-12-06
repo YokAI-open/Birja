@@ -126,7 +126,8 @@ def main():
             binding_spec = importlib.util.spec_from_file_location("bindings", source / "datastore-bindings.py")
             bindings = importlib.util.module_from_spec(binding_spec)
             binding_spec.loader.exec_module(bindings)
-            bindings.main(["--check-running"], inherited=str(held.fileno()))
+            check = "--check-running" if apply else "--check-running-before-upgrade"
+            bindings.main([check], inherited=str(held.fileno()))
         # Read-only and bounded: never refresh catalog versions or rebuild an
         # index here. Unknown versions require separately approved maintenance.
 
