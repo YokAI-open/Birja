@@ -42,7 +42,13 @@ jobs:
       - name: Mypy
         working-directory: backend
         run: uv run mypy app
+      - uses: docker/setup-buildx-action@v4
+        id: datastore-builder
+        with:
+          use: false
       - name: Build current datastores
+        env:
+          BUILDX_BUILDER: ${{ steps.datastore-builder.outputs.name }}
         run: bash deploy/datastores/build.sh
       - name: Start test stack
         run: docker compose -f docker-compose.test.yml up --no-build -d --wait
@@ -217,7 +223,13 @@ jobs:
         if: steps.pw-cache.outputs.cache-hit == 'true'
         working-directory: frontend
         run: npx playwright install-deps chromium
+      - uses: docker/setup-buildx-action@v4
+        id: datastore-builder
+        with:
+          use: false
       - name: Build current datastores
+        env:
+          BUILDX_BUILDER: ${{ steps.datastore-builder.outputs.name }}
         run: bash deploy/datastores/build.sh
       - name: Run isolated browser suite
         run: python3 deploy/tests/run-stock-browser.py
@@ -320,6 +332,8 @@ jobs:
           "$tools/restic" version
       - name: Build locked operations fixture image
         run: docker build --target test-builder -t birja-backend-test:phase05-07 backend
+      - name: Build current datastores
+        run: bash deploy/datastores/build.sh --require-manifest
       - name: Offline operational contracts
         run: |
           set -Eeuo pipefail
@@ -337,8 +351,6 @@ jobs:
           bash deploy/tests/test-smoke-ports.sh
           bash deploy/tests/test-smoke-trading.sh
           sudo -- bash deploy/check-nginx-config.sh
-      - name: Build current datastores
-        run: bash deploy/datastores/build.sh --require-manifest
       - name: Real PostgreSQL recovery contracts with owned stack
         run: |
           python3 - <<'PY'

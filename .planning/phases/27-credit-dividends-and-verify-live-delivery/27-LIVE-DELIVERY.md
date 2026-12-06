@@ -18,8 +18,8 @@ CI will verify the eventual PR and released source. [Candidate](27-CANDIDATE.md)
 
 | Condition | Status |
 |---|---|
-| Feature publication and PR | Owner approved push and PR. [PR #64](https://github.com/YokAI-open/Birja/pull/64) is open into `develop` at `4abd9e0`. |
-| Required PR, release and main CI | [CI run 47568127097](https://github.com/YokAI-open/Birja/actions/runs/47568127097) finished with `e2e` and `ops` successful. `backend`, `frontend`, `image` and the aggregate `ci-pass` failed. |
+| Feature publication and PR | Owner approved push and PR. [PR #64](https://github.com/YokAI-open/Birja/pull/64) is open into `develop`. |
+| Required PR, release and main CI | The [initial run](https://github.com/YokAI-open/Birja/actions/runs/47568127097) passed browser and recovery checks. The [image remediation run](https://github.com/YokAI-open/Birja/actions/runs/47628577875) passed frontend. The runner's Docker compatibility fixes await their hosted result. |
 | Selected production recovery and staged deployment | Pending a tested release and protected host readiness. The staged scheduler starts with posting disabled. |
 | Current featured and catalog qualification | Pending Phase 26 plan 06. The latest recorded attempt could not verify the same-date NYSE reference input. The existing active paper account check does not establish current coverage. |
 | Fixed New York launch date and first eligible payable | Pending production activation and observation. |
@@ -49,8 +49,7 @@ CI will verify the eventual PR and released source. [Candidate](27-CANDIDATE.md)
   updates only filelock to the PyPI 4.3.0 wheel with SHA-256
   `f933f39f7e01249a4a49b9abab30edc6d4b874624c3de5dd0b0d137aa8adb979`.
   The locked install and audit passed across 81 packages.
-- The three local correction commits await publication with the image
-  remediation. The tested cash transaction and migration are unchanged.
+- The three correction commits were published with the image remediation.
 
 ## Verified image remediation on December 6
 
@@ -66,12 +65,21 @@ CI will verify the eventual PR and released source. [Candidate](27-CANDIDATE.md)
   scope, install, recovery and runbook evidence are linked in the debug
   record. The follow-up PR checks are the next release criterion.
 
+## Docker runner compatibility
+
+- The hosted backend and browser jobs now select the same Buildx driver as
+  the image job. Legacy Docker image inspection verifies the exact config
+  and platform. Recovery still requires the exact platform manifest.
+- The database fixture reads the approved local datastore IDs and checks
+  the running containers against those IDs. It passed 175 cases against an
+  isolated Docker daemon with the patched PostgreSQL and Redis images.
+
 [Debug record](../../debug/pr64-container-scans.md) ·
 [Independent review](../../debug/pr64-container-review.md)
 
 ## Resume boundary
 
-Update PR #64 and rerun required CI with the locally verified remediation.
+Verify all required checks on the current PR #64 head.
 Retain the release and archive identities. Recheck exact live source
 scope and official date-aligned inputs with the Phase 26 campaign.
 Bind the launch date only once the protected staged deployment and current

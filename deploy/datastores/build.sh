@@ -3,24 +3,32 @@ set -euo pipefail
 
 context=$(cd -- "$(dirname -- "$0")" && pwd -P)
 case "$*" in
-  ''|--require-manifest) ;;
+  ''|--require-manifest|--verify) ;;
   *) exit 2 ;;
 esac
 mode=${1:-}
 
 build() {
   local service=$1 tag=$2 manifest=$3 config=$4 actual
-  docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
-    --build-arg SOURCE_DATE_EPOCH=0 --target "$service" --tag "$tag" \
-    --output type=docker,oci-mediatypes=false,rewrite-timestamp=true,unpack=false "$context"
+  local inspect=(docker image inspect)
+  if [[ "$mode" != --verify ]]; then
+    docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
+      --build-arg SOURCE_DATE_EPOCH=0 --target "$service" --tag "$tag" \
+      --output type=docker,oci-mediatypes=false,rewrite-timestamp=true,unpack=false "$context"
+  fi
 
   # The containerd store reports the manifest ID, and the classic store
   # reports the config ID. Both refer to the exact same configured filesystem.
-  actual=$(docker image inspect --platform linux/amd64 --format '{{.Id}} {{.Os}} {{.Architecture}}' "$tag")
-  if [[ "$actual" == "$manifest linux amd64" ]]; then return; fi
-  if [[ "$mode" != --require-manifest && "$actual" == "$config linux amd64" ]]; then return; fi
-  echo "Unexpected built datastore image for $service" >&2
-  return 1
+  if [[ "$mode" == --require-manifest ]]; then inspect+=(--platform linux/amd64); fi
+  actual=$("${inspect[@]}" --format '{{.Id}} {{.Os}} {{.Architecture}}' "$tag")
+  if [[ "$actual" != "$manifest linux amd64" ]] &&
+    [[ "$mode" == --require-manifest || "$actual" != "$config linux amd64" ]]; then
+    echo "Unexpected built datastore image for $service: $actual" >&2
+    return 1
+  fi
+  if [[ "$mode" == --verify ]]; then
+    printf '%s %s\n' "$service" "${actual%% *}"
+  fi
 }
 
 build postgres birja-postgres:18.7-openssl-4.0.4-r0 \

@@ -481,6 +481,45 @@ class Identity(unittest.TestCase):
             "NODE_BASE_IMAGE=" + NODE, (ROOT / "deploy/deploy.sh").read_text()
         )
 
+    def test_build_verifies_both_docker_stores_and_keeps_recovery_strict(self):
+        build = ROOT / "deploy/datastores/build.sh"
+        postgres_config = "sha256:3a8038e184331377813a8ac33269b8dced26358c98a6b1a6eb75732036bd4159"
+        redis_config = "sha256:3baf87be06832e2c77f2484013f85cf6f02346953595673ad62307f5832fc40b"
+        with tempfile.TemporaryDirectory() as path:
+            docker = Path(path) / "docker"
+            docker.write_text(textwrap.dedent(f"""\
+                #!/usr/bin/env bash
+                if [[ "$1 $2" == 'buildx build' ]]; then
+                    [[ "$TEST_BUILD_ALLOWED" == yes ]]
+                    exit
+                fi
+                [[ "$1 $2" == 'image inspect' ]] || exit 2
+                if [[ "$TEST_STORE" == legacy && "$3" == --platform ]]; then exit 125; fi
+                case "${{@: -1}}" in
+                    birja-postgres:*) id={postgres_config} ;;
+                    birja-redis:*) id={redis_config} ;;
+                    *) exit 2 ;;
+                esac
+                if [[ "$TEST_STORE" == other ]]; then id=sha256:wrong; fi
+                printf '%s linux amd64\\n' "$id"
+                """))
+            docker.chmod(0o700)
+            for mode, store, builds, expected in (
+                ([], "legacy", "yes", 0),
+                (["--verify"], "legacy", "no", 0),
+                (["--verify"], "other", "no", 1),
+                (["--require-manifest"], "containerd", "yes", 1),
+            ):
+                with self.subTest(mode=mode, store=store):
+                    result = subprocess.run(
+                        ["bash", str(build), *mode], capture_output=True, text=True, check=False,
+                        env={**os.environ, "PATH": path + ":" + os.environ["PATH"],
+                             "TEST_STORE": store, "TEST_BUILD_ALLOWED": builds},
+                    )
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    if not expected and mode == ["--verify"]:
+                        self.assertEqual(result.stdout, f"postgres {postgres_config}\nredis {redis_config}\n")
+
     def test_signed_exact_packages_and_complete_group_boundaries(self):
         backend = (ROOT / "backend/Dockerfile").read_text()
         frontend = (ROOT / "frontend/Dockerfile").read_text()

@@ -100,8 +100,9 @@ def recovery_policy(ops, runner_source=None):
     if steps.count(preflight) != 1:
         raise ValueError("missing exact successor preflight")
     build = "run: bash deploy/datastores/build.sh --require-manifest"
-    if steps.count(build) != 1 or steps.index(build) > steps.index(preflight):
-        raise ValueError("successor recovery requires the exact local datastore manifests")
+    db_config = "bash deploy/tests/test-db-config.sh"
+    if steps.count(build) != 1 or not steps.index(build) < steps.index(db_config) < steps.index(preflight):
+        raise ValueError("database fixtures and successor recovery require the exact local datastore manifests")
     if steps.count(clock) != 1 or not steps.index(preflight) < steps.index(clock) < steps.index(command):
         raise ValueError("archived fixture wait must follow preflight and precede serial recovery")
     source = runner_source if runner_source is not None else (ROOT / "deploy/tests/run-portfolio-validation.py").read_text()

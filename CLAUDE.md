@@ -60,6 +60,8 @@ docker compose -f docker-compose.test.yml down -v
 cd frontend && npm run test -- --coverage   # Vitest
 
 # e2e (owned disposable stack, fake prices and console email only)
+# Build the pinned datastore images first with a recent Buildx builder.
+bash deploy/datastores/build.sh
 python3 deploy/tests/run-stock-browser.py
 # Serial retained0007–0014 recovery, restricted roles and fresh/upgraded TLS
 # The modes below are individual diagnostics. Final CI's ops job packages one
