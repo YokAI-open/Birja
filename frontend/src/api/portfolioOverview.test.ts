@@ -86,6 +86,21 @@ it("preserves complete and incomplete mixed books independently and reuses detai
     total_pl_percent: null,
   });
 });
+it("retains unvalued bond counts and exact amounts independently for each book", () => {
+  const missing = incomplete();
+  const bondBook = row({ ...missing, unvalued_holding_count: 2 }, "1");
+  const unaffected = row(cashPortfolio(), "2");
+  const rows = [{ ...bondBook, unvalued_bond_count: 1 }, unaffected];
+  expect(parsePortfolioOverview(rows)).toEqual(rows);
+  expect(parsePortfolioOverview([{ ...unaffected, unvalued_bond_count: 0 }])[0]).toMatchObject({
+    valuation_complete: true,
+    unvalued_bond_count: 0,
+    cash: "10000.00",
+  });
+  for (const count of [0, 2, -1, 0.5, "1", null, undefined]) {
+    expect(() => parsePortfolioOverview([{ ...bondBook, unvalued_bond_count: count }])).toThrow();
+  }
+});
 it("retains dated/expired proof and original disclosure for later permission suppression, without renewing times", () => {
   for (const mode of ["closed", "halted"] as const) {
     const p = mixedPortfolio();

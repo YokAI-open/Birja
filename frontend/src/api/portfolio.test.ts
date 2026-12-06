@@ -49,6 +49,29 @@ it("accepts exact complete, incomplete and dated mixed snapshots", () => {
     expect(isPortfolio(dated)).toBe(true);
   }
 });
+it("counts unvalued bonds alongside visible holdings and accepts zero or legacy counts", () => {
+  const mixed = mixedPortfolio();
+  const unvalued = {
+    ...mixed,
+    unvalued_bond_count: 1,
+    unvalued_holding_count: 1,
+    valuation_complete: false,
+    total_value: null,
+    total_pl: null,
+    total_pl_percent: null,
+    cash_allocation_percent: null,
+    class_allocation_percent: { cash: null, stocks: null, crypto: null },
+    holdings: mixed.holdings.map((holding) => ({ ...holding, allocation_percent: null })),
+  };
+  expect(isPortfolio(unvalued)).toBe(true);
+  expect(isPortfolio({ ...mixed, unvalued_bond_count: 0 })).toBe(true);
+  expect(isPortfolio({ ...mixed, unvalued_bond_count: 1, unvalued_holding_count: 1 })).toBe(false);
+  expect(isPortfolio({ ...unvalued, unvalued_holding_count: 2 })).toBe(false);
+  expect(isPortfolio({ ...unvalued, total_value: mixed.known_value })).toBe(false);
+  for (const invalid of [-1, 0.5, "1", null, undefined, Number.MAX_SAFE_INTEGER + 1]) {
+    expect(isPortfolio({ ...unvalued, unvalued_bond_count: invalid })).toBe(false);
+  }
+});
 it.each([
   "cash",
   "starting_cash",
