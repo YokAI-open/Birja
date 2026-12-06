@@ -324,3 +324,28 @@
 .market-action:hover {
   background: color-mix(in srgb, var(--primary) 88%, var(--muted-foreground));
 }
+
+.bond-market-columns {
+  grid-template-columns: minmax(0, 1fr) minmax(6rem, 26%);
+}
+
+.bond-market-terms {
+  display: grid;
+  gap: 0.375rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.bond-market-terms > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 0.75rem;
+}
+
+.bond-market-terms dt {
+  color: var(--market-muted);
+}
+
+.bond-market-terms dd {
+  overflow-wrap: anywhere;
+}

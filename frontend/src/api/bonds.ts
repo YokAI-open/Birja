@@ -326,6 +326,17 @@ export function formatBondDate(value: string, monthOnly = false) {
   }).format(new Date(value + "T00:00:00Z"));
 }
 
+const faceCurrency = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  maximumFractionDigits: 0,
+  minimumFractionDigits: 0,
+});
+
+export function formatBondFace(value: string) {
+  return faceCurrency.format(value as `${number}`);
+}
+
 export function bondSourceLabel(price: BondMark) {
   const monthly = price.source_id === "treasury_hqm_eom";
   const source = monthly ? "Treasury HQM" : "Treasury CMT";
