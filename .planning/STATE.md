@@ -4,10 +4,10 @@ milestone: v1.6
 milestone_name: Live Stock Dividends
 current_phase: 27
 current_phase_name: Credit dividends and verify live delivery
-status: hosted_checks_failed
-stopped_at: PR #64 open. Browser and recovery CI passed. Image remediation and hosted rerun pending.
-last_updated: "2026-12-05T21:26:20Z"
-last_activity: 2026-12-05 -- Recorded final PR 64 CI and scoped local fixes
+status: release_preparation
+stopped_at: PR #64 merged into develop at 6425e4e. Release 0.11.0 and live delivery pending.
+last_updated: "2026-12-06T11:12:03Z"
+last_activity: 2026-12-06 -- Merged the verified dividend implementation
 progress:
   total_phases: 2
   completed_phases: 0
@@ -23,8 +23,8 @@ progress:
 Core value: Make a trade at a real, recent price and see its value and
 return to the cent. [Project](PROJECT.md)
 
-Current focus: Qualify the dividend candidate on hosted CI and confirm
-current live corporate-action evidence before production activation. [Roadmap](ROADMAP.md) ·
+Current focus: Release the verified dividend candidate, activate the
+private deployment and check live corporate-action evidence after release. [Roadmap](ROADMAP.md) ·
 [Requirements](REQUIREMENTS.md)
 
 ## Current Position
@@ -33,8 +33,8 @@ Current Phase: 27
 Current Phase Name: Credit dividends and verify live delivery
 Total Phases: 2
 Plan: 27-06 release and live delivery, 5 of 6 plans verified
-Status: PR #64 is open. Browser and ops passed. Backend and audit corrections passed locally. Image remediation and Phase 26 live qualification are pending.
-Last activity: 2026-12-05 -- Recorded final PR #64 CI and scoped local fixes
+Status: PR #64 passed all six CI checks and merged into develop at `6425e4e`. Release and live qualification are pending.
+Last activity: 2026-12-06 -- Merged the verified dividend implementation
 
 Progress: 83% [████████░░] across 12 plans. Phase 26 is 5/6 verified.
 
@@ -42,10 +42,11 @@ Progress: 83% [████████░░] across 12 plans. Phase 26 is 5/6 
 
 Six plans across five waves passed independent plan review. Waves 1–4
 can use the locally verified Phase 26 handoff. Production will stage the
-new scheduler with posting off before applying renewed grants. Activation
-requires current Phase 26 qualification for featured and catalog stocks
-and release CI. The first live credit will be recorded when a real eligible
-position becomes due.
+new scheduler with posting off during migration. The owner selected
+activation after the protected readiness check and independent live source
+qualification after release. Payments still require current proof per
+event. The first live credit will be recorded when a real eligible position
+becomes due.
 [Plans](ROADMAP.md#phase-27-credit-dividends-and-verify-live-delivery) ·
 [Validation](phases/27-credit-dividends-and-verify-live-delivery/27-VALIDATION.md)
 
@@ -145,6 +146,6 @@ one enable flag. [Renewal recheck](phases/26-restore-verified-dividend-coverage-
 
 ## Session
 
-Last Date: 2026-12-05
-Stopped at: PR #64 open. Browser and recovery CI passed. Image remediation and hosted rerun pending.
+Last Date: 2026-12-06
+Stopped at: PR #64 passed all six required checks and merged at `6425e4e`. Release 0.11.0 and live delivery remain pending.
 Resume file: None

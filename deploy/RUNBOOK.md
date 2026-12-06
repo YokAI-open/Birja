@@ -38,11 +38,13 @@ Confirm `/usr/local/sbin/birja-deploy --dividend-status` reports revision
 `0029`, status `disabled` and `posting_enabled: false` on the running
 candidate. An unbound date is normal for initial staging.
 
-After staging, complete the reviewed live recovery and input qualification
-for both featured and catalog dividends. Keep posting off throughout testing
-and as long as any activation input is pending. Activation is an approved
-operation under the existing host operation lock, with the rollout receipt
-binding the selected source, runtime, routing and restored recovery points.
+After staging, complete the reviewed live recovery before activation. In the
+0.11.0 single-owner rollout, the owner approved the independent live input
+campaign after release and activation. Individual payments still require
+current reviewed source and eligibility proof. For other rollouts, complete
+live input qualification for both stock cohorts before enabling posting.
+Run activation under the existing host operation lock and bind the selected
+source, runtime, routing and restored recovery points in the rollout receipt.
 
 - Confirm the actual New York civil day with
   `TZ=America/New_York date +%F`. Use that value for the first binding.

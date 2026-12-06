@@ -1,7 +1,7 @@
 ---
 phase: 26
 status: pending
-observed: 2026-12-05
+observed: 2026-12-06
 ---
 
 # Phase 26 live source qualification
@@ -72,3 +72,32 @@ deployment. This recheck used one account status read and zero
 corporate-action data requests. No new grant was applied.
 
 Production deployment and cash activation belong to Phase 27.
+
+## Public sources before release on December 6
+
+The official reference files passed the repository parsers. Their trade
+dates are in New York time.
+
+| Reference | Observed trade date | Parsed rows |
+|---|---|---:|
+| NYSE Pillar production mapping | December 7, 2026 | 8,481 NYSE and Nasdaq rows after filtering |
+| Nasdaq Trader Listed | December 4, 2026 | 5,604 |
+| FINRA CAT start of day | December 4, 2026 | 31,781 |
+| FINRA CAT end of day | December 4, 2026 | 31,789 |
+
+The NYSE production and public historical sample URLs for December 4
+both returned HTTP 404. Same-date reference proof remains pending.
+FINRA CAT schedules its next business-day opening file for 06:00 New York
+time. On December 7 that is 12:00 Amsterdam time. Recheck the dates in both
+the CAT and Nasdaq files after publication.
+[NYSE mapping](https://ftp.nyse.com/NYSESymbolMapping/) ·
+[Nasdaq Listed](https://www.nasdaqtrader.com/dynamic/symdir/nasdaqlisted.txt) ·
+[FINRA CAT schedule](https://www.catnmsplan.com/reference-data)
+
+Merck's issuer pages confirm a USD 0.88 cash dividend, a December 15
+ex-date and a January 8 payable date. MRK is a public candidate for an
+exact catalog review. Alpaca event identity, current authority and genuine
+ownership journal coverage remain pending. The private Alpaca campaign
+made zero requests during this check.
+[Merck dividend declaration](https://www.merck.com/news/merck-announces-first-quarter-2027-dividend/) ·
+[Merck stock information](https://www.merck.com/investor-relations/stock-info/)
