@@ -2,13 +2,14 @@
 gsd_state_version: 1.0
 milestone: v1.7
 milestone_name: U.S. Bond Trading
-status: planning
-last_updated: "2026-12-06T18:26:53Z"
-last_activity: 2026-12-06
+status: executing
+stopped_at: Phase 28 plans passed independent review and are ready to execute.
+last_updated: "2026-12-06T18:47:27.430Z"
+last_activity: 2026-12-06 -- Phase 28 planning complete
 progress:
   total_phases: 4
   completed_phases: 0
-  total_plans: 0
+  total_plans: 2
   completed_plans: 0
   percent: 0
 ---
@@ -20,16 +21,16 @@ progress:
 Core value: Make a trade at a real, recent price and see its value and
 return to the cent. [Project](PROJECT.md)
 
-Current focus: Plan Phase 28 to qualify real source inputs and
+Current focus: Execute Phase 28 to qualify real source inputs and
 reproducible prices for both bond categories.
 [Project](PROJECT.md#current-milestone-v17-us-bond-trading)
 
 ## Current Position
 
 Phase: 28 — Qualify bond sources and prices
-Plan: —
-Status: Roadmap approved. Phase 28 planning in progress.
-Last activity: 2026-12-06 — The owner approved Phases 28–31 and requested Phase 28 planning
+Plan: 0 of 2 complete. Start with 28-01.
+Status: Ready to execute
+Last activity: 2026-12-06 -- Phase 28 planning complete
 
 Progress: 0 of 4 phases complete.
 
@@ -49,6 +50,7 @@ Phases 26 and 27. [Handoff](milestones/v1.6-OPEN-HANDOFF.md)
   labelled model prices from verified market yields. Bond trades use
   the selected private portfolio, immediate virtual settlement and zero
   fees or added spread. [Requirements](REQUIREMENTS.md)
+
 - The owner approved DIV-06 through DIV-13 and the two-phase roadmap.
 - The configured production launch date uses `America/New_York`. A verified
   payable date on or after launch qualifies for processing. Historical
@@ -100,5 +102,5 @@ December 5. That test used the previous release. [Renewal recheck](phases/26-res
 ## Session
 
 Last Date: 2026-12-06
-Stopped at: v1.7 roadmap approved. Phase 28 planning in progress.
-Resume file: None
+Stopped at: Phase 28 plans passed independent review and are ready to execute.
+Resume file: phases/28-qualify-bond-sources-and-prices/28-01-PLAN.md

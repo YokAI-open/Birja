@@ -133,10 +133,8 @@ observations needed for cadence without waiting for a full monthly cycle.
    cash-flow horizon beyond approved coverage or any missing input. The retained
    EOM workbook observation is November 2026. Preserve the file SHA, labeled
    observation period, sheet/cell coordinates and independently transcribed
-   decimal cells required for the selected schedule. Prefer a reviewed,
-   versioned narrow import if legacy XLS tooling is unavailable. Use a reader
-   already available, or compare the workbook in an existing spreadsheet tool
-   with the small normalized input before replay. A distinct IRS monthly
+   decimal cells required for the selected schedule. Use the reviewed,
+   offline extraction procedure below. A distinct IRS monthly
    **average** series is a research alternative with new semantics and
    model version. [CITED: Treasury HQM XRM; retained EOM sample].
    [HQM data](https://home.treasury.gov/data/treasury-coupon-issues-and-corporate-bond-yield-curve/corporate-bond-yield-curve/) ·
@@ -186,6 +184,65 @@ changed terms, unavailable evidence or retried stale response.
 [SIFMA calendar](https://www.sifma.org/resources/general/holiday-schedule) ·
 [Fedwire schedule](https://www.frbservices.org/resources/financial-services/fedwire-securities-resources/fedwire-securities-service-schedule-fedpayments-manager-securities-hours-availability/).
 
+### HQM workbook extraction
+
+Use the official pure-Python xlrd 2.0.2 wheel as a standalone reader in a
+network-isolated process. It has no runtime dependencies. The archive hash
+and package metadata were verified. PyPI supplies no provenance attestation
+for this wheel. Use the existing temporary copy, or retrieve the exact
+wheel URL once if the copy is unavailable. Add no installed dependency,
+repository file or lockfile entry. [PyPI release](https://pypi.org/project/xlrd/2.0.2/) ·
+[Official wheel](https://files.pythonhosted.org/packages/1a/62/c8d562e7766786ba6587d09c5a8ba9f718ed3fa8af7f4553e8f91c36f302/xlrd-2.0.2-py2.py3-none-any.whl).
+
+Set `hq_workbook` to the freshly collected bounded XLS for this campaign.
+Verify the wheel hash and record the workbook hash before reading `Sheet1`.
+The sheet title identifies end-of-month spot rates in percent. The fourth row
+starts each year, the fifth row lists the months, and column A lists maturities.
+Use these labels to locate the chosen year and month, then read the required
+spot rates by tenor and record their coordinates. In the example command, replace
+`2026` and `Nov` with the selected period.
+
+```bash
+xlrd_wheel=/tmp/birja-phase28-xlrd-2.0.2-py2.py3-none-any.whl
+printf '%s  %s\n' ea762c3d29f4cca48d82df517b6d89fbce4db3107f9d78713e48cd321d5c9aa9 "$xlrd_wheel" | sha256sum --check &&
+sha256sum "$hq_workbook" &&
+unshare --net -- python3 -I -c '
+import sys
+from decimal import Decimal
+
+sys.path.insert(0, sys.argv[1])
+import xlrd
+
+book = xlrd.open_workbook(sys.argv[2], on_demand=True)
+sheet = book.sheet_by_name("Sheet1")
+assert "End of Month Spot Rates, Percent" in sheet.cell_value(1, 0)
+year = ""
+columns = []
+for col in range(2, sheet.ncols):
+    year = str(sheet.cell_value(3, col) or year)
+    if year == sys.argv[3] and sheet.cell_value(4, col) == sys.argv[4]:
+        columns.append(col)
+assert len(columns) == 1
+col = columns[0]
+for row in range(6, sheet.nrows):
+    tenor = sheet.cell(row, 0)
+    rate = sheet.cell(row, col)
+    if tenor.ctype == xlrd.XL_CELL_NUMBER and rate.ctype == xlrd.XL_CELL_NUMBER:
+        print(f"row={row + 1} col={col + 1}", Decimal(str(tenor.value)), Decimal(str(rate.value)))
+' "$xlrd_wheel" "$hq_workbook" 2026 Nov
+```
+
+Compare each used row, column and decimal rate with a separate direct
+cell-address read of the same workbook and the manually prepared normalized
+input. Retain the selected period, coordinates, workbook digest and approved
+decimal strings. Refuse an empty period or a missing required tenor.
+
+The retained planning workbook SHA-256 was
+`b87130e49820b895742d21767f9771799c631cc4e92e4504ac5159a564385a01`.
+In this sample November 2026 had AK7 = 4.72%, AK10 = 5.21% and AK16 = 5.43%.
+The December column AL was blank. These values demonstrate extraction.
+The execution campaign must retrieve and qualify its own current observations.
+
 ## Standard stack and existing patterns
 
 - Use locked Python 3.14, `Decimal`, `datetime` and `zoneinfo`; parse
@@ -232,7 +289,7 @@ data rather than inferring a quote or allowing unavailable inputs.
 
 | Purpose | Existing or planned check |
 |---|---|
-| Fast offline suite | From `backend/`, `uv run --locked pytest -q tests/test_bond_qualification.py` using the locked test config and targeted new cases |
+| Fast offline suite | From `backend/`, `uv run --locked pytest -q tests/test_bond_qualification.py` using the locked test config and targeted new cases on the isolated test stack |
 | BOND-01, terms and lots | Admission cases for eligible output, original vs reopening/null/conflicting Treasury records, matched noncallable corporate terms and valid current evidence, coupon dates/cutoffs, and affordable minimum dirty cash |
 | BOND-02, provenance and reproducibility | Deterministic Decimal golden vectors plus date cases for daily and monthly acceptance/expiry, a holiday crossing, future observations, version mismatch, and repeated retrieval of an old row |
 | BOND-02, public sources | One standalone bounded campaign outside ordinary tests. Verify both issue terms and dated rates, note actual rights scope and hashes, replay the exact retained normalized inputs twice and reconcile to an independent cash-flow table for both categories |

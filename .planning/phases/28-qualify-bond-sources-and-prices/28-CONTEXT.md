@@ -10,14 +10,14 @@ replayable evidence for the later trading and production preflight phases.
 </domain>
 
 <decisions>
-- D-01: Qualify both an outstanding nominal USD Treasury note or bond and a
+- **D-01:** Qualify both an outstanding nominal USD Treasury note or bond and a
   reviewed outstanding U.S. corporate USD fixed-coupon issue. Each category
   needs at least one issue whose minimum buy fits a new $10,000 portfolio.
-- D-02: Use free inputs with documented use scope, dated observations and
+- **D-02:** Use free inputs with documented use scope, dated observations and
   source versions. A permitted issue quote or a clearly identified model price
   is acceptable. Keep the Treasury daily curve and monthly Treasury HQM curve
   as candidate inputs subject to qualification.
-- D-03: Reproduce the accepted clean prices and establish separate freshness
+- **D-03:** Reproduce the accepted clean prices and establish separate freshness
   limits and grace intervals using observation dates, cadence and applicable
   calendars. Require examples of acceptable and expired inputs.
 </decisions>
