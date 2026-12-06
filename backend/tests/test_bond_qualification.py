@@ -416,6 +416,7 @@ def collect_review(tmp_path: Path, *, include_retention: bool = True) -> Path:
     uses = ["collection", "display", "derivation"]
     if include_retention:
         uses.append("retention")
+    now = datetime.now(UTC)
     path = tmp_path / "review.json"
     path.write_text(
         json.dumps(
@@ -426,8 +427,8 @@ def collect_review(tmp_path: Path, *, include_retention: bool = True) -> Path:
                     {
                         "source_id": endpoint.source_id,
                         "scope_reference": "https://example.test/official-use",
-                        "reviewed_at": "2026-01-01T00:00:00Z",
-                        "valid_until": "2027-01-01T00:00:00Z",
+                        "reviewed_at": (now - timedelta(minutes=1)).isoformat(),
+                        "valid_until": (now + timedelta(minutes=5)).isoformat(),
                         "purposes": uses,
                     }
                     for endpoint in runner.ENDPOINTS
