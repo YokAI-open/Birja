@@ -11,10 +11,13 @@ from app.services.bond_qualification import (
     CouponPayment,
     CurveObservation,
     CurvePoint,
+    FreshnessPolicy,
     IssueReview,
     IssueTerms,
+    SourceUseReview,
     TreasuryAuctionTerms,
     price_bond,
+    qualify_issue,
     validate_terms,
 )
 
@@ -251,3 +254,163 @@ def test_price_minimum_cash_at_starting_balance() -> None:
     over = price_bond(replace(terms, minimum_face=Decimal(10001)), curve, valuation_date)
     assert at_limit.minimum_cash_usd == Decimal("10000.00")
     assert over.minimum_cash_usd == Decimal("10001.00")
+
+
+def reviewed_observation(cohort: Cohort) -> CurveObservation:
+    curve = observation(cohort)
+    return replace(
+        curve,
+        use_review=SourceUseReview(
+            source_id=curve.source_id,
+            source_version=curve.source_version,
+            reviewed_at=AS_OF - timedelta(days=1),
+            valid_until=AS_OF + timedelta(days=30),
+            purposes=frozenset({"collection", "display", "derivation", "retention"}),
+        ),
+    )
+
+
+def freshness_policy(curve: CurveObservation) -> FreshnessPolicy:
+    start = date(2026, 11, 25)
+    end = date(2027, 1, 15)
+    holidays = {date(2026, 11, 26), date(2026, 12, 25), date(2027, 1, 1)}
+    dates = (start + timedelta(days=index) for index in range((end - start).days + 1))
+    return FreshnessPolicy(
+        cohort=curve.cohort,
+        source_id=curve.source_id,
+        source_version=curve.source_version,
+        policy_version="test-cadence-v1",
+        calendar_version="test-holidays-v1",
+        coverage_start=start,
+        coverage_end=end,
+        business_days=tuple(day for day in dates if day.weekday() < 5 and day not in holidays),
+        publication_time=time(18),
+        monthly_release_business_day=10 if curve.cohort == "corporate" else None,
+        grace_business_days=2 if curve.cohort == "corporate" else 1,
+        max_age_days=50 if curve.cohort == "corporate" else 7,
+    )
+
+
+@pytest.mark.parametrize("cohort", ("treasury", "corporate"))
+def test_freshness_accepts_current_and_rejects_retrieved_again(cohort: Cohort) -> None:
+    terms = issue(cohort)
+    if cohort == "treasury":
+        terms = replace(terms, treasury_rows=(auction(terms),))
+        # December 4 is the next period. Monday December 7 is the grace day.
+        expiry = at_ny(date(2026, 12, 7), 18)
+    else:
+        # November's input expires at the tenth December business day
+        # (December 14) plus two business days.
+        expiry = at_ny(date(2026, 12, 16), 18)
+    curve = reviewed_observation(cohort)
+    policy = freshness_policy(curve)
+    for now in (AS_OF, expiry - timedelta(microseconds=1)):
+        result = qualify_issue(terms, curve, policy, as_of=now, starting_cash=Decimal(10000))
+        assert result.allowed
+        assert result.reason == "qualified"
+        assert result.price is not None
+        assert result.evidence is not None
+        assert result.evidence.observed_on == curve.observed_on
+        assert result.evidence.observation_expires_at == result.evidence.expires_at == expiry
+        assert result.evidence.source_digest == curve.digest
+        assert result.evidence.terms_revision == terms.terms_revision
+    for now in (expiry, expiry + timedelta(seconds=1)):
+        repeated = replace(curve, acquired_at=now)
+        result = qualify_issue(terms, repeated, policy, as_of=now, starting_cash=Decimal(10000))
+        assert (result.allowed, result.reason, result.price) == (False, "observation_expired", None)
+
+
+def test_freshness_weekend_holiday_and_absolute_bound() -> None:
+    terms = issue("treasury")
+    terms = replace(terms, treasury_rows=(auction(terms),))
+    curve = replace(reviewed_observation("treasury"), observed_on=date(2026, 12, 24))
+    now = at_ny(date(2026, 12, 27))
+    curve = replace(curve, acquired_at=now)
+    policy = freshness_policy(curve)
+    result = qualify_issue(terms, curve, policy, as_of=now, starting_cash=Decimal(10000))
+    assert result.evidence is not None
+    assert result.evidence.observation_expires_at == at_ny(date(2026, 12, 29), 18)
+
+    policy = replace(policy, max_age_days=4)
+    cap = at_ny(date(2026, 12, 28), 0)
+    just_before = qualify_issue(
+        terms, curve, policy, as_of=cap - timedelta(microseconds=1), starting_cash=Decimal(10000)
+    )
+    assert just_before.evidence is not None
+    assert just_before.evidence.observation_expires_at == cap
+    at_cap = qualify_issue(terms, curve, policy, as_of=cap, starting_cash=Decimal(10000))
+    assert at_cap.reason == "observation_expired"
+
+
+def test_freshness_refuses_missing_scope_and_unusable_inputs() -> None:
+    terms = issue("corporate")
+    curve = reviewed_observation("corporate")
+    policy = freshness_policy(curve)
+    rights = curve.use_review
+    assert rights is not None
+    for invalid_curve, invalid_policy, reason in (
+        (None, policy, "observation_missing"),
+        (replace(curve, source_version="test-v2"), policy, "source_mismatch"),
+        (replace(curve, observed_on=date(2026, 12, 31)), policy, "observation_future"),
+        (replace(curve, observed_on=date(2026, 11, 27)), policy, "invalid_observation_period"),
+        (
+            replace(curve, acquired_at=AS_OF + timedelta(microseconds=1)),
+            policy,
+            "observation_future",
+        ),
+        (replace(curve, use_review=None), policy, "source_use_unreviewed"),
+        (
+            replace(curve, use_review=replace(rights, purposes=rights.purposes - {"retention"})),
+            policy,
+            "source_use_unreviewed",
+        ),
+        (
+            replace(curve, use_review=replace(rights, valid_until=AS_OF)),
+            policy,
+            "source_use_expired",
+        ),
+        (
+            curve,
+            replace(
+                policy, coverage_start=date(2026, 12, 1), business_days=policy.business_days[3:]
+            ),
+            "calendar_out_of_range",
+        ),
+    ):
+        result = qualify_issue(
+            terms, invalid_curve, invalid_policy, as_of=AS_OF, starting_cash=Decimal(10000)
+        )
+        assert not result.allowed
+        assert result.reason == reason
+        assert result.price is result.evidence is None
+
+
+def test_freshness_only_admits_an_affordable_minimum_lot() -> None:
+    terms = issue("treasury")
+    curve = reviewed_observation("treasury")
+    policy = freshness_policy(curve)
+    # Adjust the fixture to its first day and use a daily row from the same day.
+    now = at_ny(terms.issue_date, 19)
+    dated_curve = replace(
+        curve,
+        acquired_at=now,
+        observed_on=terms.issue_date,
+        use_review=replace(curve.use_review, reviewed_at=now) if curve.use_review else None,
+    )
+    dates = tuple(date(2026, 6, day) for day in (15, 16, 17, 18, 19, 22))
+    dated_policy = replace(
+        policy, coverage_start=dates[0], coverage_end=dates[-1], business_days=dates
+    )
+    for amount, allowed in ((Decimal(10000), True), (Decimal(10001), False)):
+        issue_at_cost = replace(
+            terms, minimum_face=amount, review=replace(terms.review, reviewed_at=now)
+        )
+        issue_at_cost = replace(issue_at_cost, treasury_rows=(auction(issue_at_cost),))
+        result = qualify_issue(
+            issue_at_cost, dated_curve, dated_policy, as_of=now, starting_cash=Decimal(10000)
+        )
+        assert result.allowed is allowed
+        assert result.reason == ("qualified" if allowed else "unaffordable_minimum_lot")
+        assert (result.price.minimum_cash_usd if result.price else None) == (
+            Decimal("10000.00") if allowed else None
+        )
