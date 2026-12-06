@@ -107,11 +107,11 @@ def authenticate_campaign_images(archive, archive_sha, *, inspect_image=None):
             raise ValueError("private campaign image record required")
         binding = json.loads(record.read_text())
         lane = record.name.removesuffix("-image-binding.json")
-        if lane in {"current0023", "current0026", "current0027", "current0028", "predecessor0023", "current0020", "current0017",
+        if lane in {"current0023", "current0026", "current0027", "current0028", "current0029", "predecessor0023", "current0020", "current0017",
                     "retained0020-refusal", "retained0017-refusal"}:
             if lane == "predecessor0023" and binding["source_commit"] != PREDECESSOR_0023:
                 raise ValueError("predecessor image source changed")
-            prefix = ("birja-portfolio-current:" if lane in {"current0023", "current0026", "current0027", "current0028", "predecessor0023"}
+            prefix = ("birja-portfolio-current:" if lane in {"current0023", "current0026", "current0027", "current0028", "current0029", "predecessor0023"}
                       else "birja-portfolio-retained:")
             alias = campaign_image_tag(prefix + binding["source_commit"][:12] + "-" + binding["context_sha256"][:20], archive)
         elif lane in sources.FIXED_RELEASES:
@@ -133,15 +133,15 @@ def build_current_runtime(
     workstation image. Only the committed backend tree is sent to Docker;
     neither host source overlays nor an alternate dependency base are used.
     """
-    if revision not in {"0023", "0026", "0027", "0028"}:
+    if revision not in {"0023", "0026", "0027", "0028", "0029"}:
         raise ValueError("unsupported current runtime schema")
     if predecessor and revision != "0023":
         raise ValueError("exact 0023 predecessor required")
-    if revision in {"0026", "0027", "0028"} or predecessor:
+    if revision in {"0026", "0027", "0028", "0029"} or predecessor:
         if archive is None:
             raise ValueError("Current catalog runtime requires an exact recovery campaign")
         profile = {"0026": "deploy-recovery-v7", "0027": "deploy-recovery-v8",
-                   "0028": "deploy-recovery-v9"}["0027" if predecessor else revision]
+                   "0028": "deploy-recovery-v9", "0029": "deploy-recovery-v10"}["0027" if predecessor else revision]
         load_recovery().bundle_verify(archive, archive_sha, required_profile=profile)
     head = sources.git("rev-parse", "HEAD").decode().strip()
     commit = PREDECESSOR_0023 if predecessor else head
@@ -224,7 +224,7 @@ def build_selected_runtime(
     sources, env, *, revision, archive=None, archive_sha=None, run=subprocess.run
 ):
     profile = sources.profile_for(revision)
-    if revision in {"0023", "0026", "0027", "0028"}:
+    if revision in {"0023", "0026", "0027", "0028", "0029"}:
         return build_current_runtime(sources, env, archive=archive, archive_sha=archive_sha,
                                      revision=revision, run=run)
     if revision not in {"0017", "0020"}:
@@ -1124,17 +1124,17 @@ def run(*, archive=None, archive_sha=None, cold=False, revision="0023", fresh_bo
                         raise AssertionError("owned portfolio resources leaked")
 
 
-def daily_value_program(mode):
+def daily_value_program(mode, revision="0028"):
     """Emit a bounded probe so the selected runtime performs capture and reads."""
     import inspect
 
-    if mode not in {"capture", "read"}:
-        raise ValueError("unexpected daily value fixture mode")
+    if mode not in {"capture", "read"} or revision not in {"0028", "0029"}:
+        raise ValueError("unexpected daily value fixture lane")
     return ("import asyncio\n" + inspect.getsource(daily_value_fixture)
-            + f"\nasyncio.run(daily_value_fixture({mode!r}))\n")
+            + f"\nasyncio.run(daily_value_fixture({mode!r}, {revision!r}))\n")
 
 
-async def daily_value_fixture(mode):
+async def daily_value_fixture(mode, revision):
     from datetime import UTC, datetime, time, timedelta
     from decimal import Decimal
     from urllib.parse import urlsplit, urlunsplit
@@ -1277,7 +1277,7 @@ async def daily_value_fixture(mode):
                 assert (await conn.execute(text(
                     "SELECT current_user, ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()"
                 ))).one() == (role, True)
-                assert await require_schema(conn, consumer="portfolio_daily") == "0028"
+                assert await require_schema(conn, consumer="portfolio_daily") == revision
         if mode == "capture":
             await seed_capture()
             print("daily_value_capture_exact=true")
@@ -1293,7 +1293,8 @@ async def daily_value_fixture(mode):
 def installed_recovery_verifier(archive, archive_sha, *, profile="deploy-recovery-v5"):
     """Keep the authenticated consumer and adjacent retained sources alive."""
     trusted = load_recovery()
-    if profile not in {"deploy-recovery-v5", "deploy-recovery-v7", "deploy-recovery-v8", "deploy-recovery-v9"}:
+    if profile not in {"deploy-recovery-v5", "deploy-recovery-v7", "deploy-recovery-v8",
+                       "deploy-recovery-v9", "deploy-recovery-v10"}:
         raise ValueError("unsupported installed campaign profile")
     trusted.bundle_verify(archive, archive_sha, required_profile=profile)
     with tempfile.TemporaryDirectory(prefix="birja-backup-test-verifier-context-") as temporary:

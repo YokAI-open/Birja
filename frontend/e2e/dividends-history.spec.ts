@@ -9,6 +9,7 @@ import { stockFixture } from "./stock-trade-fixtures.js";
 const root = fileURLToPath(new URL("../../", import.meta.url));
 type Ledger = {
   cash: string;
+  portfolios: Array<{ id: string; cash: string; closed: boolean; paid: number }>;
   originals: Array<{ id: number; amount: string }>;
   decisions: Array<{ id: number; outcome: string; delta: string; desired: string | null }>;
 };
@@ -16,7 +17,7 @@ type HistoryPage = {
   items: Array<{ id: string; kind: string; asset_type: "crypto" | "stock" }>;
   next_cursor: string | null;
 };
-function evidence(operation: string, email: string, symbol = "AMD"): Ledger {
+function evidence(operation: string, email: string, symbol = "AMD", book?: string): Ledger {
   expect(process.env.COMPOSE_PROJECT_NAME).toBe("birja-phase09-e2e-test");
   return JSON.parse(
     execFileSync(
@@ -31,14 +32,16 @@ function evidence(operation: string, email: string, symbol = "AMD"): Ledger {
         operation,
         email,
         symbol,
+        ...(book ? [book] : []),
       ],
       { cwd: root, encoding: "utf8", timeout: 60000 },
     ),
   );
 }
 const cents = (value: string) => {
-  const [whole, fraction = ""] = value.split(".");
-  return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, "0").slice(0, 2));
+  const [whole, fraction = ""] = value.replace(/^-/, "").split(".");
+  const magnitude = BigInt(whole) * 100n + BigInt(fraction.padEnd(2, "0").slice(0, 2));
+  return value.startsWith("-") ? -magnitude : magnitude;
 };
 const activity = (page: Page) =>
   page.getByRole("list", {
@@ -235,6 +238,118 @@ test("authenticated mixed History starts empty", async ({ page }) => {
   const response = await page.request.get(await portfolioApi(page, "/event-history"));
   expect(response.status()).toBe(200);
   expect(await response.json()).toEqual({ items: [], next_cursor: null });
+});
+
+test("launch-day dividend reconciles once after sale and leaves other books unchanged", async ({
+  page,
+}) => {
+  test.setTimeout(180000);
+  const email = await signInNewUser(page);
+  const original = await portfolioId(page);
+  const symbol = "MSFT";
+  const base = "/api/v2/portfolios";
+  expect((await page.request.get("/api/v1/auth/csrf")).status()).toBe(204);
+  const csrf = (await page.context().cookies()).find(({ name }) => name === "bj_csrf");
+  expect(csrf).toBeDefined();
+  const headers = { "X-CSRF-Token": csrf!.value };
+  async function create(name: string): Promise<string> {
+    const response = await page.request.post(base, {
+      headers: { ...headers, "Idempotency-Key": crypto.randomUUID() },
+      data: { name, description: "" },
+    });
+    expect(response.status()).toBe(201);
+    return (await response.json()).id;
+  }
+  async function fill(id: string, side: "buy" | "sell", quantity: string) {
+    const response = await page.request.post(`${base}/${id}/stock-trades`, {
+      headers,
+      data: {
+        symbol,
+        side,
+        quantity,
+        expected_exec_price: side === "buy" ? "102" : "100",
+        idempotency_key: crypto.randomUUID(),
+      },
+    });
+    expect(response.status(), await response.text()).toBe(201);
+  }
+  async function statement(id: string) {
+    const response = await page.request.get(`${base}/${id}`);
+    expect(response.status()).toBe(200);
+    return response.json();
+  }
+  const late = await create("After cutoff");
+  const closed = await create("Frozen before payment");
+  evidence("opening", email, symbol, original);
+  evidence("opening", email, symbol, closed);
+  await fill(original, "sell", "2");
+  await fill(late, "buy", "1");
+  const closure = await page.request.delete(`${base}/${closed}`, {
+    headers,
+    data: {
+      intent_key: crypto.randomUUID(),
+      confirmation_name: "Frozen before payment",
+      policy_version: "freeze_at_closure_v1",
+    },
+  });
+  expect(closure.status(), await closure.text()).toBe(200);
+
+  const before = await statement(original);
+  expect(before).toMatchObject({
+    valuation_complete: true,
+    holdings: [],
+    cash: "10200.00",
+    total_value: "10200.00",
+    total_pl: "200.00",
+  });
+  const lateBefore = await statement(late);
+  const paid = evidence("boundary", email, symbol, original);
+  expect(paid.originals).toHaveLength(1);
+  expect(cents(paid.originals[0].amount)).toBe(25n);
+  expect(paid.portfolios).toEqual([
+    { id: original, cash: "10200.25000000", closed: false, paid: 1 },
+    { id: late, cash: "9898.00000000", closed: false, paid: 0 },
+    { id: closed, cash: "10000.00000000", closed: true, paid: 0 },
+  ]);
+  expect(evidence("cycle", email, symbol, original)).toEqual(paid);
+
+  const after = await statement(original);
+  expect(after).toMatchObject({
+    valuation_complete: true,
+    cash: "10200.25",
+    total_value: "10200.25",
+    total_pl: "200.25",
+    total_pl_percent: "2.00",
+  });
+  expect((await statement(late)).cash).toBe(lateBefore.cash);
+  await page.goto(`/portfolios/${original}`);
+  const total = page.getByRole("region", { name: "Total portfolio value" });
+  await expect(total.getByRole("paragraph").filter({ hasText: /^\$10,200\.25$/ })).toBeVisible();
+  await expect(total).toContainText("+$200.25 (+2.00%)");
+  await expect(page.getByRole("region", { name: "Cash", exact: true })).toContainText("$10,200.25");
+
+  const path = `${base}/${original}/event-history?activity=dividend`;
+  const events = await (await page.request.get(path)).json();
+  expect(events.items).toHaveLength(1);
+  const [item] = events.items;
+  expect(item).toMatchObject({
+    kind: "dividend",
+    symbol,
+    eligible_quantity: "2.00000000",
+    rate: "0.12500000",
+    cash_delta: "0.25000000",
+  });
+  await page.goto(`/portfolios/${original}/history`);
+  await openEvent(page, "Dividend ·");
+  await expect(activity(page)).toContainText("USD 0.125 per share");
+  await expect(activity(page)).toContainText("+$0.25");
+  await expect(activity(page)).toContainText(item.payable_date);
+  await expect(activity(page).locator(`time[datetime="${item.cutoff}"]`)).toBeVisible();
+  await page.getByRole("combobox", { name: "History portfolio", exact: true }).selectOption(late);
+  await expect(page).toHaveURL(`/portfolios/${late}/history`);
+  await expect(activity(page)).toContainText("Buy");
+  await expect(activity(page).locator("summary").filter({ hasText: "Dividend ·" })).toHaveCount(0);
+  expect((await page.request.get(`${base}/${closed}/event-history`)).status()).toBe(404);
 });
 
 test("real restricted worker credits once and publishes uncertainty with no cash change", async ({

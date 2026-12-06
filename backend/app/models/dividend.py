@@ -35,6 +35,21 @@ def money(column: str, *, signed: bool = False) -> CheckConstraint:
     )
 
 
+class StockDividendLaunchPolicy(Base):
+    __tablename__ = "stock_dividend_launch_policy"
+    __table_args__ = (
+        CheckConstraint("singleton", name="singleton"),
+        CheckConstraint(
+            "isfinite(bound_at) AND launch_date=(bound_at AT TIME ZONE 'America/New_York')::date",
+            name="ny_date",
+        ),
+    )
+
+    singleton: Mapped[bool] = mapped_column(primary_key=True)
+    launch_date: Mapped[date] = mapped_column(Date)
+    bound_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class StockDividendPayment(Base):
     __tablename__ = "stock_dividend_payments"
     __table_args__ = (

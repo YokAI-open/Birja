@@ -18,6 +18,7 @@ from tests.test_portfolio_strategy_events import (
     closure_api,
     cycle,
     management_api,
+    revise_reviewed_strategy_event,
     strategy_books,
     strategy_events,
 )
@@ -107,11 +108,8 @@ async def test_negative_or_positive_correction_after_close_never_advances_origin
     before = await frozen(api, roots[0])
     assert await disposition(engine, work) == "recorded_before_closure"
     for rate in (Decimal(".75"), Decimal(".1")):
-        async with scheduler(engine) as db:
-            await actions.persist_action_batch(db, batch(replace(action, rate=rate)), admission)
-            derived = await actions.derive_dividend_entitlements(db, event)
-            assert [e.portfolio_id for e in derived] == [int(roots[1])]
-            await db.commit()
+        derived = await revise_reviewed_strategy_event(engine, replace(action, rate=rate), event)
+        assert [e.portfolio_id for e in derived] == [int(roots[1])]
         await cycle(engine)
         assert await frozen(api, roots[0]) == before
 
@@ -200,12 +198,8 @@ async def blocked(api, blocker, routine):
             await asyncio.sleep(0)
 
 
-async def revise_event(engine, action, admission, event, rate):
-    async with scheduler(engine) as db:
-        await actions.persist_action_batch(db, batch(replace(action, rate=rate)), admission)
-        rows = await actions.derive_dividend_entitlements(db, event)
-        await db.commit()
-        return rows
+async def revise_event(engine, action, event, rate):
+    return await revise_reviewed_strategy_event(engine, replace(action, rate=rate), event)
 
 
 @pytest.mark.parametrize("correction", [False, True])
@@ -217,7 +211,7 @@ async def test_selected_job_actual_lock_boundary_both_orders(
     work = await target(api, roots[0], event)
     if correction:
         await pay(engine, work)
-        await revise_event(engine, action, admission, event, Decimal(".75"))
+        await revise_event(engine, action, event, Decimal(".75"))
         work = await target(api, roots[0], event)
     pending = financial = None
     try:
@@ -314,14 +308,14 @@ async def test_held_negative_correction_and_later_split_never_resume_closed_book
     )
     assert spent.status_code == 201, spent.text
     assert (await ledger(api, roots[0]))[0][0] == Decimal(".10")
-    await revise_event(engine, action, admission, event, Decimal(".1"))
+    await revise_event(engine, action, event, Decimal(".1"))
     work = await target(api, roots[0], event)
     held = await pay(engine, work)
     assert held.outcome == "held_unaffordable"
     assert (await delete(api, roots[0], intent("Patient"))).status_code == 200
     before = await frozen(api, roots[0])
     assert await disposition(engine, work) == "recorded_before_closure"
-    await revise_event(engine, action, admission, event, Decimal(".75"))
+    await revise_event(engine, action, event, Decimal(".75"))
     await asyncio.gather(cycle(engine), cycle(engine))
     # Restore source certainty then execute a genuine split for active books.
     split = split_action(
@@ -330,7 +324,9 @@ async def test_held_negative_correction_and_later_split_never_resume_closed_book
         new_rate=Decimal(2),
     )
     async with scheduler(engine) as db:
-        await actions.persist_action_batch(db, batch(split), admission)
+        await actions.persist_action_batch(
+            db, batch(split), await actions._load_admission(db, "actions")
+        )
         applied = await actions.apply_due_actions(db, cid)
         assert len(applied) == 1
         await db.commit()
@@ -390,7 +386,7 @@ async def test_uncertain_hold_anchor_after_close_and_foreign_owner_continue(stra
                 {"p": int(roots[0])},
             )
         ).scalar_one()
-    await revise_event(engine, action, admission, event, None)
+    await revise_event(engine, action, event, None)
     assert (await delete(api, roots[0], intent("Patient"))).status_code == 200
     before = await frozen(api, roots[0])
     async with api.migrator.connect() as db:

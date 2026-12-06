@@ -7,7 +7,11 @@ services:
   postgres:
     # Run the entrypoint as70: existing UID999 data must fail, never auto-chown.
     user: "70:70"
-    image: cgr.dev/chainguard/postgres@sha256:adbf3d8db097696ed6e997b108b51393786be999c04d543502f8959e1bafa8de
+    image: birja-postgres:18.7-openssl-4.0.4-r0
+    pull_policy: never
+    build:
+      context: ./deploy/datastores
+      target: postgres
     environment:
       PGDATA: /var/lib/postgresql/18/docker
       POSTGRES_USER: birja_test
@@ -24,7 +28,11 @@ services:
       retries: 30
 
   redis:
-    image: cgr.dev/chainguard/redis@sha256:26bb2dd4412f902f3decd44fba5dfaef4360d97004d44f6cff7f28d6aba19c48
+    image: birja-redis:8.10.3-openssl-4.0.4-r0
+    pull_policy: never
+    build:
+      context: ./deploy/datastores
+      target: redis
     command: ["--requirepass", "test", "--maxmemory", "64mb", "--maxmemory-policy", "noeviction"]
     tmpfs:
       - /data:uid=65532,gid=65532,mode=0750

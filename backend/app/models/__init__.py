@@ -10,7 +10,11 @@ from app.models.corporate_action import (
     StockOwnershipMovement,
     StockSplitApplication,
 )
-from app.models.dividend import StockDividendDecision, StockDividendPayment
+from app.models.dividend import (
+    StockDividendDecision,
+    StockDividendLaunchPolicy,
+    StockDividendPayment,
+)
 from app.models.portfolio_creation import PortfolioCreation, PortfolioInitialization
 from app.models.portfolio_daily_value import PortfolioDailyValue
 from app.models.portfolio_lifecycle import PortfolioClosureIntent, PortfolioLifecycleClosure
@@ -42,6 +46,7 @@ __all__ = [
     "PortfolioInitialization",
     "StockDividendPayment",
     "StockDividendDecision",
+    "StockDividendLaunchPolicy",
     "StockFillFacts",
     "StockStatusEvidence",
     "Account",

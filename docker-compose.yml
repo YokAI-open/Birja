@@ -13,7 +13,11 @@ services:
   postgres:
     # Run the entrypoint as70: existing UID999 data must fail, never auto-chown.
     user: "70:70"
-    image: cgr.dev/chainguard/postgres@sha256:adbf3d8db097696ed6e997b108b51393786be999c04d543502f8959e1bafa8de
+    image: birja-postgres:18.7-openssl-4.0.4-r0
+    pull_policy: never
+    build:
+      context: ./deploy/datastores
+      target: postgres
     restart: unless-stopped
     environment:
       PGDATA: /var/lib/postgresql/18/docker
@@ -30,7 +34,11 @@ services:
       retries: 20
 
   redis:
-    image: cgr.dev/chainguard/redis@sha256:26bb2dd4412f902f3decd44fba5dfaef4360d97004d44f6cff7f28d6aba19c48
+    image: birja-redis:8.10.3-openssl-4.0.4-r0
+    pull_policy: never
+    build:
+      context: ./deploy/datastores
+      target: redis
     restart: unless-stopped
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?set it in .env (cp .env.example .env)}
@@ -147,6 +155,8 @@ services:
       STOCK_ACTIONS_SEGMENT_DAYS: ${STOCK_ACTIONS_SEGMENT_DAYS:-31}
       STOCK_ACTIONS_FUTURE_DAYS: ${STOCK_ACTIONS_FUTURE_DAYS:-90}
       STOCK_ACTIONS_COVERAGE_START: ${STOCK_ACTIONS_COVERAGE_START:-}
+      STOCK_DIVIDEND_LAUNCH_DATE: ${STOCK_DIVIDEND_LAUNCH_DATE:-}
+      STOCK_DIVIDEND_POSTING_ENABLED: ${STOCK_DIVIDEND_POSTING_ENABLED:-false}
       STOCK_ACCOUNT_REQUESTS_PER_MINUTE: ${STOCK_ACCOUNT_REQUESTS_PER_MINUTE:-20}
     depends_on:
       backend:

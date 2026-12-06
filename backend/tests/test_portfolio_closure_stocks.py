@@ -32,6 +32,7 @@ async def test_sold_out_multiple_stocks_successive_public_sibling_splits(strateg
     from app.services import corporate_actions as actions
     from app.services.corporate_action_rules import CutoffEvidence
     from app.services.stock_ownership import assert_ownership_consistent, reconstruct_stock_quantity
+    from tests.dividend_fixtures import complete_featured_dividend_fixture
     from tests.portfolio_closure_fixtures import (
         frozen_financial_snapshot,
         seed_public_stock_positions,
@@ -67,6 +68,17 @@ async def test_sold_out_multiple_stocks_successive_public_sibling_splits(strateg
             (api.uid, roots[1], 5, 50),
         ],
     )
+    # These synthetic pre-cutoff movements were added after the initial
+    # dividend snapshot. Prove the new owners before authorizing a sale.
+    async with scheduler(engine) as db:
+        entitlements = await actions.derive_dividend_entitlements(db, event_id)
+        assert any(
+            item.portfolio_id == int(zero)
+            and item.eligible_quantity == Decimal(1)
+            and item.state == "eligible"
+            for item in entitlements
+        )
+        await db.commit()
     sold = await trade(api, roots[0], stock=True, side="sell", quantity="2")
     assert sold.status_code == 201, sold.text
     zero_sale = await trade(api, zero, stock=True, side="sell", quantity="1")
@@ -131,6 +143,8 @@ async def test_sold_out_multiple_stocks_successive_public_sibling_splits(strateg
             applied = await actions.apply_due_actions(db, cid)
             assert len(applied) == len(previous) + 1
             await db.commit()
+        async with engine.begin() as conn:
+            await complete_featured_dividend_fixture(conn, event_id)
         async with scheduler(engine) as db:
             assert await actions.apply_due_actions(db, cid) == applied
             state, _ = await assert_ownership_consistent(db, cid)

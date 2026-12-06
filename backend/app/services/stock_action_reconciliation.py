@@ -263,6 +263,11 @@ async def reconcile(
             exchange = (await _mapping(db, request.coin_id)).listing_exchange
         action = _action(revision)
         if request.decision != "confirm_no_effect":
+            if action.dividend_evidence_ref is not None and (
+                action.dividend_evidence_valid_until is None
+                or not now < evidence.review_valid_until <= action.dividend_evidence_valid_until
+            ):
+                raise ValueError("dividend evidence unavailable")
             classified = classify_action(action, catalog_symbol=catalog_symbol)
             cutoff = dividend_cutoff(
                 action,

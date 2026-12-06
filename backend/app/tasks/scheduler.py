@@ -433,7 +433,6 @@ async def amain(stop: asyncio.Event | None = None) -> None:
 
             background_checks.append((halt_cycle, DUE_CHECK_SECONDS))
         if settings.stock_actions_enabled:
-            from app.tasks.dividends import DividendCursor, run_dividend_cycle
             from app.tasks.stock_actions import run_stock_action_cycle
 
             key, secret = settings.alpaca_api_key, settings.alpaca_secret_key
@@ -464,6 +463,9 @@ async def amain(stop: asyncio.Event | None = None) -> None:
                     return CycleResult("source_error")
 
             loops.append((action_cycle, settings.stock_actions_poll_interval_seconds))
+        if settings.stock_actions_enabled and settings.stock_dividend_posting_enabled:
+            from app.tasks.dividends import DividendCursor, run_dividend_cycle
+
             dividend_cursor = DividendCursor()
 
             async def dividend_cycle() -> CycleResult:

@@ -28,7 +28,6 @@ r = f.r
 PROJECT = "birja-ops-test"
 PG_OLD = "postgres:18.6-trixie@sha256:bd5dfa494a5a259704365813dbfa5fa6b3e69be7348d43b547f540c730478583"
 REDIS_OLD = "redis:8.8.4-trixie@sha256:a008e2cb5579f3616b29bd9e9913a25f16ec09ae2f56ddab524664663b581228"
-REDIS_NEW = "cgr.dev/chainguard/redis@sha256:26bb2dd4412f902f3decd44fba5dfaef4360d97004d44f6cff7f28d6aba19c48"
 
 
 def call(argv, data=None, ok=True, timeout=180, env=None):
@@ -390,6 +389,8 @@ def _integration(archive=None, *, current0014):
             "deploy/datastore-bindings.py",
             "deploy/configure-db.sh",
             "deploy/provision-db-tls.sh",
+            "deploy/datastores/Dockerfile",
+            "deploy/datastores/build.sh",
             "docker-compose.prod.yml",
             "deploy/db-security.compose.yml",
         ]
@@ -455,6 +456,7 @@ def _integration(archive=None, *, current0014):
                     ('MIGRATOR' if 'BIRJA_MIGRATOR_CONTEXT' in match[0] else 'RUNTIME') +
                     '_IMAGE:?authenticated image required}\n', text)
                 assert count == 3
+            (tooling / name).parent.mkdir(parents=True, exist_ok=True)
             (tooling / name).write_text(text)
         for name in ("check-nginx-config.sh", "install-nginx.sh", "cloudflare-ips.sh"):
             (tooling / "deploy" / name).write_text(

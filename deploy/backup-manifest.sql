@@ -72,3 +72,10 @@ STOCK_INVALID */
 -- It appends every owned root, terminal journal boundary and nullable global
 -- digest marker to the immutable projections, and adds complete fixed routine,
 -- trigger, role/ACL and sequence inventories.0015/16 are migration_only.
+
+/* DIVIDEND_LAUNCH_POLICY
+ 'dividend_launch_policy',(SELECT json_build_object(
+ 'launch_date',to_char(launch_date,'YYYY-MM-DD'),
+ 'bound_at',to_char(bound_at,'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))
+ FROM stock_dividend_launch_policy),
+DIVIDEND_LAUNCH_POLICY */

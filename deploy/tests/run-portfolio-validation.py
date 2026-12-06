@@ -20,12 +20,14 @@ import stat
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
+from runpy import run_path
 
 ROOT = Path(__file__).resolve().parents[2]
 ARCHIVE = Path("/tmp/birja-phase14-proof/recovery.tar.gz")
 PHASE15_ARCHIVE = Path("/tmp/birja-phase15-proof/recovery.tar.gz")
 PHASE21_ARCHIVE = Path("/tmp/birja-backup-test-phase21-proof/recovery.tar.gz")
 PHASE24_ARCHIVE = Path("/tmp/birja-backup-test-phase24-proof/recovery.tar.gz")
+PHASE27_ARCHIVE = Path("/tmp/birja-backup-test-phase27-proof/recovery.tar.gz")
 PHASE14_SHA256 = "1a41c8b9a55986998e46ea6341dfea93dd2b7c8da0e0428af08251d21d6b742f"
 PRESERVED_ARCHIVE = Path("/tmp/birja-phase13-proof/recovery.tar.gz")
 PRESERVED_SHA256 = "6fb79a45ddcb10725b18fc756e71bd555c827a6e61a5a4a0bd2d183096114b92"
@@ -35,14 +37,14 @@ SUCCESSOR_STAGES = ("image-transition", "retained-roundtrip", "current0027-cold"
                     "roles", "tls-upgraded", "tls-fresh", "selected-rollback")
 SUCCESSOR_PROFILE = "deploy-recovery-v8"
 DAILY_VALUE_STAGES = (*SUCCESSOR_STAGES[:2], "current0028-cold", *SUCCESSOR_STAGES[3:])
-DAILY_VALUE_PREDECESSOR_BINDING = "portfolio0027-image-binding.json"
+DIVIDEND_LAUNCH_STAGES = (*SUCCESSOR_STAGES[:2], "current0029-cold", *SUCCESSOR_STAGES[3:])
+PREDECESSOR_LANES = {24: "portfolio0027", 27: "portfolio0028"}
 SUCCESSORS = {
     21: (SUCCESSOR_PROFILE, 7, "0027", SUCCESSOR_STAGES),
     24: ("deploy-recovery-v9", 8, "0028", DAILY_VALUE_STAGES),
+    27: ("deploy-recovery-v10", 9, "0029", DIVIDEND_LAUNCH_STAGES),
 }
 STACK = ["docker", "compose", "--env-file", "/dev/null", "-f", "docker-compose.test.yml"]
-PG = "cgr.dev/chainguard/postgres@sha256:adbf3d8db097696ed6e997b108b51393786be999c04d543502f8959e1bafa8de"
-REDIS = "cgr.dev/chainguard/redis@sha256:26bb2dd4412f902f3decd44fba5dfaef4360d97004d44f6cff7f28d6aba19c48"
 SCANNER = "aquasec/trivy@sha256:2e6c00d711ab4ae41d8a30c2c1fd3bd3b62704c177bb120f95012e939edfb3df"
 RESTIC_SHA256 = "20d4142678d0d95ec11a4759def1b73fd9190abc9ca19e4b62d067c0b387e639"
 SOURCE_SCOPES = ("backend", "frontend", "deploy", "nginx", ".github", "CLAUDE.md",
@@ -81,9 +83,9 @@ def environment():
 
 
 def archive_for_phase(phase=14):
-    if type(phase) is not int or phase not in {14, 15, 21, 24}:
+    if type(phase) is not int or phase not in {14, 15, 21, 24, 27}:
         raise ValueError("explicit finite qualification phase required")
-    return {14: ARCHIVE, 15: PHASE15_ARCHIVE, 21: PHASE21_ARCHIVE, 24: PHASE24_ARCHIVE}[phase]
+    return {14: ARCHIVE, 15: PHASE15_ARCHIVE, 21: PHASE21_ARCHIVE, 24: PHASE24_ARCHIVE, 27: PHASE27_ARCHIVE}[phase]
 
 
 def validate_selection(suite, phase=14):
@@ -91,7 +93,7 @@ def validate_selection(suite, phase=14):
     if suite not in {"all-security", "recovery", "recovery-current", "recovery-successor"}:
         raise ValueError("explicit qualification suite required")
     if (phase in SUCCESSORS) != (suite == "recovery-successor"):
-        raise ValueError("successor recovery requires explicit phase21 or phase24 and recovery-successor")
+        raise ValueError("successor recovery requires explicit phase21, phase24 or phase27 and recovery-successor")
     if suite == "recovery-current" and phase != 15:
         raise ValueError("current-only recovery requires explicit phase15")
     return archive
@@ -135,7 +137,7 @@ def preflight(suite, *, phase=14, run=subprocess.run, fixture_tail=True):
             len(fixture["manifest"]["tables"]), len(fixture["manifest"]["identity_state"])) != (3, "0023", 31, 24):
         raise ValueError("exact current31/24 fixture profile required")
     prior = preserved_archive()
-    prior14 = preserved_phase14_archive() if phase in {15, 24} else None
+    prior14 = preserved_phase14_archive() if phase in {15, 24, 27} else None
     if suite != "all-security" and (archive.parent.is_symlink() or archive.parent.exists()):
         raise ValueError("exclusive new recovery archive directory must be absent")
     if fixture_tail:
@@ -166,11 +168,12 @@ def security_commands():
                                  ("runtime", "birja-backend-runtime:ci", "backend"),
                                  ("toolchain", "birja-node-toolchain:ci", "frontend")):
         commands.append((".", ["docker", "build", "--target", target, "-t", tag, context]))
-    commands += [(".", ["docker", "pull", "--platform", "linux/amd64", image]) for image in (PG, REDIS, SCANNER)]
+    commands += [(".", ["docker", "pull", "--platform", "linux/amd64", SCANNER])]
     commands += [(".", ["docker", "run", "--rm", "--network", "host", "birja-backend-test:ci", "pytest", "tests/test_smoke.py", "-q"]),
                  (".", ["python3", "deploy/scan-images.py", "--output", "image-reports",
                         "--runtime", "birja-backend-runtime:ci", "--builder", "birja-backend-test:ci",
-                        "--postgres", PG, "--redis", REDIS, "--node", "birja-node-toolchain:ci"])]
+                        "--postgres", "birja-postgres:18.7-openssl-4.0.4-r0",
+                        "--redis", "birja-redis:8.10.3-openssl-4.0.4-r0", "--node", "birja-node-toolchain:ci"])]
     # The CI image/ops contract gates remain part of the whole security graph.
     commands[-1:-1] = [(".", ["python3", "deploy/tests/" + name + ".py"]) for name in (
         "test-image-contracts", "test-ci-ops", "test-portfolio-browser-contracts",
@@ -196,13 +199,14 @@ def execute_security(run=subprocess.run):
     if existing.stdout.strip():
         raise ValueError("refuse preexisting test stack")
     try:
-        run(STACK + ["up", "-d", "--wait"], cwd=ROOT, env=env, check=True)
+        run(["bash", "deploy/datastores/build.sh"], cwd=ROOT, env=env, check=True)
+        run(STACK + ["up", "--no-build", "-d", "--wait"], cwd=ROOT, env=env, check=True)
         for directory, argv in security_commands():
             if security_sources() != frozen:
                 raise ValueError("security campaign source changed")
             if argv[:2] == ["python3", "deploy/scan-images.py"]:
                 argv = argv.copy()
-                for flag in ("--runtime", "--builder", "--node"):
+                for flag in ("--runtime", "--builder", "--postgres", "--redis", "--node"):
                     index = argv.index(flag) + 1
                     argv[index] = run(["docker", "image", "inspect", argv[index], "--format", "{{.Id}}"],
                         cwd=ROOT, env=env, capture_output=True, check=True).stdout.decode().strip()
@@ -319,7 +323,10 @@ def security_sources():
 def campaign_files(recovery, *, successor=False, phase=21):
     version = SUCCESSORS[phase][1] if successor else 4
     payload = getattr(recovery, "PORTFOLIO_PAYLOAD_V" + str(version))
-    return recovery.CORE + recovery.UNITS + payload
+    files = recovery.CORE + recovery.UNITS + payload
+    if successor and phase == 27:
+        files.append(recovery.SUCCESSOR_COMPOSE)
+    return files
 
 
 def campaign_sources(ops, *, successor=False, phase=21):
@@ -409,6 +416,8 @@ def authenticate(ops, archive, expected, source, image_records=None, *, successo
         profile = SUCCESSORS[phase][:3] if successor else ("deploy-recovery-v5", 4, "0024")
         if (inventory.get("recovery_profile"), payload.get("version"), payload.get("revision")) != profile:
             raise ValueError("current campaign requires successor inventory")
+        if successor and phase == 27 and not ops.r.successor_postgres(inventory):
+            raise ValueError("Phase 27 requires the exact patched PostgreSQL restore image")
         for name in campaign_files(ops.r, successor=successor, phase=phase):
             if retained.extractfile(name).read() != (ROOT / name).read_bytes():
                 raise ValueError("packaged/current source substitution")
@@ -498,16 +507,89 @@ def recovery_operations(ops, archive, expected):
     }
 
 
+def dividend_replay(ops, archive):
+    # Use the same checked release's installed producer/verifier for the
+    # paid original and correction. The owned test stack is independent
+    # of the preceding encrypted cutover probe.
+    env = environment()
+    with ops.installed_recovery(archive) as installed:
+        rendered = subprocess.check_output(
+            STACK + ["config", "--format", "json"], cwd=ROOT, env=env, timeout=30,
+        )
+        config = json.loads(rendered)
+        config.pop("name", None)
+        # Rendered Compose retains the original explicit default network name.
+        # Give the unique project a new bridge for its loopback publications.
+        config["networks"] = {"default": {}}
+        approved_images = run_path(ROOT / "deploy/datastore-bindings.py")["images"]()
+        for service in ("postgres", "redis"):
+            definition = config["services"][service]
+            image = subprocess.check_output(
+                ["docker", "image", "inspect", "--platform", "linux/amd64", "--format", "{{.Id}}", definition["image"]],
+                env=env, text=True, timeout=30,
+            ).strip()
+            if image != approved_images[service]:
+                raise ValueError("exact dividend recovery release image required")
+            definition["image"] = image
+            definition.pop("build", None)
+            [port] = definition["ports"]
+            if port["host_ip"] != "127.0.0.1":
+                raise ValueError("isolated dividend recovery requires loopback ports")
+            port["published"] = "0"
+        spec = installed.root / "dividend-replay-compose.json"
+        spec.write_text(json.dumps(config))
+        spec.chmod(0o600)
+        project = "birja-dividend-recovery-" + installed.root.name.rsplit("-", 1)[-1].lower()
+        stack = ["docker", "compose", "--env-file", "/dev/null", "-p", project, "-f", str(spec)]
+        if subprocess.check_output(stack + ["ps", "-aq"], cwd=ROOT, env=env, timeout=30).strip():
+            raise ValueError("owned dividend recovery project must be absent")
+        for kind in ("network", "volume"):
+            if subprocess.check_output(
+                ["docker", kind, "ls", "-q", "--filter", f"label=com.docker.compose.project={project}"],
+                cwd=ROOT, env=env, timeout=30,
+            ).strip():
+                raise ValueError("owned dividend recovery project resources must be absent")
+        try:
+            subprocess.run(stack + ["up", "-d", "--wait"], cwd=ROOT, env=env, check=True, timeout=300)
+
+            def port(service, target):
+                value = subprocess.check_output(
+                    stack + ["port", service, target], cwd=ROOT, env=env, timeout=30,
+                ).decode().strip()
+                if not re.fullmatch(r"127\.0\.0\.1:[1-9][0-9]{0,4}", value):
+                    raise ValueError("exact dividend recovery loopback address required")
+                return value
+
+            postgres = port("postgres", "5432")
+            redis = port("redis", "6379")
+            subprocess.run(
+                [str(ROOT / "backend/.venv/bin/python"), "-m", "pytest", "-q",
+                 "tests/test_dividend_launch_recovery.py"],
+                cwd=ROOT / "backend", env={
+                    **env,
+                    "TEST_DATABASE_URL": f"postgresql+asyncpg://birja_test:test@{postgres}/birja_test",
+                    "TEST_REDIS_URL": f"redis://:test@{redis}/0",
+                    "BIRJA_DIVIDEND_TEST_RECOVERY_ROOT": str(installed.release),
+                    "BIRJA_DIVIDEND_TEST_PROJECT": project,
+                    "BIRJA_DIVIDEND_TEST_COMPOSE": str(spec),
+                },
+                check=True, timeout=300,
+            )
+        finally:
+            subprocess.run(stack + ["down", "-v"], cwd=ROOT, env=env, check=True, timeout=120)
+    print("dividend_launch_restored_replay_exact=true", flush=True)
+
+
 def successor_recovery_operations(ops, archive, expected, *, phase=21):
     smoke = load("portfolio-smoke")
     profile, _, revision, _ = SUCCESSORS[phase]
 
     def catalog(lane, *, requires=(), authority=False):
         if lane in {"cold", "upgraded", "rollback"}:
-            if phase == 24:
-                with tempfile.TemporaryDirectory(prefix="birja-retained0027-build-") as tmp:
+            if phase in PREDECESSOR_LANES:
+                with tempfile.TemporaryDirectory(prefix="birja-retained-predecessor-build-") as tmp:
                     ops.portfolio_sources().build_retained_image(
-                        Path(tmp) / "source", archive=archive, archive_sha=expected, lane="portfolio0027",
+                        Path(tmp) / "source", archive=archive, archive_sha=expected, lane=PREDECESSOR_LANES[phase],
                     )
             else:
                 smoke.build_current_runtime(
@@ -517,7 +599,7 @@ def successor_recovery_operations(ops, archive, expected, *, phase=21):
         result = subprocess.run(
             ["bash", str(ROOT / "deploy/tests/test-stock-catalog-finance-recovery.sh"),
              "--lane", lane, "--archive", str(archive), "--sha256", expected,
-             *(["--revision", revision] if phase == 24 else [])],
+             *(["--revision", revision] if phase in PREDECESSOR_LANES else [])],
             cwd=ROOT, env=environment(), capture_output=True, timeout=900,
         )
         if result.returncode:
@@ -533,6 +615,17 @@ def successor_recovery_operations(ops, archive, expected, *, phase=21):
             if len(reports) != 1 or "catalog_runtime_verified_tls=true" not in output:
                 raise ValueError("missing measured restricted TLS authority: " + lane)
             return json.loads(reports[0])
+
+    def cold():
+        result = catalog(
+            "cold", requires=(f"cold_encrypted_{revision}_exact=true fresh_restore_server=true",
+                              *(("daily_value_upgrade_empty=true", "daily_value_capture_exact=true",
+                                 "daily_value_restored_owner_reads_exact=true") if phase in PREDECESSOR_LANES else ())),
+            authority=True,
+        )
+        if phase == 27:
+            dividend_replay(ops, archive)
+        return result
 
     def retained():
         ops.roundtrip(archive)
@@ -557,17 +650,13 @@ def successor_recovery_operations(ops, archive, expected, *, phase=21):
             "prewrite_predecessor_restarted=true original_volume_and_ledger_exact=true",
             f"postwrite_{revision}_restarted=true candidate_volume_and_receipts_exact=true predecessor_on_{revision}_refused=true",
             *(("daily_value_predecessor_refused=true",) if phase == 24 else ()),
+            *(("dividend_launch_predecessor_refused=true",) if phase == 27 else ()),
         ))
 
     return {
         "image-transition": ops.image_transition,
         "retained-roundtrip": retained,
-        "current" + revision + "-cold": lambda: catalog(
-            "cold", requires=(f"cold_encrypted_{revision}_exact=true fresh_restore_server=true",
-                              *(("daily_value_upgrade_empty=true", "daily_value_capture_exact=true",
-                                 "daily_value_restored_owner_reads_exact=true") if phase == 24 else ())),
-            authority=True,
-        ),
+        "current" + revision + "-cold": cold,
         "roles": roles,
         "tls-upgraded": lambda: tls(False),
         "tls-fresh": lambda: tls(True),
@@ -596,7 +685,7 @@ def execute_recovery(*, phase=14, suite="recovery"):
     successor = suite == "recovery-successor"
     identity = successor_source_identity(ops.portfolio_sources()) if successor else None
     prior_archive = preserved_archive()
-    prior14 = preserved_phase14_archive() if phase in {15, 21, 24} else None
+    prior14 = preserved_phase14_archive() if phase in {15, 21, 24, 27} else None
     # Exclusive directory ownership prevents silently reusing an earlier run.
     archive.parent.mkdir(mode=0o700)
     ops.r.private(archive.parent, True)
@@ -634,7 +723,7 @@ def execute_recovery(*, phase=14, suite="recovery"):
     def guard():
         if preserved_archive() != prior_archive:
             raise ValueError("preserved archive presence changed")
-        if phase in {15, 21, 24} and preserved_phase14_archive() != prior14:
+        if phase in {15, 21, 24, 27} and preserved_phase14_archive() != prior14:
             raise ValueError("preserved Phase14 archive presence changed")
         if successor:
             authenticate(ops, archive, expected, source, image_records, successor_identity=identity, phase=phase)
@@ -657,10 +746,11 @@ def execute_recovery(*, phase=14, suite="recovery"):
             execute_stages(selected, guard, stages=stages)
         else:
             status["authority"] = execute_current_stage(selected, guard)
-        if phase == 24:
-            predecessor_digest = image_records.get(DAILY_VALUE_PREDECESSOR_BINDING)
+        if phase in PREDECESSOR_LANES:
+            lane = PREDECESSOR_LANES[phase]
+            predecessor_digest = image_records.get(lane + "-image-binding.json")
             if predecessor_digest is None:
-                raise ValueError("authenticated 0027 predecessor image record required")
+                raise ValueError("authenticated predecessor image record required: " + lane)
             status["predecessor_image_sha256"] = predecessor_digest
         status["ok"] = True
         status["stages"] = dict.fromkeys(stages, "passed-authenticated")
@@ -696,9 +786,10 @@ def verify_successor_receipt(archive, tested_source, *, phase=21):
     image = json.loads(ops.r.private(archive.parent / ("current" + revision + "-image-binding.json")).read_text())
     if receipt.get("current_image") != image:
         raise ValueError("receipt does not match the authenticated current successor image")
-    if phase == 24:
-        record = archive.parent / DAILY_VALUE_PREDECESSOR_BINDING
-        pinned = ops.portfolio_sources().PORTFOLIO0027
+    if phase in PREDECESSOR_LANES:
+        lane = PREDECESSOR_LANES[phase]
+        record = archive.parent / (lane + "-image-binding.json")
+        pinned = getattr(ops.portfolio_sources(), lane.upper())
         record_data = ops.r.private(record).read_bytes()
         retained_image = json.loads(record_data)
         require_successor_image(retained_image, {
@@ -706,7 +797,7 @@ def verify_successor_receipt(archive, tested_source, *, phase=21):
             "context_sha256": pinned["archive_sha256"],
         })
         if receipt.get("predecessor_image_sha256") != hashlib.sha256(record_data).hexdigest():
-            raise ValueError("receipt does not match the authenticated 0027 predecessor image")
+            raise ValueError("receipt does not match the authenticated " + lane[-4:] + " predecessor image")
     ops.r.bundle_verify(archive, expected, required_profile=profile)
     authenticate(ops, archive, expected, campaign_sources(ops, successor=True, phase=phase),
                  successor_identity=identity, phase=phase)
@@ -715,7 +806,7 @@ def verify_successor_receipt(archive, tested_source, *, phase=21):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("--phase", type=int, choices=[14, 15, 21, 24], default=14)
+    parser.add_argument("--phase", type=int, choices=[14, 15, 21, 24, 27], default=14)
     parser.add_argument("--suite", required=True,
                         choices=["all-security", "recovery", "recovery-current", "recovery-successor"])
     mode = parser.add_mutually_exclusive_group()

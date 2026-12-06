@@ -1,5 +1,85 @@
 # Birja production runbook
 
+## Dividend launch schema 0029
+
+Select the `deploy-recovery-v10` archive with payload 9 from the successful
+CI run for the exact release. Verify the archive and seven-stage receipt with
+`run-portfolio-validation.py --phase 27 --suite recovery-successor
+--verify-successor-receipt TESTED_SHA` in the matching checkout. Keep the
+released 0028 source, its v9/payload 8 archive and its retained rollback tools
+available. Preserve the observed original volume identities. Take and
+independently restore the fresh recovery point required by the existing
+selected-datastore procedure.
+
+Current 0029 delivery uses the patched v10 variant with
+`postgres_profile: postgres-18.7-openssl-4.0.4-r0`. The archive's
+`registry_reference`, `registry_index_digest` and
+`images/platform-manifest.json` identify the upstream PostgreSQL base.
+Its `platform_manifest_digest` and `image_id` identify the PostgreSQL
+image built from the reviewed datastore recipe. Authenticate both inputs
+with the sealed archive verifier. Historical v10 receipts retain their
+original image profile and can be verified with the matching checkout.
+
+Prepare the patched PostgreSQL 18.7 and Redis 8.10.3 images using Docker's
+containerd image store. The retained build checks the exact Linux amd64
+manifest IDs before any writer stops. For the released 0028 predecessor,
+the preflight checks the live image IDs and the HBA policy from its
+previous sealed bundle. The post-start check requires the selected new
+images and the current sealed HBA policy.
+
+Stage the 0029 deployment with `STOCK_DIVIDEND_POSTING_ENABLED=false` in the
+protected scheduler configuration at `/etc/birja/prod.env`. Keep the old 0028
+scheduler fenced while the retained deploy migrates the selected candidate.
+The deploy guard checks the rendered scheduler flag before preparing the
+release. On 0029 it uses the built scheduler image and the scheduler's
+verified-TLS login to check the protected policy before any writer starts.
+A non-staged flag, mismatched bound date or failed readback refuses startup.
+Confirm `/usr/local/sbin/birja-deploy --dividend-status` reports revision
+`0029`, status `disabled` and `posting_enabled: false` on the running
+candidate. An unbound date is normal for initial staging.
+
+After staging, complete the reviewed live recovery and input qualification
+for both featured and catalog dividends. Keep posting off throughout testing
+and as long as any activation input is pending. Activation is an approved
+operation under the existing host operation lock, with the rollout receipt
+binding the selected source, runtime, routing and restored recovery points.
+
+- Confirm the actual New York civil day with
+  `TZ=America/New_York date +%F`. Use that value for the first binding.
+  If a binding already exists, resume on its recorded date. The authenticated
+  migrator verifies the first date against the database clock and refuses
+  replacement of an existing date.
+- With the same retained base Compose, role/TLS overlay, selected-volume
+  overlay and private environment as the guarded deployment, run the
+  migration service with
+  `--profile migrate run --rm --no-deps -T --entrypoint python migrate
+  -m app.tasks.stock_dividend_activation --bind --launch-date YYYY-MM-DD`.
+  Verify the result is `bound` with both dates equal to the selected date.
+  Keep the root-owned environment file private. Never pass a database
+  credential on the command line.
+- Prepare an atomic edit to that environment with the identical
+  `STOCK_DIVIDEND_LAUNCH_DATE` and `STOCK_DIVIDEND_POSTING_ENABLED=true`.
+  Using the same retained Compose routing and sealed image, check a
+  scheduler one-off with
+  `run --rm --no-deps -T --entrypoint python scheduler
+  -m app.tasks.stock_dividend_activation --check`. It must report `ready`
+  with matching dates before recreating only the scheduler through the
+  same selected definition. Recheck `--dividend-status` on the running
+  scheduler and verify fresh recovery. Record the first eligible due item
+  from read-only ledger and History evidence as specified by Phase 27.
+- If activation stops after successful binding, leave or return posting off
+  until verification resumes. Use the same stored date on retry. To pause
+  later, set the flag false and recreate the scheduler with the same bound
+  date, routing and tested source. Verify the running status is `disabled`.
+
+Before the first 0029 writer starts, separately verified and approved original
+0028 routing and its own sealed source/tools remain the recovery path. After
+the first writer starts, retain the actual 0029 volumes, launch binding and
+ledger and recover with tested 0029 source, posting off, and a fresh verified
+restore. 0028 scheduler source is incompatible with 0029. The 0029 deployment
+guard does not undo migrations, switch to original volumes or erase a bound
+launch date. Resume verified activation after recovering the candidate.
+
 ## Daily portfolio value schema 0028 recovery
 
 Select the `deploy-recovery-v9` archive with payload 8 from the successful
@@ -198,9 +278,15 @@ DEPLOY_REF=v0.1.0 /srv/birja/deploy/deploy.sh     # a tag, branch or SHA
 
 Run as root. The script fetches and checks out the ref, then prepares everything before changing anything live: it builds the backend image, builds the frontend into a new release directory (not yet served) and tests the repo's nginx config offline (`check-nginx-config.sh`). Only when all of that passes does it go live: start postgres and redis, run migrations, start the new backend, switch the `current` link, install the nginx config and run the health check. Finally it records the deploy in `/var/lib/birja/deploys.log`.
 
-The frontend is built from a clean `git archive` copy in a root-only temp dir, in the Node container as uid 1000 with `npm ci --ignore-scripts` (no dependency lifecycle scripts run; none are needed for this lockfile), and only regular files from `dist/` are copied into the release by root. `/srv/birja/frontend` is not written by the build.
+The frontend is built from a clean `git archive` copy in a root-only temp
+directory. The verified Node toolchain runs as UID 1000 and installs from
+the frozen pnpm lockfile with `pnpm install --frozen-lockfile --ignore-scripts`.
+Root copies only regular files from `dist/` into the release directory.
 
-A failure during preparation (npm, image build, nginx config) leaves the running backend, schema, served frontend and nginx config untouched; only the checkout has moved, and `--rollback` (or a fixed re-deploy) puts it back.
+Preparation checks the frontend build, selected images and nginx config
+before it reaches the live services. If preparation fails, the current
+services keep running. Use `--rollback` or rerun deploy with a fixed ref
+to restore the checkout.
 
 If the checked-out ref changes `deploy/deploy.sh`, the script logs `deploy.sh changed in <ref>; re-running the new version` and re-runs the new version once for the same commit (still holding the deploy lock), so a release is always deployed with its own deploy logic; tested offline by `deploy/tests/test-reexec.sh`.
 

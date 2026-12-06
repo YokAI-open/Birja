@@ -16,6 +16,7 @@ if not re.fullmatch(r"birja-(?:test|p14-15(?:-[a-z0-9]+)?|p14-16-preflight|p15-0
     raise ValueError("explicit owned or authenticated campaign test project required")
 compose = ["docker", "compose", "--env-file", "/dev/null", "-p", project,
            "-f", str(root / "docker-compose.test.yml")]
+datastores = ["bash", "deploy/datastores/build.sh"]
 env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG") if key in os.environ}
 env.update(ENV="test", PRICE_SOURCE="fake", EMAIL_BACKEND="console",
            DATABASE_URL="postgresql+asyncpg://birja_test:test@127.0.0.1:55432/birja_test",
@@ -28,7 +29,7 @@ def output(argv):
     return subprocess.check_output(argv, cwd=root, env=env, text=True, timeout=30)
 
 
-def validate_stack(identities):
+def validate_stack(identities, image_ids):
     expected = json.loads(output(compose + ["config", "--format", "json"]))["services"]
     assert set(expected) == {"postgres", "redis"}
     rows = json.loads(output(["docker", "inspect", *identities]))
@@ -45,8 +46,8 @@ def validate_stack(identities):
         assert row["State"]["Status"] == "running"
         assert row["State"].get("Health", {}).get("Status") == "healthy"
         image = expected[service]["image"]
-        assert "@sha256:" in image and row["Config"]["Image"] == image
-        assert row["Image"] == output(["docker", "image", "inspect", image, "--format", "{{.Id}}"]).strip()
+        assert row["Config"]["Image"] == image
+        assert row["Image"] == image_ids[service], "Refuse a different datastore image"
         ports = {str(port["target"]) + "/" + port["protocol"]:
                  [{"HostIp": port["host_ip"], "HostPort": str(port["published"])}]
                  for port in expected[service]["ports"]}
@@ -67,11 +68,18 @@ if owns_stack:
                    "label=com.docker.compose.project=" + project]).strip():
             raise ValueError("refuse orphaned caller resources before acquiring stack ownership")
 try:
+    try:
+        verified = output(datastores + ["--verify"])
+    except subprocess.CalledProcessError:
+        if not owns_stack:
+            raise
+        subprocess.run(datastores, cwd=root, env=env, check=True, timeout=300)
+        verified = output(datastores + ["--verify"])
+    image_ids = dict(line.split() for line in verified.splitlines())
     if owns_stack:
-        subprocess.run(compose + ["up", "-d", "--wait"], cwd=root, env=env, check=True, timeout=120)
-        validate_stack(output(compose + ["ps", "--all", "-q"]).splitlines())
-    else:
-        validate_stack(existing)
+        subprocess.run(compose + ["up", "--no-build", "-d", "--wait"], cwd=root, env=env, check=True, timeout=120)
+        existing = output(compose + ["ps", "--all", "-q"]).splitlines()
+    validate_stack(existing, image_ids)
     print(f"test-db-config owns_stack={str(owns_stack).lower()}", flush=True)
     print(f"test-db-config fixture setup: {time.monotonic() - started:.3f}s", flush=True)
     tests_started = time.monotonic()

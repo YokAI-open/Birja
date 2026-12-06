@@ -39,6 +39,13 @@ git -C "$APP_DIR" checkout -q --detach "$PORTFOLIO_TESTED"
 BIRJA_TESTED_SOURCE=$PORTFOLIO_TESTED
 git -C "$APP_DIR" branch -f main "$PORTFOLIO_TESTED"
 export BIRJA_TEST_CALLS="$TMP/calls"
+mkdir "$BIRJA_RETAINED_DIR/deploy/datastores"
+cat > "$BIRJA_RETAINED_DIR/deploy/datastores/build.sh" <<'DATASTORES'
+#!/bin/bash
+set -eu
+[ "$*" = '--require-manifest' ]
+printf 'build-datastores %s\n' "$*" >> "$BIRJA_TEST_CALLS"
+DATASTORES
 cat > "$BIRJA_RETAINED_DIR/deploy/configure-db.sh" <<'CONFIGURE'
 #!/bin/sh
 set -eu
@@ -55,9 +62,19 @@ maybe_reexec() { :; }
 app_services() { echo 'backend scheduler'; }
 dc() {
   event "dc $*"
-  if [ "$1" = exec ]; then printf '%s\n' "${CANDIDATE_DB_REVISION:-0028}"; fi
+  case "$1 $2" in
+    "exec -T") printf '%s\n' "${CANDIDATE_DB_REVISION:-0028}" ;;
+    "config --format")
+      printf '{"services":{"scheduler":{"environment":{"STOCK_DIVIDEND_POSTING_ENABLED":"%s"}}}}\n' "${FIXTURE_DIVIDEND_POSTING:-false}" ;;
+    "run --rm")
+      if [ "${FIXTURE_DIVIDEND_READBACK:-staged}" = staged ]; then
+        printf '%s\n' '{"status":"disabled","revision":"0029","configured_date":null,"bound_date":null,"posting_enabled":false}'
+      else
+        printf '%s\n' '{"status":"ready","revision":"0029","configured_date":"2026-12-05","bound_date":"2026-12-05","posting_enabled":true}'
+      fi ;;
+  esac
 }
-bindings() { event bindings; }
+bindings() { event "bindings $*"; }
 build_frontend_release() { event build; RELEASE_DIR=$WEB_ROOT/releases/good; }
 swap_current() { event swap; }
 health_check() { event health; }
@@ -79,6 +96,15 @@ run_case() {
     grep -q 'application_schema_incompatible=true' "$TMP/output"
     [ ! -s "$TMP/calls" ]
     [ "$before" = "$(sha256sum "$DEPLOY_LOG"; if [ -e "$PENDING_MARK" ]; then sha256sum "$PENDING_MARK"; fi)" ]
+  elif [ "$want" = posting-refused ]; then
+    [ "$rc" != 0 ] || { echo "FAIL started with a non-staged dividend configuration"; return 1; }
+    grep -q 'dividend_posting_stage_required=true' "$TMP/output"
+    ! grep -Eq '^dc (stop|up|build)|^configure-db |^record$' "$TMP/calls"
+  elif [ "$want" = readback-refused ]; then
+    [ "$rc" != 0 ] || { echo "FAIL started with an active dividend readback"; return 1; }
+    grep -q '^dividend_activation_check_failed=true$' "$TMP/output"
+    grep -q '^dc run --rm --no-deps -T --entrypoint python scheduler -m app.tasks.stock_dividend_activation --check$' "$TMP/calls"
+    ! grep -Eq '^dc up -d --wait --remove-orphans|^record$' "$TMP/calls"
   elif [ "$want" = migration-refused ]; then
     [ "$rc" != 0 ] || { echo "FAIL started writer with an incompatible migrated revision"; return 1; }
     grep -q 'application_schema_incompatible=true' "$TMP/output"
@@ -99,10 +125,13 @@ run_case() {
 import sys
 from pathlib import Path
 calls = Path(sys.argv[1]).read_text().splitlines()
+build = calls.index('build-datastores --require-manifest')
 stop = calls.index('dc stop backend scheduler')
+datastores = calls.index('dc up -d --wait postgres redis')
+checked = calls.index('bindings --check-running', datastores)
 configure = next(i for i, line in enumerate(calls) if line.startswith('configure-db '))
 start = calls.index('dc up -d --wait --remove-orphans backend scheduler')
-assert stop < configure < start, calls
+assert build < stop < datastores < checked < configure < start, calls
 for probe in (i for i, line in enumerate(calls) if line.startswith('dc exec -T postgres ')):
     assert configure < probe < start, calls
 ORDER
@@ -324,12 +353,13 @@ run_case deploy 0028 "$RETAINED_0027" no refuse
 # The 0028 candidate permits migration from its qualified 0027 predecessor.
 # Its app/scheduler can start only once the selected database reaches 0028.
 git -C "$APP_DIR" checkout -q --detach "$NYSE_TESTED"
+RETAINED_0028=ad67c345da074258e3907082331c44721bece68a
 for name in backend/alembic/sql/0028_portfolio_daily_values.sql backend/alembic/versions/0028_portfolio_daily_values.py \
   backend/app/db/{dev_bootstrap,portfolio_bootstrap,portfolio_migrate,schema_contract}.py \
   backend/app/models/{__init__,portfolio_daily_value}.py \
   backend/app/{schemas,services,tasks}/portfolio_daily_values.py deploy/db/bootstrap-roles.sql; do
   mkdir -p "$APP_DIR/$(dirname "$name")"
-  cp "$HERE/../../$name" "$APP_DIR/$name"
+  git -C "$HERE/../.." show "$RETAINED_0028:$name" > "$APP_DIR/$name"
   git -C "$APP_DIR" add "$name"
 done
 git -C "$APP_DIR" -c user.name=Test -c user.email=test@example.invalid commit -q -m daily-value-tested
@@ -357,3 +387,66 @@ for name in backend/alembic/sql/0028_portfolio_daily_values.sql \
   run_case deploy 0027 "$BIRJA_TESTED_SOURCE" no refuse
   run_case rollback 0028 main yes refuse
 done
+
+# 0029 stages only from the reviewed 0028 or current 0029 database, and the
+# older scheduler cannot start against the new authority.
+git -C "$APP_DIR" checkout -q --detach "$DAILY_TESTED"
+git -C "$HERE/../.." archive HEAD backend deploy/db/bootstrap-roles.sql \
+  deploy/tests/portfolio-{closure-recovery,execution}-fixture.py | tar -xf - -C "$APP_DIR"
+git -C "$APP_DIR" add backend deploy/db/bootstrap-roles.sql deploy/tests/portfolio-{closure-recovery,execution}-fixture.py
+git -C "$APP_DIR" -c user.name=Test -c user.email=test@example.invalid commit -q -m dividend-launch-tested
+DIVIDEND_TESTED=$(git -C "$APP_DIR" rev-parse HEAD)
+cp "$HERE/../backup-snapshot.py" "$BIRJA_RETAINED_DIR/deploy/backup-snapshot.py"
+BIRJA_TESTED_SOURCE=$DIVIDEND_TESTED
+run_case deploy 0027 "$DIVIDEND_TESTED" no refuse
+CANDIDATE_DB_REVISION=0029 run_case deploy 0028 "$DIVIDEND_TESTED" no pass
+CANDIDATE_DB_REVISION=0029 run_case deploy 0029 "$DIVIDEND_TESTED" no pass
+CANDIDATE_DB_REVISION=0028 run_case deploy 0028 "$DIVIDEND_TESTED" no migration-refused
+FIXTURE_DIVIDEND_POSTING=true run_case deploy 0028 "$DIVIDEND_TESTED" no posting-refused
+CANDIDATE_DB_REVISION=0029 FIXTURE_DIVIDEND_READBACK=ready run_case deploy 0028 "$DIVIDEND_TESTED" no readback-refused
+run_case rollback 0028 main yes refuse
+run_case rollback 0029 main yes pass
+run_case rollback 0029 main no refuse
+for name in backend/alembic/sql/0029_stock_dividend_launch.sql \
+  backend/app/tasks/stock_dividend_activation.py; do
+  git -C "$APP_DIR" checkout -q --detach "$DIVIDEND_TESTED"
+  printf '\n# altered synthetic contract\n' >> "$APP_DIR/$name"
+  git -C "$APP_DIR" add "$name"
+  git -C "$APP_DIR" -c user.name=Test -c user.email=test@example.invalid commit -q -m dividend-launch-corrupt
+  BIRJA_TESTED_SOURCE=$(git -C "$APP_DIR" rev-parse HEAD)
+  run_case deploy 0028 "$BIRJA_TESTED_SOURCE" no refuse
+done
+
+# Status accepts only the completed source, selected binding and image.
+(
+  git -C "$APP_DIR" checkout -q --detach "$DIVIDEND_TESTED"
+  BIRJA_TESTED_SOURCE=$DIVIDEND_TESTED
+  rm -f -- "$PENDING_MARK"
+  printf '%s %s good main\n' '2026-12-05T00:00:00Z' "$DIVIDEND_TESTED" > "$DEPLOY_LOG"
+  bindings() { [ "$*" = --check-running ] && [ "${BINDINGS_CURRENT:-yes}" = yes ]; }
+  dc() {
+    case "$*" in
+      'ps -q scheduler') printf '%064d\n' 0 ;;
+      'config --images scheduler') echo birja-fixture-scheduler ;;
+      'exec -T scheduler python -m app.tasks.stock_dividend_activation --check')
+        printf '%s\n' '{"status":"ready","revision":"0029","configured_date":"2026-12-05","bound_date":"2026-12-05","posting_enabled":true}' ;;
+      *) return 1 ;;
+    esac
+  }
+  docker() {
+    case "$1 $2" in
+      'image inspect') printf 'sha256:%064d\n' 1 ;;
+      'inspect --type') printf 'sha256:%064d\n' "${LIVE_IMAGE_NUMBER:-1}" ;;
+      *) return 1 ;;
+    esac
+  }
+  check_running_dividends | grep -q '"status": "ready"'
+  if LIVE_IMAGE_NUMBER=2 check_running_dividends; then exit 1; fi
+  if BINDINGS_CURRENT=no check_running_dividends; then exit 1; fi
+  touch "$PENDING_MARK"
+  if check_running_dividends; then exit 1; fi
+  rm -f -- "$PENDING_MARK"
+  printf '%s %s good main\n' '2026-12-05T00:00:00Z' "$DAILY_TESTED" > "$DEPLOY_LOG"
+  if check_running_dividends; then exit 1; fi
+  echo 'ok running dividend readiness verifies source, binding and scheduler image'
+)
