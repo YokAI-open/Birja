@@ -69,6 +69,12 @@ async def bond_publisher(
 ) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     # The configured engine already passed the repository disposable-stack guard.
     async with engine.begin() as conn:
+        owner = await conn.scalar(
+            text("SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'public'")
+        )
+        assert owner in {"birja_migrator", "birja_test", "pg_database_owner"}
+        if owner != "pg_database_owner":
+            await conn.execute(text("ALTER SCHEMA public OWNER TO pg_database_owner"))
         await conn.execute(text("TRUNCATE bond_fill_facts, bond_issues, bond_input_versions"))
     migrator = create_async_engine(migration_url())
     try:
@@ -77,6 +83,10 @@ async def bond_publisher(
         await migrator.dispose()
         async with engine.begin() as conn:
             await conn.execute(text("TRUNCATE bond_fill_facts, bond_issues, bond_input_versions"))
+            if owner == "birja_migrator":
+                await conn.execute(text("ALTER SCHEMA public OWNER TO birja_migrator"))
+            elif owner == "birja_test":
+                await conn.execute(text("ALTER SCHEMA public OWNER TO birja_test"))
 
 
 async def publish_fixture(

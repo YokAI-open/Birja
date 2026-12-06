@@ -17,22 +17,19 @@ from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
 import httpx
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, Field
 from pydantic_core import to_jsonable_python
 
-from app.services.accounts import STARTING_CASH
 from app.services.bond_qualification import (
-    CurveObservation,
-    FreshnessPolicy,
-    IssueTerms,
-    Qualification,
-    qualify_issue,
+    BENCHMARK_URLS,
+    EvidenceModel,
+    HttpsReference,
+    ReplayIssue,
+    qualify_replay_issue,
 )
+from app.services.bond_qualification import terms_revision as terms_revision
 
 SourceId = Literal["fiscal_data_v2", "fiscal_data_legacy", "treasury_cmt", "treasury_hqm_eom"]
-Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
-HttpsReference = Annotated[str, Field(pattern=r"^https://[^\s]+$", max_length=1024)]
-Label = Annotated[str, Field(min_length=1, max_length=512)]
 _API = "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/"
 _MAX_INPUT_BYTES = 1024 * 1024
 _MAX_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -64,13 +61,13 @@ ENDPOINTS = (
     Endpoint("fiscal_data_legacy", f"{_API}auctions_query", "application/json", "json"),
     Endpoint(
         "treasury_cmt",
-        "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml",
+        BENCHMARK_URLS["treasury_cmt"],
         "application/xml",
         "xml",
     ),
     Endpoint(
         "treasury_hqm_eom",
-        "https://home.treasury.gov/system/files/226/hqmeom_24_28.xls",
+        BENCHMARK_URLS["treasury_hqm_eom"],
         "application/vnd.ms-excel",
         "xls",
     ),
@@ -82,10 +79,6 @@ class EvidenceError(ValueError):
         super().__init__(reason)
         self.reason = reason
         self.retry_after = retry_after
-
-
-class EvidenceModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
 
 class CollectionGrant(EvidenceModel):
@@ -101,23 +94,6 @@ class CollectionReview(EvidenceModel):
     treasury_identifier: Annotated[str, Field(pattern=r"^[A-Z0-9]{9}$")]
     grants: Annotated[tuple[CollectionGrant, ...], Field(min_length=4, max_length=4)]
     treasury_cmt_month: str | None = None
-
-
-class SourceReference(EvidenceModel):
-    publisher: Label
-    source_url: HttpsReference
-    source_version: Label
-    sha256: Digest
-    locator: Label
-    scope_reference: HttpsReference
-
-
-class ReplayIssue(EvidenceModel):
-    terms: IssueTerms
-    terms_sources: Annotated[tuple[SourceReference, ...], Field(min_length=1, max_length=8)]
-    observation: CurveObservation
-    benchmark: SourceReference
-    policy: FreshnessPolicy
 
 
 class ReplayInput(EvidenceModel):
@@ -145,7 +121,7 @@ def _refuse_noninteger(value: str) -> object:
     raise EvidenceError("invalid_input")
 
 
-def _read_input(path: Path) -> bytes:
+def read_evidence_json(path: Path) -> bytes:
     with path.open("rb") as stream:
         content = stream.read(_MAX_INPUT_BYTES + 1)
     if len(content) > _MAX_INPUT_BYTES:
@@ -159,49 +135,18 @@ def _read_input(path: Path) -> bytes:
     return content
 
 
-def terms_revision(item: ReplayIssue) -> str:
-    """Bind the normalized contract and its reviewed source locators."""
-    data = item.model_dump(mode="json", include={"terms", "terms_sources"})
-    data["terms"].pop("review")
-    data["terms"].pop("terms_revision")
-    return sha256(_json_text(data).encode()).hexdigest()
-
-
 def _utc(value: datetime) -> bool:
     return value.utcoffset() == timedelta(0)
 
 
-def _quote(item: ReplayIssue, as_of: datetime) -> Qualification:
-    quote_source = next(
-        (
-            endpoint
-            for endpoint in ENDPOINTS[2:]
-            if endpoint.source_id == item.observation.source_id
-        ),
-        None,
-    )
-    if item.terms.terms_revision != terms_revision(item):
-        return Qualification("terms_revision_mismatch")
-    if (
-        quote_source is None
-        or item.benchmark.source_url.split("?", 1)[0] != quote_source.url
-        or item.benchmark.source_version != item.observation.source_version
-        or item.benchmark.sha256 != item.observation.digest
-    ):
-        return Qualification("benchmark_mismatch")
-    return qualify_issue(
-        item.terms, item.observation, item.policy, as_of=as_of, starting_cash=STARTING_CASH
-    )
-
-
 def replay(path: Path, as_of: datetime) -> tuple[bool, dict[str, object]]:
-    content = _read_input(path)
+    content = read_evidence_json(path)
     bundle = ReplayInput.model_validate_json(content)
     if not _utc(bundle.as_of) or not _utc(as_of) or as_of != bundle.as_of:
         raise EvidenceError("as_of_mismatch")
     if {item.terms.cohort for item in bundle.issues} != {"treasury", "corporate"}:
         raise EvidenceError("both_cohorts_required")
-    results = [_quote(item, as_of) for item in bundle.issues]
+    results = [qualify_replay_issue(item, as_of) for item in bundle.issues]
     complete = all(result.allowed for result in results)
     return complete, {
         "schema_version": 1,
@@ -326,7 +271,7 @@ async def _fetch(
 
 
 async def collect(review_path: Path, output_dir: Path) -> tuple[bool, dict[str, object]]:
-    review = CollectionReview.model_validate_json(_read_input(review_path))
+    review = CollectionReview.model_validate_json(read_evidence_json(review_path))
     now = datetime.now(UTC)
     grants = _review_scope(review, now)
     month_start = now.astimezone(_EASTERN).date().replace(day=1)

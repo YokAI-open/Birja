@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import json
 import re
 from calendar import monthrange
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
-from typing import Literal
+from hashlib import sha256
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.services.accounts import STARTING_CASH
 from app.services.trade_math import Q2
 
 Cohort = Literal["treasury", "corporate"]
@@ -23,6 +28,17 @@ _HALF_YEAR = Decimal("0.5")
 _DECIMAL_CONTEXT = Context(prec=64, rounding=ROUND_HALF_EVEN)
 _COHORT_SOURCES = {"treasury": "treasury_cmt", "corporate": "treasury_hqm_eom"}
 _PRICE_USES = frozenset({"collection", "display", "derivation", "retention"})
+_CMT_URL = "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml"
+_HQM_URL = "https://home.treasury.gov/system/files/226/hqmeom_24_28.xls"
+BENCHMARK_URLS = {"treasury_cmt": _CMT_URL, "treasury_hqm_eom": _HQM_URL}
+
+Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+HttpsReference = Annotated[str, Field(pattern=r"^https://[^\s]+$", max_length=1024)]
+Label = Annotated[str, Field(min_length=1, max_length=512)]
+
+
+class EvidenceModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
 
 class BondRefused(ValueError):
@@ -583,3 +599,45 @@ def qualify_issue(
         calendar_version=policy.calendar_version,
     )
     return Qualification("qualified", price, evidence)
+
+
+class SourceReference(EvidenceModel):
+    publisher: Label
+    source_url: HttpsReference
+    source_version: Label
+    sha256: Digest
+    locator: Label
+    scope_reference: HttpsReference
+
+
+class ReplayIssue(EvidenceModel):
+    terms: IssueTerms
+    terms_sources: Annotated[tuple[SourceReference, ...], Field(min_length=1, max_length=8)]
+    observation: CurveObservation
+    benchmark: SourceReference
+    policy: FreshnessPolicy
+
+
+def terms_revision(item: ReplayIssue) -> str:
+    """Bind the normalized contract and its reviewed source locators."""
+    data = item.model_dump(mode="json", include={"terms", "terms_sources"})
+    data["terms"].pop("review")
+    data["terms"].pop("terms_revision")
+    return sha256(json.dumps(data, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
+
+
+def qualify_replay_issue(item: ReplayIssue, as_of: datetime) -> Qualification:
+    """Verify normalized provenance before evaluating one archived or live model input."""
+    quote_source = BENCHMARK_URLS.get(item.observation.source_id)
+    if item.terms.terms_revision != terms_revision(item):
+        return Qualification("terms_revision_mismatch")
+    if (
+        quote_source is None
+        or item.benchmark.source_url.split("?", 1)[0] != quote_source
+        or item.benchmark.source_version != item.observation.source_version
+        or item.benchmark.sha256 != item.observation.digest
+    ):
+        return Qualification("benchmark_mismatch")
+    return qualify_issue(
+        item.terms, item.observation, item.policy, as_of=as_of, starting_cash=STARTING_CASH
+    )
