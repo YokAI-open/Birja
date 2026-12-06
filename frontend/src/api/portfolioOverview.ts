@@ -21,7 +21,8 @@ export function parsePortfolioOverview(value: unknown): readonly PortfolioOvervi
       !stockRecord(entry) ||
       !stockExact(
         entry,
-        "id name description cash starting_cash total_value total_pl total_pl_percent cash_allocation_percent valuation_complete known_value unvalued_holding_count class_values class_allocation_percent valued_at prices_as_of fresh_seconds stale_seconds holdings",
+        "id name description cash starting_cash total_value total_pl total_pl_percent cash_allocation_percent valuation_complete known_value unvalued_holding_count class_values class_allocation_percent valued_at prices_as_of fresh_seconds stale_seconds holdings" +
+          (Object.hasOwn(entry, "unvalued_bond_count") ? " unvalued_bond_count" : ""),
       )
     )
       return invalid();

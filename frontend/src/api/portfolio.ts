@@ -58,6 +58,7 @@ export type Portfolio = {
   valuation_complete: boolean;
   known_value: string | null;
   unvalued_holding_count: number;
+  unvalued_bond_count?: number;
   class_values: { cash: string; stocks: string | null; crypto: string | null };
   class_allocation_percent: { cash: string | null; stocks: string | null; crypto: string | null };
   valued_at: string;
@@ -199,11 +200,13 @@ function isHolding(v: unknown): v is PortfolioHolding {
   return unpriced || (v.as_of === mark.event_at && v.average_cost !== null);
 }
 export function isPortfolio(v: unknown): v is Portfolio {
+  if (!stockRecord(v)) return false;
+  const hasBondCount = Object.hasOwn(v, "unvalued_bond_count");
   if (
-    !stockRecord(v) ||
     !stockExact(
       v,
-      "portfolio_id name cash starting_cash total_value total_pl total_pl_percent cash_allocation_percent valuation_complete known_value unvalued_holding_count class_values class_allocation_percent valued_at prices_as_of fresh_seconds stale_seconds holdings",
+      "portfolio_id name cash starting_cash total_value total_pl total_pl_percent cash_allocation_percent valuation_complete known_value unvalued_holding_count class_values class_allocation_percent valued_at prices_as_of fresh_seconds stale_seconds holdings" +
+        (hasBondCount ? " unvalued_bond_count" : ""),
     ) ||
     !isPortfolioId(v.portfolio_id) ||
     !isCanonicalPortfolioName(v.name) ||
@@ -216,6 +219,7 @@ export function isPortfolio(v: unknown): v is Portfolio {
     !nullable(v.cash_allocation_percent, allocation) ||
     typeof v.valuation_complete !== "boolean" ||
     !age(v.unvalued_holding_count) ||
+    (hasBondCount && !age(v.unvalued_bond_count)) ||
     !stockTimestamp(v.valued_at) ||
     !nullable(v.prices_as_of, stockTimestamp) ||
     !age(v.fresh_seconds) ||
@@ -235,7 +239,7 @@ export function isPortfolio(v: unknown): v is Portfolio {
   )
     return false;
   const p = v as unknown as Portfolio;
-  const unvalued = p.holdings.filter((h) => h.mid === null).length;
+  const unvalued = p.holdings.filter((h) => h.mid === null).length + (p.unvalued_bond_count ?? 0);
   if (
     new Set(p.holdings.map((h) => h.coin_id)).size !== p.holdings.length ||
     unvalued !== p.unvalued_holding_count ||
