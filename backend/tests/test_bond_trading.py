@@ -377,13 +377,17 @@ async def _funded_root(factory, owner, cash):
 
 
 async def _assert_single_funded_fill(factory, root, bond, other):
+    _, previous_holdings, previous_trade_count = await snapshot(factory, root)
     async with asyncio.timeout(15):
         results = await asyncio.gather(bond, other, return_exceptions=True)
     assert sum(isinstance(result, tuple) for result in results) == 1, results
-    refused = next(result for result in results if isinstance(result, TradeRefused))
-    assert refused.code == "insufficient_cash"
+    assert [r.code for r in results if isinstance(r, TradeRefused)] == ["insufficient_cash"], (
+        results
+    )
     cash, holdings, trade_count = await snapshot(factory, root)
-    assert cash >= 0 and len(holdings) == trade_count == 1
+    assert cash >= 0
+    assert len(holdings) == len(previous_holdings) + 1
+    assert trade_count == previous_trade_count + 1
 
 
 async def test_bond_and_catalog_stock_compete_on_shared_cash(
@@ -392,7 +396,8 @@ async def test_bond_and_catalog_stock_compete_on_shared_cash(
     market = catalog_market
     await asyncio.to_thread(run_test_migration, "head")
     await install_current_test_grants()
-    root = await _funded_root(finance_0026, market["u"], Decimal(105))
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    root = await _funded_root(factory, market["u"], Decimal(105))
     async with engine.begin() as conn:
         await conn.execute(text("ALTER SCHEMA public OWNER TO pg_database_owner"))
     migrator = create_async_engine(migration_url())
@@ -402,7 +407,7 @@ async def test_bond_and_catalog_stock_compete_on_shared_cash(
         await migrator.dispose()
     monkeypatch.setattr(bond_markets, "bond_clock", lambda: BOND_TEST_NOW)
     cfg = market["settings"]
-    _, order = await confirmed_request(finance_0026, root, TREASURY_KEY, cfg)
+    _, order = await confirmed_request(factory, root, TREASURY_KEY, cfg)
     stock = CatalogConfirmIn.model_validate(
         {
             "listing_version": str(market["listing"]),
@@ -414,12 +419,55 @@ async def test_bond_and_catalog_stock_compete_on_shared_cash(
     )
 
     async def place_catalog():
-        async with finance_0026() as db:
+        async with factory() as db:
             await db.execute(text("SET LOCAL ROLE birja_app"))
             return await stock_catalog_trading.execute(
                 db, portfolio=root, catalog_id=market["catalog"], order=stock, settings=cfg
             )
 
     await _assert_single_funded_fill(
-        finance_0026, root, submit(finance_0026, root, TREASURY_KEY, order, cfg), place_catalog()
+        factory, root, submit(factory, root, TREASURY_KEY, order, cfg), place_catalog()
     )
+
+
+async def test_unique_key_race_rolls_back_other_portfolio_and_receipt(
+    bond_book, settings, monkeypatch
+):
+    factory, (root, sibling, _), _ = bond_book
+    key = uuid4()
+    _, left = await confirmed_request(factory, root, TREASURY_KEY, settings, id_key=key)
+    _, right = await confirmed_request(
+        factory, sibling, CORPORATE_KEY, settings, face="2000", id_key=key
+    )
+    entered = asyncio.Barrier(2)
+    book = bond_trading._book
+
+    async def coordinated_book(*args):
+        await entered.wait()
+        return await book(*args)
+
+    monkeypatch.setattr(bond_trading, "_book", coordinated_book)
+    async with asyncio.timeout(15):
+        results = await asyncio.gather(
+            submit(factory, root, TREASURY_KEY, left, settings),
+            submit(factory, sibling, CORPORATE_KEY, right, settings),
+            return_exceptions=True,
+        )
+    assert sum(isinstance(result, tuple) for result in results) == 1, results
+    assert [r.code for r in results if isinstance(r, TradeRefused)] == ["idempotency_conflict"], (
+        results
+    )
+    original = next(result[0] for result in results if isinstance(result, tuple))
+    unaffected = sibling if original.portfolio_id == str(root.portfolio_id) else root
+    assert await snapshot(factory, unaffected) == (Decimal(10000), [], 0)
+
+
+async def test_expiry_after_deferred_constraints_rolls_back_fill(bond_book, settings, monkeypatch):
+    factory, (root, _, _), _ = bond_book
+    draft, order = await confirmed_request(factory, root, TREASURY_KEY, settings)
+    snapshots = iter((BOND_TEST_NOW, draft.valid_until))
+    monkeypatch.setattr(bond_markets, "bond_clock", lambda: next(snapshots))
+    with pytest.raises(TradeRefused) as refused:
+        await submit(factory, root, TREASURY_KEY, order, settings, restricted=True)
+    assert refused.value.code == "preview_expired"
+    assert await snapshot(factory, root) == (Decimal(10000), [], 0)
