@@ -215,21 +215,23 @@ async def list_event_history(
     )
     await validate_portfolio_read(db, portfolio)
     # Owner, asset and activity predicates run before the seek and lookahead.
-    trade_events = select(
-        Trade.created_at.label("recorded_at"),
-        literal(4).label("kind_rank"),
-        Trade.id.label("source_id"),
-    ).where(
-        Trade.user_id == user_id,
-        Trade.portfolio_id == portfolio_id,
-        true() if filters.activity in ("all", "buy", "sell") else false(),
+    trade_assets = ("crypto", "stock") if filters.asset == "all" else (filters.asset,)
+    trade_events = (
+        select(
+            Trade.created_at.label("recorded_at"),
+            literal(4).label("kind_rank"),
+            Trade.id.label("source_id"),
+        )
+        .join(Coin, Coin.id == Trade.coin_id)
+        .where(
+            Trade.user_id == user_id,
+            Trade.portfolio_id == portfolio_id,
+            Coin.asset_class.in_(trade_assets),
+            true() if filters.activity in ("all", "buy", "sell") else false(),
+        )
     )
     if filters.activity in ("buy", "sell"):
         trade_events = trade_events.where(Trade.side == filters.activity)
-    if filters.asset != "all":
-        trade_events = trade_events.join(Coin, Coin.id == Trade.coin_id).where(
-            Coin.asset_class == filters.asset
-        )
     include_dividends = (
         true() if filters.asset != "crypto" and filters.activity in ("all", "dividend") else false()
     )
