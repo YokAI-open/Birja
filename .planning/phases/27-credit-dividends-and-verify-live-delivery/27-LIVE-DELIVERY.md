@@ -1,7 +1,7 @@
 ---
 phase: 27
 plan: "06"
-status: image_remediation_locally_verified
+status: release_preparation
 updated: 2026-12-06
 ---
 
@@ -18,8 +18,8 @@ CI will verify the eventual PR and released source. [Candidate](27-CANDIDATE.md)
 
 | Condition | Status |
 |---|---|
-| Feature publication and PR | Owner approved push and PR. [PR #64](https://github.com/YokAI-open/Birja/pull/64) is open into `develop`. |
-| Required PR, release and main CI | The [initial run](https://github.com/YokAI-open/Birja/actions/runs/47568127097) passed browser and recovery checks. The [Docker compatibility run](https://github.com/YokAI-open/Birja/actions/runs/47629311747) passed frontend and the strict five-image scan. A backend fixture isolation fix awaits its hosted result. |
+| Feature publication and PR | [PR #64](https://github.com/YokAI-open/Birja/pull/64) merged into `develop` at `6425e4e`. |
+| Required PR, release and main CI | All six required checks passed on `2410299`. Release and main CI are pending. [CI run 47633857426](https://github.com/YokAI-open/Birja/actions/runs/47633857426) |
 | Selected production recovery and staged deployment | Pending a tested release and protected host readiness. The staged scheduler starts with posting disabled. |
 | Current featured and catalog qualification | Pending Phase 26 plan 06. The latest recorded attempt could not verify the same-date NYSE reference input. The existing active paper account check does not establish current coverage. |
 | Fixed New York launch date and first eligible payable | Pending production activation and observation. |
@@ -98,19 +98,33 @@ CI will verify the eventual PR and released source. [Candidate](27-CANDIDATE.md)
 - The closure privacy test now calls the current correction helper. The
   post-split ownership test records a fresh completed observation before
   comparing historical dividend quantities in pre-split units.
+- All 26 closure privacy cases and the corrected split regression passed.
+  Additional focused runs passed 204 stock/scheduler cases and 292 portfolio
+  cases alongside the one split fixture error corrected above.
+- The hosted recovery job verified the same archive across all seven
+  stages. Its SHA-256 is
+  `b68723c0b073774539032f514f6638158e147b359ab01bcf352f59f9f177f1e9`.
+  [Recovery job](https://github.com/YokAI-open/Birja/actions/runs/47633857426/job/146032328423)
+- The hosted backend passed 4,363 tests, with 93.07% overall coverage and
+  100% on the critical paths. The locked Python dependency audit passed.
+  [Backend job](https://github.com/YokAI-open/Birja/actions/runs/47633857426/job/146032328629)
 
 [Debug record](../../debug/pr64-container-scans.md) ·
 [Independent review](../../debug/pr64-container-review.md)
 
-## Resume boundary
+## Release order approved on December 6
 
-Verify all required checks on the current PR #64 head.
-Retain the release and archive identities. Recheck exact live source
-scope and official date-aligned inputs with the Phase 26 campaign.
-Bind the launch date only once the protected staged deployment and current
-source qualification pass. Reconcile a naturally due credit from read-only
-cash and private History evidence when eligible. Keep the specific missing
-condition pending until verified.
+The owner approved releasing and activating the single-user simulator
+before the independent live source campaign. Stage with posting off for
+the migration, then bind the actual New York date and enable posting
+after the protected recovery and scheduler readiness checks. The worker
+and database still require current source and eligibility proof for each
+payment. Expired authority and unverifiable events remain ineligible.
+
+Recheck current scope and date-aligned inputs after release. Report the
+first verified credit only after reconciling its private History entry
+and the correct portfolio's cash. Keep outstanding Phase 26 and 27
+acceptance items pending until verified.
 
 [Execution plan](27-06-PLAN.md) ·
 [Phase 26 live qualification](../26-restore-verified-dividend-coverage-and-eligibility/26-LIVE-QUALIFICATION.md)

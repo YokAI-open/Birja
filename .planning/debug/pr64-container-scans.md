@@ -1,5 +1,5 @@
 ---
-status: verifying
+status: resolved
 trigger: "обнови и реши оставшиеся проблемы"
 created: 2026-12-06
 updated: 2026-12-06
@@ -9,8 +9,9 @@ updated: 2026-12-06
 
 ## Current Focus
 
-- Hypothesis: Signed OpenSSL updates and a verified Node package manager clear the image scan while retaining the current datastore formats and old recovery archives.
-- Next action: Rerun required PR CI with the independently reviewed and locally verified image repair.
+- The updated OpenSSL packages and the verified pnpm toolchain passed the
+  hosted five-image scan. PostgreSQL restore, TLS and old-image rollback
+  passed on the same PR head.
 
 ## Symptoms
 
@@ -38,9 +39,14 @@ updated: 2026-12-06
 - timestamp: 2026-12-06T08:32:20Z
   observation: Explicit Docker manifest media types reproduce the exact PostgreSQL and Redis builds across the tested BuildKit exporters. Production and the hosted recovery job require usable local manifest IDs. The actual v0.10.0 predecessor images and sealed HBA passed the read-only transition guard on disposable volumes. The strict running check rejected them and refused a changed HBA. After replacement with the exact patched images, PostgreSQL's 0028 marker and Redis's persisted key survived. The launcher contract verified both writers stop before datastore replacement and start after the current-image check and migration.
 
+- timestamp: 2026-12-06T10:18:25Z
+  observation: Hosted CI on PR head 2410299 passed the five-image scan and all seven recovery stages. The recovery gate verified the same archive with SHA-256 b68723c0b073774539032f514f6638158e147b359ab01bcf352f59f9f177f1e9 and published the archive and its authenticated receipt.
+
 
 ## Resolution
 
 - root_cause: Pinned OpenSSL packages in the current images and the npm distribution's embedded tar library fail the current required scan.
 - fix: Upgrade the signed OpenSSL libraries, use the verified pnpm distribution with the equivalent frozen dependency graph, and bind the actual local datastore builds to their source and recovery paths.
-- verification: The five current images, patched archive restore, v0.10.0 transition and focused contracts pass locally. Independent review closed both blocking findings. Required PR CI remains pending.
+- verification: Local image, archive, transition and contract checks pass.
+  The hosted scan and full recovery receipts for the same PR head are
+  recorded in [CI run 47633857426](https://github.com/YokAI-open/Birja/actions/runs/47633857426).
