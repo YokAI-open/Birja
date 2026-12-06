@@ -25,7 +25,9 @@ def at_ny(day: date, hour: int = 17) -> datetime:
 
 def payment(year: int, month: int, day: int, *, delay: int = 0) -> CouponPayment:
     nominal = date(year, month, day)
-    return CouponPayment(nominal, nominal + timedelta(days=delay), at_ny(nominal - timedelta(days=5)))
+    return CouponPayment(
+        nominal, nominal + timedelta(days=delay), at_ny(nominal - timedelta(days=5))
+    )
 
 
 def issue(cohort: Cohort) -> IssueTerms:
@@ -145,7 +147,10 @@ def test_terms_refuse_unusable_contracts() -> None:
         (replace(terms, minimum_face=Decimal(0)), "invalid_face_lot"),
         (replace(terms, face_increment=Decimal("NaN")), "invalid_face_lot"),
         (replace(terms, schedule=terms.schedule[::-1]), "invalid_payment_schedule"),
-        (replace(terms, schedule=(terms.schedule[0], *terms.schedule[2:])), "invalid_payment_schedule"),
+        (
+            replace(terms, schedule=(terms.schedule[0], *terms.schedule[2:])),
+            "invalid_payment_schedule",
+        ),
     ):
         with pytest.raises(BondRefused, match=reason):
             validate_terms(invalid, as_of=AS_OF)
