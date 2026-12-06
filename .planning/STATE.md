@@ -2,18 +2,16 @@
 gsd_state_version: 1.0
 milestone: v1.7
 milestone_name: U.S. Bond Trading
-current_phase: 29
-current_phase_name: Trade bonds in existing portfolios
-status: ready_to_plan
-stopped_at: Phase 28 verified complete (2/2) — ready to plan Phase 29
-last_updated: 2026-12-06T20:00:41.632Z
-last_activity: 2026-12-06 -- Verified bond source qualification and closed Phase 28
+status: executing
+stopped_at: Phase 29 planning verified — ready to execute 8 plans
+last_updated: "2026-12-06T20:34:17.166Z"
+last_activity: 2026-12-06 -- Phase 29 planning complete
 progress:
   total_phases: 4
   completed_phases: 1
-  total_plans: 2
+  total_plans: 10
   completed_plans: 2
-  percent: 100
+  percent: 20
 ---
 
 # Project State
@@ -23,16 +21,16 @@ progress:
 Core value: Make a trade at a real, recent price and see its value and
 return to the cent. [Project](PROJECT.md)
 
-Current focus: Plan Phase 29 to trade qualified bonds using existing
-portfolios, starting with the Phase 28 source and price evidence.
+Current focus: Execute Phase 29 to add bond discovery, pricing and trades
+in existing portfolios using qualified inputs and exact shared cash.
 [Project](PROJECT.md#current-milestone-v17-us-bond-trading)
 
 ## Current Position
 
 Phase: 29 — Trade bonds in existing portfolios
-Plan: Not started
-Status: Ready to plan
-Last activity: 2026-12-06
+Plan: 0 of 8 complete. Start with 29-01.
+Status: Ready to execute
+Last activity: 2026-12-06 -- Phase 29 planning complete
 
 Progress: 1 of 4 phases complete.
 
@@ -114,5 +112,5 @@ December 5. That test used the previous release. [Renewal recheck](phases/26-res
 ## Session
 
 Last Date: 2026-12-06
-Stopped at: Phase 28 verified complete. Phase 29 planning is next.
-Resume file: ROADMAP.md#phase-29-trade-bonds-in-existing-portfolios
+Stopped at: Phase 29 plans passed independent review and are ready to execute.
+Resume file: phases/29-trade-bonds-in-existing-portfolios/29-01-PLAN.md

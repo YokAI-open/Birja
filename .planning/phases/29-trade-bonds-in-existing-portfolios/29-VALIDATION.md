@@ -40,6 +40,34 @@ first affected tests. Normal automated tests use no provider network and keep
 controlled market clocks in fixtures. Phase 28's archived clock is historical
 reproduction evidence and the candidate obtains its own admitted inputs.
 
+## Task map
+
+Each plan contains the exact automated command for its tasks. Run it after
+the task's test fixtures are in place and use the guarded resources above.
+
+| Task | Wave | Check |
+|---|---:|---|
+| 29-01-01 | 1 | Alembic head 0030 |
+| 29-01-02 | 1 | Guarded populated upgrade, fresh head and restricted grants |
+| 29-02-01 | 2 | Ordinary dev bootstrap, dividend/catalog authority and exact retained revisions |
+| 29-02-02 | 2 | 0030 migration, schema admission, closure and old revision checks |
+| 29-02-03 | 2 | Current-head strategy, dividend, split and scheduler checks |
+| 29-03-01 | 2 | Restricted per-issue publication, advisory lock and Phase 28 replay |
+| 29-03-02 | 2 | Signed-in discovery, calendar and source expiration |
+| 29-03-03 | 2 | Publisher CLI help and real publisher/readback tests |
+| 29-04-01 | 2 | Scoped valuation detail/overview and incomplete daily capture |
+| 29-04-02 | 2 | Mixed-ledger cursor and legacy History regression |
+| 29-05-01 | 3 | Legacy and optional bond-count Portfolio parser checks |
+| 29-05-02 | 3 | Portfolio detail and overview incomplete screens |
+| 29-06-01 | 3 | Decimal and lot math with Phase 28 regression |
+| 29-06-02 | 3 | App-role confirm, competing publisher, close and global key races |
+| 29-06-03 | 3 | Private API round trips, immutable receipt and 100% focused critical coverage |
+| 29-07-01 | 4 | Runtime client decoder, target epochs and typed hook |
+| 29-07-02 | 4 | Bonds Markets rows, source/availability and route handoff |
+| 29-07-03 | 4 | Route, preview/confirm, recovery and adjacent tickets |
+| 29-08-01 | 5 | Isolated runner contract and built browser journeys |
+| 29-08-02 | 5 | Critical coverage selector, guarded finance and candidate responsive evidence |
+
 ## Validation sign-off
 
 - [ ] Every task has an executable check with its prerequisite fixtures.
