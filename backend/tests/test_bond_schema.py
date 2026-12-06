@@ -23,6 +23,8 @@ from app.models.bond import BondFillFacts, BondInputVersion, BondIssue
 from app.models.price import Coin
 from app.models.trade import Holding, Trade
 from app.models.user import Account
+from app.tasks import stock_catalog_import
+from app.tasks import stock_dividend_activation as activation
 from tests.portfolio_fixtures import (
     economic_snapshot,
     seed_owned_crypto_trade,
@@ -34,6 +36,7 @@ from tests.test_migrations import (
     test_migration_url,
 )
 from tests.test_migrations import retained_migration_db as retained_migration_db
+from tests.test_stock_dividend_activation import settings as activation_settings
 
 
 async def _catalogue(conn: AsyncConnection) -> str:
@@ -74,14 +77,11 @@ async def test_bond_upgrade_preserves_populated_portfolio_and_launch_authority(
             world = await seed_portfolio_world(conn)
             await seed_owned_crypto_trade(conn, world, world.first)
             before = await economic_snapshot(conn)
-            launch = (
-                await conn.execute(
-                    text(
-                        "SELECT public.bind_stock_dividend_launch("
-                        "(clock_timestamp() AT TIME ZONE 'America/New_York')::date)"
-                    )
-                )
-            ).scalar_one()
+            today = await conn.scalar(
+                text("SELECT (clock_timestamp() AT TIME ZONE 'America/New_York')::date")
+            )
+            activation_0029 = await activation._bind_launch(conn, today)
+            assert activation_0029 == activation.DividendActivation("bound", "0029", today, today)
         await asyncio.to_thread(run_test_migration, "0030")
         async with migrator.connect() as conn:
             assert await require_migrator(conn) == "0030"
@@ -91,13 +91,19 @@ async def test_bond_upgrade_preserves_populated_portfolio_and_launch_authority(
             await install_runtime_grants_for_revision(conn, "0030")
             assert await economic_snapshot(conn) == before
             await conn.execute(text("SET LOCAL ROLE birja_scheduler"))
-            assert (
-                await conn.execute(
-                    text("SELECT launch_date FROM public.stock_dividend_launch_policy")
-                )
-            ).scalar_one() == launch
-        async with migrator.connect() as conn:
+            enabled = activation_settings(
+                stock_dividend_launch_date=today, stock_dividend_posting_enabled=True
+            )
+            assert await activation.read_activation(conn, enabled) == activation.DividendActivation(
+                "ready", "0030", today, today, True
+            )
+        async with migrator.begin() as conn:
             await _current_contract(conn)
+            assert await activation._bind_launch(conn, today) == activation.DividendActivation(
+                "bound", "0030", today, today
+            )
+            await stock_catalog_import._check_connection(conn, False)
+            await stock_catalog_import._check_connection(conn, False, for_finance=True)
         with pytest.raises(DBAPIError, match="bond issue requires bond registry coin"):
             async with migrator.begin() as conn:
                 await conn.execute(

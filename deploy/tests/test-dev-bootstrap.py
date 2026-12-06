@@ -84,13 +84,13 @@ def financial_program():
 import asyncio,os
 from decimal import Decimal as D
 import asyncpg
-from app.db.portfolio_bootstrap import PREFLIGHT_0029_SQL
+from app.db.portfolio_bootstrap import PREFLIGHT_0030_SQL
 async def main():
  c=await asyncpg.connect(os.environ['DATABASE_URL'].replace('postgresql+asyncpg://','postgresql://'))
  try:
   assert await c.fetchval("SELECT current_database()='birja' AND session_user='birja'")
-  assert await c.fetchval("SELECT version_num FROM alembic_version")=='0029'
-  await c.execute(PREFLIGHT_0029_SQL)
+  assert await c.fetchval("SELECT version_num FROM alembic_version")=='0030'
+  await c.execute(PREFLIGHT_0030_SQL)
   from app.db.schema_contract import require_schema, SchemaAdmissionError
   # Disposable administrative fixture only: retain the original custom-baseline
   # economic oracle without granting ordinary account INSERT or rewriting a baseline.
@@ -102,6 +102,11 @@ async def main():
   assert await c.fetchval("SELECT has_column_privilege(current_user,'stock_catalog_admissions','fields','SELECT')")
   assert not await c.fetchval("SELECT has_column_privilege(current_user,'stock_catalog_admissions','reference','SELECT')")
   assert not await c.fetchval("SELECT has_table_privilege(current_user,'stock_catalog_listings','INSERT,UPDATE,DELETE')")
+  for table in ('bond_issues','bond_input_versions'):
+   assert await c.fetchval("SELECT has_table_privilege(current_user,$1,'SELECT')",table)
+   assert not await c.fetchval("SELECT has_table_privilege(current_user,$1,'INSERT,UPDATE,DELETE')",table)
+  assert await c.fetchval("SELECT has_table_privilege(current_user,'bond_fill_facts','INSERT')")
+  assert not await c.fetchval("SELECT has_table_privilege(current_user,'bond_fill_facts','UPDATE,DELETE')")
   try:await c.execute("INSERT INTO accounts(user_id,cash,starting_cash) VALUES ($1,123.45,7777)",uid)
   except asyncpg.InsufficientPrivilegeError:pass
   else:raise AssertionError('ordinary account INSERT admitted')
@@ -131,7 +136,7 @@ async def main():
    for change,undo,reason in [
     ('GRANT CREATE ON SCHEMA public TO PUBLIC','REVOKE CREATE ON SCHEMA public FROM PUBLIC','Unsafe migration schema'),
     ('ALTER ROLE birja_app CREATEROLE','ALTER ROLE birja_app NOCREATEROLE','Unsafe migration schema'),
-    ("UPDATE alembic_version SET version_num='0018'","UPDATE alembic_version SET version_num='0029'",'migration_only')]:
+    ("UPDATE alembic_version SET version_num='0018'","UPDATE alembic_version SET version_num='0030'",'migration_only')]:
     await c.execute(change)
     try:
      async with e.connect() as x:
@@ -254,7 +259,7 @@ def main():
                         input=prefix + (ROOT / "deploy/db/bootstrap-roles.sql").read_text())
                 command(dc + ["run", "--rm", "--no-deps", "-T", "backend", "python", "-"], input=financial_program())
                 command(dc + ["run", "--rm", "--no-deps", "-T", "backend", "python", "-m", "app.db.dev_bootstrap", "--after-migrations"])
-                assert sql("SELECT version_num FROM alembic_version") == "0029"
+                assert sql("SELECT version_num FROM alembic_version") == "0030"
                 assert sql("SELECT cash||':'||starting_cash FROM accounts WHERE user_id=(SELECT id FROM users WHERE email='bootstrap@example.test')") == "124.45000000:7777.00000000"
                 if lane != "fresh":
                     assert sql("SELECT cash||':'||starting_cash FROM accounts WHERE user_id=(SELECT id FROM users WHERE email='retained@example.test')") == "321.12000000:8765.00000000"

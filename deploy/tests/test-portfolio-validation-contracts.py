@@ -564,11 +564,11 @@ class CurrentCampaign(unittest.TestCase):
     def test_dev_diagnostic_uses_current_schema_without_app_account_insert(self):
         module = runner.load('test-dev-bootstrap')
         code = module.financial_program()
-        compile(code, '<dev0029>', 'exec')
-        self.assertIn("version_num FROM alembic_version\")=='0029'", code)
-        self.assertIn("PREFLIGHT_0029_SQL", code)
+        compile(code, '<dev0030>', 'exec')
+        self.assertIn("version_num FROM alembic_version\")=='0030'", code)
+        self.assertIn("PREFLIGHT_0030_SQL", code)
         self.assertIn("version_num='0018'", code)
-        self.assertIn("version_num='0029'", code)
+        self.assertIn("version_num='0030'", code)
         self.assertIn("D('124.45')", code)
         self.assertIn('7777', code)
         self.assertLess(code.index('INSERT INTO accounts'), code.index('SET ROLE birja_app'))
@@ -593,7 +593,16 @@ class CurrentCampaign(unittest.TestCase):
                 value = b'restic 0.19.1 compiled with approved Go'
             return SimpleNamespace(stdout=value, stderr=b'')
         # Command doubles test dispatch/environment, not host tool installation.
-        # Real tool/checksum admission remains exercised by actual preflight.
+        # Actual preflight authenticates its own retained recovery source. Here
+        # assert the call without binding this command-double test to an archive.
+        original_load = runner.load
+        source_checks = []
+        recovery = SimpleNamespace(closure_source=source_checks.append)
+
+        def load(name):
+            if name == 'portfolio-smoke':
+                return SimpleNamespace(load_recovery=lambda: recovery)
+            return original_load(name)
         required = {ROOT / 'backend/.venv/bin' / name for name in ('pytest', 'ruff', 'mypy', 'pip-audit')}
         required |= {ROOT / 'frontend/node_modules/.bin' / name
                      for name in ('prettier', 'eslint', 'tsc', 'vitest', 'vite', 'playwright')}
@@ -606,7 +615,8 @@ class CurrentCampaign(unittest.TestCase):
             tools = Path(directory)
             for name in ('uv', 'node', 'python3', 'restic', 'nginx', 'docker'):
                 (tools / name).write_bytes(b'unit-test-tool')
-            with patch.object(runner.shutil, 'which', side_effect=lambda name, **kw: str(tools / name)), \
+            with patch.object(runner, 'load', side_effect=load), \
+                 patch.object(runner.shutil, 'which', side_effect=lambda name, **kw: str(tools / name)), \
                  patch.object(runner, 'RESTIC_SHA256', hashlib.sha256(b'unit-test-tool').hexdigest()), \
                  patch.object(Path, 'is_file', installed_file), patch.object(os, 'access', installed_access), \
                  patch.object(runner, 'PHASE15_ARCHIVE', tools / 'absent-proof/recovery.tar.gz'), \
@@ -623,6 +633,7 @@ class CurrentCampaign(unittest.TestCase):
                 self.assertEqual(selected['archive'], str(runner.PHASE15_ARCHIVE))
                 self.assertEqual(calls[-1][0], ['bash', 'deploy/tests/test-db-config.sh'])
                 self.assertEqual(calls[-1][1]['env']['BIRJA_TEST_PROJECT'], 'birja-p15-01-preflight')
+            self.assertEqual(source_checks, [ROOT, ROOT])
 
     def test_untracked_addition_rename_and_link_changes_are_real_source_drift(self):
         with tempfile.TemporaryDirectory(prefix='birja-backup-test-source-git-') as directory:

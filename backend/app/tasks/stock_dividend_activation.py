@@ -16,7 +16,7 @@ from app.db.portfolio_migrate import require_migrator
 from app.db.schema_contract import SchemaAdmissionError, require_schema
 from app.services.access_list import personal_stock_collection_allowed
 
-_REVISION = "0029"
+_SUPPORTED_REVISIONS = frozenset({"0029", "0030"})
 _SCHEDULER_ROLE = text("""
     SELECT current_user = 'birja_scheduler'
        AND (NOT :authenticated OR session_user = current_user)
@@ -45,7 +45,7 @@ async def read_activation(conn: AsyncConnection, settings: SchedulerSettings) ->
         revision = await require_schema(conn)
     except SchemaAdmissionError as exc:
         return DividendActivation(exc.reason, posting_enabled=enabled)
-    if revision != _REVISION:
+    if revision not in _SUPPORTED_REVISIONS:
         return DividendActivation("incompatible_schema", revision, posting_enabled=enabled)
 
     configured = settings.stock_dividend_launch_date
@@ -67,7 +67,7 @@ async def read_activation(conn: AsyncConnection, settings: SchedulerSettings) ->
 
 async def _bind_launch(conn: AsyncConnection, launch_date: date) -> DividendActivation:
     revision = await require_migrator(conn)
-    if revision != _REVISION:
+    if revision not in _SUPPORTED_REVISIONS:
         return DividendActivation("incompatible_schema", revision, launch_date)
     bound = (await conn.execute(_BIND, {"launch_date": launch_date})).scalar_one()
     return DividendActivation("bound", revision, launch_date, bound)
