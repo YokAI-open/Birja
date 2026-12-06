@@ -998,3 +998,116 @@ it("keeps curated stock search and its own ticket when the catalog is unavailabl
   await page.user.clear(page.search);
   expect(within(curatedList).getAllByRole("button")).toHaveLength(20);
 });
+
+describe("Markets bonds", () => {
+  const treasury = {
+    issue_key: "treasury-note",
+    issuer: "U.S. Treasury",
+    category: "treasury",
+    coupon_percent: "4.875",
+    maturity_date: "2029-10-15",
+    next_coupon_date: "2027-04-15",
+    minimum_face: "100",
+    face_increment: "100",
+    price: {
+      price_kind: "modeled",
+      model_version: "treasury_cmt_ytm_v1",
+      source_id: "treasury_cmt",
+      observed_on: "2026-12-03",
+      valuation_date: "2026-12-07",
+      clean_per_100: "99.95979370",
+    },
+    state: "open",
+    market_session: "open",
+    next_open_at: null,
+    as_of: "2026-12-07T16:00:00Z",
+  };
+  const corporate = {
+    ...treasury,
+    issue_key: "northern-trust-note",
+    issuer: "Northern Trust Corporation",
+    category: "corporate",
+    coupon_percent: "4.150",
+    maturity_date: "2030-11-19",
+    next_coupon_date: "2027-05-19",
+    minimum_face: "2000",
+    face_increment: "1000",
+    price: {
+      ...treasury.price,
+      model_version: "corporate_hqm_spot_v1",
+      source_id: "treasury_hqm_eom",
+      observed_on: "2026-11-30",
+      clean_per_100: "95.69712148",
+    },
+  };
+
+  it("finds two issues with server search and preserves selection and its owned trade target", async () => {
+    const fetchMock = vi.fn((path: string) => {
+      if (path === "/api/v2/bonds") return ok({ items: [treasury, corporate] });
+      if (path === "/api/v2/bonds/treasury-note") return ok(treasury);
+      if (path === "/api/v2/bonds/northern-trust-note") return ok(corporate);
+      if (path === "/api/v2/bonds?q=northern-trust-note") return ok({ items: [corporate] });
+      return ok(payload());
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { user } = renderWithClient(
+      <SignedIn>
+        <MarketsPage portfolioId="2" />
+      </SignedIn>,
+    );
+    await user.click(screen.getByRole("button", { name: "Bonds" }));
+    const rows = await screen.findByRole("list", { name: "Bonds" });
+    expect(within(rows).getAllByRole("button")).toHaveLength(2);
+    expect(await screen.findByText(/Treasury CMT/)).toBeVisible();
+    await user.click(within(rows).getByRole("button", { name: /Northern Trust Corporation/ }));
+    await user.click(await screen.findByRole("button", { name: "Crypto" }));
+    await user.click(screen.getByRole("button", { name: "Bonds" }));
+    expect(
+      await screen.findByRole("heading", { name: "Northern Trust Corporation" }),
+    ).toBeVisible();
+    expect(await screen.findByText(/Treasury HQM/)).toBeVisible();
+    expect(screen.getByText("Next coupon")).toBeVisible();
+    expect(screen.getByText(/Minimum \$2,000 face/)).toBeVisible();
+    expect(
+      await screen.findByRole("link", { name: "Trade Northern Trust Corporation" }),
+    ).toHaveAttribute("href", "/portfolios/2/trade/bonds/northern-trust-note");
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search bonds" }), {
+      target: { value: "northern-trust-note" },
+    });
+    expect(await screen.findByRole("list", { name: "Bonds" })).toBeVisible();
+    expect(
+      fetchMock.mock.calls.some(([path]) => path === "/api/v2/bonds?q=northern-trust-note"),
+    ).toBe(true);
+    expect(within(screen.getByRole("list", { name: "Bonds" })).getAllByRole("button")).toHaveLength(
+      1,
+    );
+    expect(screen.queryByText("Day", { exact: true })).not.toBeInTheDocument();
+  });
+
+  it("shows a verified closing mark and countdown without an order action", async () => {
+    const closed = {
+      ...corporate,
+      state: "market_closed",
+      market_session: "market_closed",
+      next_open_at: new Date(Date.now() + 90 * 60_000).toISOString(),
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) => {
+        if (path === "/api/v2/bonds") return ok({ items: [closed] });
+        if (path === "/api/v2/bonds/northern-trust-note") return ok(closed);
+        return ok(payload());
+      }),
+    );
+    const { user } = renderWithClient(
+      <SignedIn>
+        <MarketsPage portfolioId="2" />
+      </SignedIn>,
+    );
+    await user.click(screen.getByRole("button", { name: "Bonds" }));
+    expect(await screen.findByText("Market closed.")).toBeVisible();
+    expect(screen.getByText("Opens in 1 hr 30 min")).toBeVisible();
+    expect(screen.getByText(/Treasury HQM/)).toBeVisible();
+    expect(screen.queryByRole("link", { name: /^Trade / })).not.toBeInTheDocument();
+  });
+});
