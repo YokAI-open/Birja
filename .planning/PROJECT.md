@@ -91,10 +91,10 @@ Making a trade at a real, recent market price and then seeing what it's worth no
 
 ### Active
 
-- [ ] Restore and sustain verified corporate-action coverage for ordinary
-  USD cash dividends on supported US stocks.
-- [ ] Credit eligible virtual portfolios for payable dates from the
-  launch date, show each credit in History, and verify production delivery.
+- [ ] Discover supported fixed-coupon U.S. Treasury and corporate bond issues.
+- [ ] Buy and sell supported bonds using the existing portfolio's virtual USD.
+- [ ] Receive eligible coupons and principal and reconcile them in private History.
+- [ ] Verify a production buy and sell for each supported bond category.
 
 ### Carried Work Across Milestones
 
@@ -106,9 +106,13 @@ The [live verification](quick/20261124-stock-activation/SUMMARY.md) isolated the
 remaining production blocker. v1.4 owns the stock activation outcome under
 the approved simulator rules. Preserve its [open closeout handoff](milestones/v1.4-OPEN-HANDOFF.md).
 
+v1.6 deployed stock dividend posting in software v0.11.0. The live source
+qualification and first actual credit remain open in Phases 26 and 27.
+[Dividend handoff](milestones/v1.6-OPEN-HANDOFF.md)
+
 ### Out of Scope
 
-- Gold/metals, FX and bonds: deferred. US stocks are now selected for v1.1; other asset classes remain outside its scope.
+- Gold, other metals and FX remain deferred. v1.7 adds selected U.S. fixed-coupon bonds.
 - Limit/stop orders: v2+. They need a background matcher. Market orders cover the core loop.
 - Short selling, leverage, margin: not planned. Too complex for a learning tool aimed at beginners.
 - Leaderboard and social features: deferred. Portfolios remain private to their owner.
@@ -361,7 +365,7 @@ The owner approved the design and requested this milestone on 2026-11-26.
 [Requirements](milestones/v1.5-REQUIREMENTS.md) · [Roadmap](milestones/v1.5-ROADMAP.md) ·
 [Final planning state](milestones/v1.5-STATE.md)
 
-## Current Milestone: v1.6 Live Stock Dividends
+## Previous Milestone: v1.6 Live Stock Dividends — live acceptance open
 
 **Goal** — Receive ordinary gross USD stock dividends in eligible virtual
 portfolios and see the matching entries in History on the deployed simulator.
@@ -385,6 +389,29 @@ expired on 2026-12-01 at 22:30 CET. Both featured and catalog action
 coverage were stale, and payment and entitlement counts were zero.
 The first scheduled renewal had exited with an error. Requalification and
 ongoing renewal are therefore part of this milestone.
+
+## Current Milestone: v1.7 U.S. Bond Trading
+
+**Goal** — Buy and sell selected U.S. Treasury and corporate bonds in
+Birja, then see their value, coupons and redemption in the same private
+USD strategy portfolio.
+
+- Start with nominal USD instruments that have a fixed coupon and verified
+  issue terms. Establish a supported catalog of Treasury issues and reviewed
+  corporate issues from usable free sources.
+- Execute simulated purchases and sales using the selected portfolio's
+  existing cash. Disclose the source and date of an issue-level price or
+  label a price calculated from market yields. Make the total including
+  accrued interest visible in the order preview.
+- Track bond holdings and value in the existing Portfolio and record fills,
+  coupon credits and principal repayment in private History.
+- Verify pricing feasibility on public source samples first. Verify both
+  categories end to end using release CI, recovery rehearsal and the
+  actual production configuration.
+
+The owner confirmed both bond categories and accepted calculated prices
+with clear source and date labels on 2026-12-06. Numbering starts at Phase
+28. [Dividend handoff](milestones/v1.6-OPEN-HANDOFF.md)
 
 ## Constraints
 
@@ -439,4 +466,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-04 for the v1.6 dividend milestone.*
+*Last updated: 2026-12-06 for the v1.7 bond trading milestone.*
