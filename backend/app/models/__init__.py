@@ -1,4 +1,5 @@
 from app.models.auth import AuthSession, RefreshToken
+from app.models.bond import BondFillFacts, BondInputVersion, BondIssue
 from app.models.corporate_action import (
     StockActionEvent,
     StockActionObservation,
@@ -39,6 +40,9 @@ from app.models.trade import Holding, Trade
 from app.models.user import Account, User
 
 __all__ = [
+    "BondFillFacts",
+    "BondInputVersion",
+    "BondIssue",
     "PortfolioClosureIntent",
     "PortfolioLifecycleClosure",
     "PortfolioCreation",
