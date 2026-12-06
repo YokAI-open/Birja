@@ -82,6 +82,9 @@ CI will verify the eventual PR and released source. [Candidate](27-CANDIDATE.md)
   refusals and the resulting `source_error` at the forecast assertion.
 - The reusable catalog fixture now requests the shared quota reset before
   and after each test. The tests still execute the actual Redis quota checks.
+- The Phase 26 qualification integration test now migrates to `0028`, the
+  exact schema required by that campaign and by Plan 27-06. The six
+  qualification, renewal and status cases passed after the fixture fix.
 
 [Debug record](../../debug/pr64-container-scans.md) ·
 [Independent review](../../debug/pr64-container-review.md)

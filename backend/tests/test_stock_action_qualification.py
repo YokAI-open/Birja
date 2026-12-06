@@ -40,7 +40,8 @@ async def test_both_cohorts_complete_qualification_within_campaign_caps(
     catalog_monitor, redis_client, tmp_path, engine, monkeypatch
 ):
     _, settings, origin, binding, admission_id = catalog_monitor
-    await asyncio.to_thread(run_test_migration, "head")
+    # This command qualifies the retained Phase 26 source on schema 0028.
+    await asyncio.to_thread(run_test_migration, "0028")
     await install_current_test_grants()
     factory = async_sessionmaker(engine, expire_on_commit=False)
     now = datetime.now(UTC)
