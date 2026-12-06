@@ -2,16 +2,18 @@
 gsd_state_version: 1.0
 milestone: v1.7
 milestone_name: U.S. Bond Trading
-status: executing
-stopped_at: Phase 28 plans passed independent review and are ready to execute.
-last_updated: "2026-12-06T18:47:27.430Z"
-last_activity: 2026-12-06 -- Phase 28 planning complete
+current_phase: 29
+current_phase_name: Trade bonds in existing portfolios
+status: ready_to_plan
+stopped_at: Phase 28 verified complete (2/2) — ready to plan Phase 29
+last_updated: 2026-12-06T20:00:41.632Z
+last_activity: 2026-12-06 -- Verified bond source qualification and closed Phase 28
 progress:
   total_phases: 4
-  completed_phases: 0
+  completed_phases: 1
   total_plans: 2
-  completed_plans: 0
-  percent: 0
+  completed_plans: 2
+  percent: 100
 ---
 
 # Project State
@@ -21,18 +23,28 @@ progress:
 Core value: Make a trade at a real, recent price and see its value and
 return to the cent. [Project](PROJECT.md)
 
-Current focus: Execute Phase 28 to qualify real source inputs and
-reproducible prices for both bond categories.
+Current focus: Plan Phase 29 to trade qualified bonds using existing
+portfolios, starting with the Phase 28 source and price evidence.
 [Project](PROJECT.md#current-milestone-v17-us-bond-trading)
 
 ## Current Position
 
-Phase: 28 — Qualify bond sources and prices
-Plan: 0 of 2 complete. Start with 28-01.
-Status: Ready to execute
-Last activity: 2026-12-06 -- Phase 28 planning complete
+Phase: 29 — Trade bonds in existing portfolios
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-12-06
 
-Progress: 0 of 4 phases complete.
+Progress: 1 of 4 phases complete.
+
+## Bond source qualification
+
+Phase 28 verified BOND-01 and BOND-02. At the recorded source clock, the
+minimum simulated buy cost $100.66 for Treasury `91282CRQ6` and $1,917.86
+for Northern Trust `US665859AY02`. Both prices reproduced in independent
+offline runs. Phase 29 must use current inputs and requalify each valuation,
+preview and fill under the applicable calendar and entitlement rules.
+[Qualification](phases/28-qualify-bond-sources-and-prices/28-QUALIFICATION.md) ·
+[Verification](phases/28-qualify-bond-sources-and-prices/28-VERIFICATION.md)
 
 ## Previous dividend milestone
 
@@ -102,5 +114,5 @@ December 5. That test used the previous release. [Renewal recheck](phases/26-res
 ## Session
 
 Last Date: 2026-12-06
-Stopped at: Phase 28 plans passed independent review and are ready to execute.
-Resume file: phases/28-qualify-bond-sources-and-prices/28-01-PLAN.md
+Stopped at: Phase 28 verified complete. Phase 29 planning is next.
+Resume file: ROADMAP.md#phase-29-trade-bonds-in-existing-portfolios

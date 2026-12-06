@@ -89,6 +89,10 @@ Making a trade at a real, recent market price and then seeing what it's worth no
   ledger and exact hosted candidate verification (FLOW-01–FLOW-04).
   [Phase 25 verification](phases/25-finish-the-trading-flows-and-verify-the-integrated-app/25-VERIFICATION.md)
 
+- [x] Qualify an affordable real U.S. Treasury and corporate bond using reviewed
+  public sources and independently reproducible modeled prices (BOND-01 and
+  BOND-02). [Phase 28 verification](phases/28-qualify-bond-sources-and-prices/28-VERIFICATION.md)
+
 ### Active
 
 - [ ] Discover supported fixed-coupon U.S. Treasury and corporate bond issues.
@@ -413,6 +417,11 @@ The owner confirmed both bond categories and accepted calculated prices
 with clear source and date labels on 2026-12-06. Numbering starts at Phase
 28. [Dividend handoff](milestones/v1.6-OPEN-HANDOFF.md)
 
+Phase 28 completed the source and pricing checks for Treasury `91282CRQ6`
+and Northern Trust `US665859AY02`. Phase 29 adds simulated orders for
+qualified issues in existing portfolios.
+[Phase 28 qualification](phases/28-qualify-bond-sources-and-prices/28-QUALIFICATION.md)
+
 ## Constraints
 
 - **Tech stack**: FastAPI/Python 3.14, async SQLAlchemy 2.0 + asyncpg, Alembic, Postgres, Redis, React + Vite + TS, Tailwind + shadcn/ui, TanStack Query, Docker Compose. Defined in CLAUDE.md. Components are added when a step first needs them.
@@ -466,4 +475,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-06 for the v1.7 bond trading milestone.*
+*Last updated: 2026-12-06 after Phase 28 verification.*

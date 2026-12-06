@@ -24,7 +24,7 @@ check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
 
 ## Phases
 
-- [ ] **Phase 28: Qualify bond sources and prices** - Qualify real terms, affordable issues and reproducible prices for Treasuries and U.S. corporate bonds.
+- [x] **Phase 28: Qualify bond sources and prices** - Qualify real terms, affordable issues and reproducible prices for Treasuries and U.S. corporate bonds. (completed 2026-12-06)
 - [ ] **Phase 29: Trade bonds in existing portfolios** - Find supported issues and buy or sell with exact virtual USD previews and receipts.
 - [ ] **Phase 30: Settle coupons and redemption** - Credit contractual cash and show bond holdings and payments in Portfolio and History.
 - [ ] **Phase 31: Verify recovery and production trading** - Prove exact upgrade and recovery in release CI and reconcile both categories on the serving release.
@@ -45,14 +45,17 @@ check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
 2. A bounded real-source check obtains complete issue terms and dated price inputs for both categories. The check records accepted source versions, observed publication cadence, and documented scope for free collection, display, price derivation and retention for each input as applicable.
 3. A rerun with the accepted observations reproduces each issue's clean price per $100 face. The qualification identifies whether it uses an issue quote or a model and records the model version when applicable. It defines separate age limits and grace intervals from each source's observation dates and publication calendar, with examples of inputs that qualify and inputs that have expired.
 
-**Plans**: 2 plans
+**Plans**: 2 of 2 complete
 
 **Wave 1**
 
-- [ ] [28-01-PLAN.md](phases/28-qualify-bond-sources-and-prices/28-01-PLAN.md) — Validate issue terms, model prices and apply source-specific freshness rules.
+- [x] [28-01-PLAN.md](phases/28-qualify-bond-sources-and-prices/28-01-PLAN.md) — Validate issue terms, model prices and apply source-specific freshness rules.
+
 **Wave 2** *(after Wave 1)*
 
-- [ ] [28-02-PLAN.md](phases/28-qualify-bond-sources-and-prices/28-02-PLAN.md) — Qualify real public inputs for both issues and reproduce both prices offline.
+- [x] [28-02-PLAN.md](phases/28-qualify-bond-sources-and-prices/28-02-PLAN.md) — Qualify real public inputs for both issues and reproduce both prices offline.
+
+[Phase 28 verification](phases/28-qualify-bond-sources-and-prices/28-VERIFICATION.md) · [Qualification evidence](phases/28-qualify-bond-sources-and-prices/28-QUALIFICATION.md)
 
 ### Phase 29: Trade bonds in existing portfolios
 
@@ -115,7 +118,7 @@ check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
 
 | Phase | Plans Complete | Status | Completed |
 |---|---|---|---|
-| 28. Qualify bond sources and prices | 0/2 | Ready to execute | — |
+| 28. Qualify bond sources and prices | 2/2 | Complete    | 2026-12-06 |
 | 29. Trade bonds in existing portfolios | 0/TBD | Not started | — |
 | 30. Settle coupons and redemption | 0/TBD | Not started | — |
 | 31. Verify recovery and production trading | 0/TBD | Not started | — |

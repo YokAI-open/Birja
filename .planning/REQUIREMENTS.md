@@ -8,12 +8,12 @@ virtual USD balance. [Project](PROJECT.md#current-milestone-v17-us-bond-trading)
 
 ## Instruments and price evidence
 
-- [ ] **BOND-01** — The initial catalog contains at least one supported,
+- [x] **BOND-01** — The initial catalog contains at least one supported,
   outstanding Treasury note or bond and one reviewed corporate issue. Each
   has a stable issue identity and verified coupon, denomination, payment
   dates and conventions, maturity and restrictions. Each category has an
   issue affordable in a newly funded portfolio.
-- [ ] **BOND-02** — The simulator uses free sources with documented scope for
+- [x] **BOND-02** — The simulator uses free sources with documented scope for
   collection, display, price derivation and retention as applicable. A
   bounded real-data check records accepted source versions, complete issue
   terms, observation dates and reachable inputs for each category.
@@ -125,8 +125,8 @@ structured instruments, and automated call, default or restructuring payouts.
 
 | Requirement | Phase | Status |
 |---|---|---|
-| BOND-01 | 28 | Pending |
-| BOND-02 | 28 | Pending |
+| BOND-01 | 28 | Complete |
+| BOND-02 | 28 | Complete |
 | BOND-03 | 29 | Pending |
 | BOND-04 | 29 | Pending |
 | BOND-05 | 29 | Pending |
