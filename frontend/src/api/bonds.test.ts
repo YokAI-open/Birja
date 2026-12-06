@@ -62,23 +62,26 @@ it("uses the immutable original path, key and body and rejects a different recei
     idempotency_key: "bace4800-ac89-4aba-8a36-8a9b91d60cb3",
   };
   const fetchMock = vi.fn().mockResolvedValue(
-    response({
-      ...request,
-      portfolio_id: "2",
-      issue_key: market.issue_key,
-      issuer: market.issuer,
-      clean_amount: "99.96",
-      accrued_interest: "0.66",
-      total: "100.62",
-      cash_before: "10000.00",
-      cash_delta: "-100.62",
-      cash_after: "9899.38",
-      face_before: "0",
-      face_after: "100",
-      price: { ...market.price, dirty_per_100: "100.62", accrued_per_100: "0.66020630" },
-      trade_id: "8",
-      executed_at: market.as_of,
-    }, 201),
+    response(
+      {
+        ...request,
+        portfolio_id: "2",
+        issue_key: market.issue_key,
+        issuer: market.issuer,
+        clean_amount: "99.96",
+        accrued_interest: "0.66",
+        total: "100.62",
+        cash_before: "10000.00",
+        cash_delta: "-100.62",
+        cash_after: "9899.38",
+        face_before: "0",
+        face_after: "100",
+        price: { ...market.price, dirty_per_100: "100.62", accrued_per_100: "0.66020630" },
+        trade_id: "8",
+        executed_at: market.as_of,
+      },
+      201,
+    ),
   );
   vi.stubGlobal("fetch", fetchMock);
   await expect(confirmBondOrder("1", market.issue_key, request, () => true)).rejects.toThrow(

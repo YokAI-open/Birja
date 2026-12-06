@@ -78,8 +78,8 @@ function setup() {
   const client = new QueryClient();
   client.setQueryData(["me"], { email: "first@example.test" });
   const targets = {
-    "1": portfolioTargetFixture(client, "first@example.test", "1"),
-    "2": portfolioTargetFixture(client, "first@example.test", "2"),
+    "1": portfolioTargetFixture(client, "1")!,
+    "2": portfolioTargetFixture(client, "2")!,
   };
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -95,14 +95,14 @@ async function prepare(result: ReturnType<typeof setup>["result"]) {
   await waitFor(() => expect(result.current.context).toBeDefined());
   act(() => result.current.setFace("100"));
   await act(async () => result.current.preview());
-  expect(result.current.quote?.cash_delta).toBe("-100.62");
+  await waitFor(() => expect(result.current.quote?.cash_delta).toBe("-100.62"));
 }
 
 it("invalidates a preview on an edit and never confirms the previous side", async () => {
   const { result } = setup();
   await prepare(result);
   act(() => result.current.setSide("sell"));
-  expect(result.current.quote).toBeNull();
+  await waitFor(() => expect(result.current.quote).toBeNull());
   expect(result.current.canConfirm).toBe(false);
   await act(async () => result.current.confirm());
   expect(bonds.confirmBondOrder).not.toHaveBeenCalled();
@@ -115,10 +115,10 @@ it("requires a fresh explicit confirmation after the server changes the order", 
     new ApiError(409, "preview_changed", "Changed", null),
   );
   await act(async () => result.current.confirm());
-  expect(result.current.quote).toBeNull();
+  await waitFor(() => expect(result.current.quote).toBeNull());
   expect(result.current.previousCashDelta).toBe("-100.62");
   await act(async () => result.current.preview());
-  expect(result.current.canConfirm).toBe(true);
+  await waitFor(() => expect(result.current.canConfirm).toBe(true));
   expect(bonds.confirmBondOrder).toHaveBeenCalledTimes(1);
 });
 
@@ -128,9 +128,13 @@ it("recovers only the original active portfolio after a lost response and target
   await prepare(result);
   let reject!: (error: Error) => void;
   vi.mocked(bonds.confirmBondOrder).mockReturnValueOnce(
-    new Promise((_, refuse) => { reject = refuse; }),
+    new Promise((_, refuse) => {
+      reject = refuse;
+    }),
   );
-  act(() => { void result.current.confirm(); });
+  act(() => {
+    void result.current.confirm();
+  });
   await waitFor(() => expect(bonds.confirmBondOrder).toHaveBeenCalledTimes(1));
   const attempt = vi.mocked(bonds.confirmBondOrder).mock.calls[0]![2];
   rerender({ id: "2" });
@@ -148,11 +152,63 @@ it("recovers only the original active portfolio after a lost response and target
   });
   await act(async () => result.current.checkResult());
   expect(bonds.fetchBondReceipt).toHaveBeenCalledWith(
-    "1", issueKey, attempt.idempotency_key, expect.any(Function),
+    "1",
+    issueKey,
+    attempt.idempotency_key,
+    expect.any(Function),
   );
-  expect(result.current.receipt?.trade_id).toBe("8");
+  await waitFor(() => expect(result.current.receipt?.trade_id).toBe("8"));
   expect(invalidate).toHaveBeenCalledWith({
     queryKey: ["portfolio", "first@example.test", "1"],
   });
   expect(bonds.confirmBondOrder).toHaveBeenCalledTimes(1);
+});
+
+it("aborts an in-flight preview after editing without adopting its late response", async () => {
+  const { result } = setup();
+  await waitFor(() => expect(result.current.context).toBeDefined());
+  let finish!: (quote: bonds.BondPreview) => void;
+  vi.mocked(bonds.previewBondOrder).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  act(() => result.current.setFace("100"));
+  act(() => {
+    void result.current.preview();
+  });
+  await waitFor(() => expect(bonds.previewBondOrder).toHaveBeenCalledTimes(1));
+  const signal = vi.mocked(bonds.previewBondOrder).mock.calls[0]![3];
+  act(() => result.current.setFace("200"));
+  expect(signal.aborted).toBe(true);
+  await act(async () => finish({ ...details, preview_token: "unused", valid_until: deadline }));
+  await waitFor(() => expect(result.current.face).toBe("200"));
+  expect(result.current.quote).toBeNull();
+});
+
+it("checks for a receipt before any user-directed retry of the same key and payload", async () => {
+  const { result } = setup();
+  await prepare(result);
+  vi.mocked(bonds.confirmBondOrder).mockRejectedValueOnce(new TypeError("disconnected"));
+  await act(async () => result.current.confirm());
+  await waitFor(() => expect(result.current.phase).toBe("unknown"));
+  const attempt = vi.mocked(bonds.confirmBondOrder).mock.calls[0]![2];
+  await act(async () => result.current.retryOriginal());
+  expect(bonds.confirmBondOrder).toHaveBeenCalledTimes(1);
+
+  vi.mocked(bonds.fetchBondReceipt).mockRejectedValueOnce(
+    new ApiError(404, "receipt_not_found", "Missing", null),
+  );
+  await act(async () => result.current.checkResult());
+  await waitFor(() => expect(result.current.error).toBe("receipt_not_found"));
+  expect(bonds.confirmBondOrder).toHaveBeenCalledTimes(1);
+  vi.mocked(bonds.confirmBondOrder).mockResolvedValueOnce({
+    ...details,
+    trade_id: "8",
+    idempotency_key: attempt.idempotency_key,
+    executed_at: asOf,
+  });
+  await act(async () => result.current.retryOriginal());
+  await waitFor(() => expect(result.current.receipt?.trade_id).toBe("8"));
+  expect(vi.mocked(bonds.confirmBondOrder).mock.calls[1]![2]).toBe(attempt);
 });
