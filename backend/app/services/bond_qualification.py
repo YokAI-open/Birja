@@ -5,15 +5,21 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 from typing import Literal
 from zoneinfo import ZoneInfo
 
+from app.services.trade_math import Q2
+
 Cohort = Literal["treasury", "corporate"]
 DayCount = Literal["actual_actual", "thirty_360"]
+PriceModel = Literal["treasury_cmt_ytm_v1", "corporate_hqm_spot_v1"]
 
 _NEW_YORK = ZoneInfo("America/New_York")
 _MAX_FACE = Decimal("999999999999")
+_PAR = Decimal(100)
+_HALF_YEAR = Decimal("0.5")
+_DECIMAL_CONTEXT = Context(prec=64, rounding=ROUND_HALF_EVEN)
 
 
 class BondRefused(ValueError):
@@ -55,6 +61,34 @@ class TreasuryAuctionTerms:
     minimum_face: Decimal | None
     face_increment: Decimal | None
     reopening: bool
+
+
+@dataclass(frozen=True)
+class CurvePoint:
+    tenor_years: Decimal
+    rate_percent: Decimal
+
+
+@dataclass(frozen=True)
+class CurveObservation:
+    cohort: Cohort
+    source_id: str
+    source_version: str
+    observed_on: date
+    acquired_at: datetime
+    digest: str
+    points: tuple[CurvePoint, ...]
+
+
+@dataclass(frozen=True)
+class BondPrice:
+    price_kind: Literal["modeled"]
+    model_version: PriceModel
+    valuation_date: date
+    clean_per_100: Decimal
+    dirty_per_100: Decimal
+    accrued_per_100: Decimal
+    minimum_cash_usd: Decimal
 
 
 @dataclass(frozen=True)
@@ -171,15 +205,7 @@ def _validate_auction(
         raise BondRefused("terms_incomplete")
 
 
-def validate_terms(
-    terms: IssueTerms,
-    *,
-    as_of: datetime,
-    treasury_rows: tuple[TreasuryAuctionTerms, ...] | None = None,
-) -> None:
-    """Require an original issue, matching current review and a supported cash schedule."""
-    if not _utc(as_of):
-        raise BondRefused("invalid_as_of")
+def _validate_contract(terms: IssueTerms, local_date: date) -> None:
     if (
         not terms.issue_id.strip()
         or not terms.identifier.strip()
@@ -197,13 +223,28 @@ def validate_terms(
         or terms.settlement_policy != "hold_from_cutoff_to_payment"
     ):
         raise BondRefused("terms_unsupported")
-    local_date = as_of.astimezone(_NEW_YORK).date()
     if terms.maturity_date <= local_date:
         raise BondRefused("terms_matured")
     if not terms.dated_date <= terms.issue_date <= local_date < terms.maturity_date:
         raise BondRefused("terms_unissued")
     if not terms.issue_date < terms.first_coupon_date <= terms.maturity_date:
         raise BondRefused("invalid_payment_schedule")
+    if not terms.valid_face(terms.minimum_face):
+        raise BondRefused("invalid_face_lot")
+    _validate_schedule(terms)
+
+
+def validate_terms(
+    terms: IssueTerms,
+    *,
+    as_of: datetime,
+    treasury_rows: tuple[TreasuryAuctionTerms, ...] | None = None,
+) -> None:
+    """Require an original issue, matching current review and a supported cash schedule."""
+    if not _utc(as_of):
+        raise BondRefused("invalid_as_of")
+    local_date = as_of.astimezone(_NEW_YORK).date()
+    _validate_contract(terms, local_date)
     review = terms.review
     if (review.issue_id, review.identifier, review.terms_revision) != (
         terms.issue_id,
@@ -217,13 +258,131 @@ def validate_terms(
         raise BondRefused("invalid_review_clock")
     if as_of < review.reviewed_at:
         raise BondRefused("terms_review_future")
-    if not review.reviewed_at.astimezone(_NEW_YORK).date() >= terms.issue_date:
+    if review.reviewed_at.astimezone(_NEW_YORK).date() < terms.issue_date:
         raise BondRefused("terms_review_unissued")
     if as_of >= review.valid_until:
         raise BondRefused("terms_review_expired")
-    if not terms.valid_face(terms.minimum_face):
-        raise BondRefused("invalid_face_lot")
-    _validate_schedule(terms)
     if terms.cohort == "treasury":
         rows = terms.treasury_rows if treasury_rows is None else treasury_rows
         _validate_auction(terms, rows, local_date)
+
+
+def _check_curve(observation: CurveObservation) -> None:
+    if not 2 <= len(observation.points) <= 200:
+        raise BondRefused("invalid_curve")
+    previous = Decimal(0)
+    for point in observation.points:
+        if (
+            not point.tenor_years.is_finite()
+            or not previous < point.tenor_years <= 100
+            or not point.rate_percent.is_finite()
+            or not -100 < point.rate_percent <= 100
+        ):
+            raise BondRefused("invalid_curve")
+        previous = point.tenor_years
+    if observation.cohort == "corporate" and observation.points[0].tenor_years != _HALF_YEAR:
+        raise BondRefused("invalid_curve")
+
+
+def _rate_at(points: tuple[CurvePoint, ...], years: Decimal) -> Decimal:
+    if not points[0].tenor_years <= years <= points[-1].tenor_years:
+        raise BondRefused("curve_out_of_range")
+    for left, right in zip(points, points[1:], strict=False):
+        if years <= right.tenor_years:
+            fraction = (years - left.tenor_years) / (right.tenor_years - left.tenor_years)
+            return (left.rate_percent + fraction * (right.rate_percent - left.rate_percent)) / _PAR
+    raise BondRefused("curve_out_of_range")
+
+
+def _thirty_360_days(start: date, end: date) -> int:
+    start_day = min(start.day, 30)
+    end_day = min(end.day, 30) if start_day == 30 else end.day
+    return 360 * (end.year - start.year) + 30 * (end.month - start.month) + end_day - start_day
+
+
+def _cash_schedule(
+    terms: IssueTerms, valuation_date: date
+) -> tuple[date, tuple[CouponPayment, ...]]:
+    previous = terms.dated_date
+    for index, row in enumerate(terms.schedule):
+        if row.payment_date > valuation_date:
+            if row.entitlement_cutoff.astimezone(_NEW_YORK).date() <= valuation_date:
+                # Date-only price evidence holds the whole cutoff day. Preserve the actual
+                # cutoff in the terms for coupon settlement.
+                raise BondRefused("entitlement_window")
+            return previous, terms.schedule[index:]
+        previous = row.nominal_date
+    raise BondRefused("terms_matured")
+
+
+def _treasury_price(
+    nominal_start: date,
+    valuation_date: date,
+    future: tuple[CouponPayment, ...],
+    coupon: Decimal,
+    points: tuple[CurvePoint, ...],
+) -> tuple[Decimal, Decimal]:
+    # XRM §4 Eq. 4.8 uses nominal periods for Treasury yield. Cash dates
+    # remain distinct in the terms and govern the entitlement hold.
+    period_days = (future[0].nominal_date - nominal_start).days
+    first_fraction = Decimal((future[0].nominal_date - valuation_date).days) / period_days
+    years = _HALF_YEAR * (first_fraction + len(future) - 1)
+    half_yield = _rate_at(points, years) / 2
+    first_factor = 1 + first_fraction * half_yield
+    regular_factor = 1 + half_yield
+    if first_factor <= 0 or regular_factor <= 0:
+        raise BondRefused("invalid_discount_factor")
+    dirty = sum(
+        (coupon + (_PAR if index == len(future) - 1 else 0))
+        / (first_factor * regular_factor**index)
+        for index in range(len(future))
+    )
+    accrued = coupon * Decimal((valuation_date - nominal_start).days) / period_days
+    return Decimal(dirty), accrued
+
+
+def _corporate_price(
+    nominal_start: date,
+    valuation_date: date,
+    future: tuple[CouponPayment, ...],
+    coupon: Decimal,
+    points: tuple[CurvePoint, ...],
+) -> tuple[Decimal, Decimal]:
+    # Spot horizons use ACT/365 fixed through adjusted payment dates.
+    # The HQM workbook begins at 0.5 years, so use that rate below 0.5.
+    dirty = Decimal(0)
+    for index, row in enumerate(future):
+        years = Decimal((row.payment_date - valuation_date).days) / 365
+        rate = _rate_at(points, max(_HALF_YEAR, years))
+        divisor = 1 + rate * years if years < _HALF_YEAR else (1 + rate / 2) ** (2 * years)
+        if divisor <= 0:
+            raise BondRefused("invalid_discount_factor")
+        dirty += (coupon + (_PAR if index == len(future) - 1 else 0)) / divisor
+    accrued = coupon * _thirty_360_days(nominal_start, valuation_date) / 180
+    return dirty, accrued
+
+
+def price_bond(terms: IssueTerms, observation: CurveObservation, valuation_date: date) -> BondPrice:
+    """Calculate explicitly modeled values from terms and dated rates without I/O."""
+    _validate_contract(terms, valuation_date)
+    if terms.cohort != observation.cohort:
+        raise BondRefused("wrong_curve_cohort")
+    _check_curve(observation)
+    prior, future = _cash_schedule(terms, valuation_date)
+    with localcontext(_DECIMAL_CONTEXT):
+        coupon = terms.coupon_percent / 2
+        if terms.cohort == "treasury":
+            model: PriceModel = "treasury_cmt_ytm_v1"
+            dirty, accrued = _treasury_price(
+                prior, valuation_date, future, coupon, observation.points
+            )
+        else:
+            model = "corporate_hqm_spot_v1"
+            dirty, accrued = _corporate_price(
+                prior, valuation_date, future, coupon, observation.points
+            )
+        clean = dirty - accrued
+        minimum_cash = (dirty * terms.minimum_face / _PAR).quantize(Q2, rounding=ROUND_HALF_EVEN)
+        if clean <= 0 or minimum_cash <= 0:
+            raise BondRefused("invalid_model_price")
+    return BondPrice("modeled", model, valuation_date, clean, dirty, accrued, minimum_cash)
