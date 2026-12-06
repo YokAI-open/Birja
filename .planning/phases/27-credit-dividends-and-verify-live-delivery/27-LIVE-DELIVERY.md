@@ -1,8 +1,8 @@
 ---
 phase: 27
 plan: "06"
-status: hosted_checks_failed
-updated: 2026-12-05
+status: image_remediation_locally_verified
+updated: 2026-12-06
 ---
 
 # Phase 27 live delivery
@@ -52,11 +52,28 @@ CI will verify the eventual PR and released source. [Candidate](27-CANDIDATE.md)
 - The three local correction commits await publication with the image
   remediation. The tested cash transaction and migration are unchanged.
 
+## Verified image remediation on December 6
+
+- Commit `1ac2495364790ea62123e692c5c9278f1bfa6c59` uses OpenSSL 4.0.4
+  in the backend, test builder, Node toolchain, PostgreSQL 18.7 and
+  Redis 8.10.3. All five images passed the strict HIGH/CRITICAL scan.
+- The signed pnpm release preserved exact dependency integrity and
+  produced byte-identical static output. All 1,447 frontend tests passed.
+- The isolated released v0.10.0 transition retained PostgreSQL data and
+  its Redis AOF key. The current v10 archive restored SQL rows using the
+  exact patched image, and the retained v10 reader remained available.
+- Independent review closed both deployment blockers. Current image,
+  scope, install, recovery and runbook evidence are linked in the debug
+  record. The follow-up PR checks are the next release criterion.
+
+[Debug record](../../debug/pr64-container-scans.md) ·
+[Independent review](../../debug/pr64-container-review.md)
+
 ## Resume boundary
 
-Qualify the image remediation and reviewed follow-up before updating
-PR #64 and rerunning required CI. Retain the release and archive identities. Recheck exact live
-source scope and official date-aligned inputs with the Phase 26 campaign.
+Update PR #64 and rerun required CI with the locally verified remediation.
+Retain the release and archive identities. Recheck exact live source
+scope and official date-aligned inputs with the Phase 26 campaign.
 Bind the launch date only once the protected staged deployment and current
 source qualification pass. Reconcile a naturally due credit from read-only
 cash and private History evidence when eligible. Keep the specific missing

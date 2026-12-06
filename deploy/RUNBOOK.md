@@ -11,6 +11,22 @@ available. Preserve the observed original volume identities. Take and
 independently restore the fresh recovery point required by the existing
 selected-datastore procedure.
 
+Current 0029 delivery uses the patched v10 variant with
+`postgres_profile: postgres-18.7-openssl-4.0.4-r0`. The archive's
+`registry_reference`, `registry_index_digest` and
+`images/platform-manifest.json` identify the upstream PostgreSQL base.
+Its `platform_manifest_digest` and `image_id` identify the PostgreSQL
+image built from the reviewed datastore recipe. Authenticate both inputs
+with the sealed archive verifier. Historical v10 receipts retain their
+original image profile and can be verified with the matching checkout.
+
+Prepare the patched PostgreSQL 18.7 and Redis 8.10.3 images using Docker's
+containerd image store. The retained build checks the exact Linux amd64
+manifest IDs before any writer stops. For the released 0028 predecessor,
+the preflight checks the live image IDs and the HBA policy from its
+previous sealed bundle. The post-start check requires the selected new
+images and the current sealed HBA policy.
+
 Stage the 0029 deployment with `STOCK_DIVIDEND_POSTING_ENABLED=false` in the
 protected scheduler configuration at `/etc/birja/prod.env`. Keep the old 0028
 scheduler fenced while the retained deploy migrates the selected candidate.
@@ -262,9 +278,15 @@ DEPLOY_REF=v0.1.0 /srv/birja/deploy/deploy.sh     # a tag, branch or SHA
 
 Run as root. The script fetches and checks out the ref, then prepares everything before changing anything live: it builds the backend image, builds the frontend into a new release directory (not yet served) and tests the repo's nginx config offline (`check-nginx-config.sh`). Only when all of that passes does it go live: start postgres and redis, run migrations, start the new backend, switch the `current` link, install the nginx config and run the health check. Finally it records the deploy in `/var/lib/birja/deploys.log`.
 
-The frontend is built from a clean `git archive` copy in a root-only temp dir, in the Node container as uid 1000 with `npm ci --ignore-scripts` (no dependency lifecycle scripts run; none are needed for this lockfile), and only regular files from `dist/` are copied into the release by root. `/srv/birja/frontend` is not written by the build.
+The frontend is built from a clean `git archive` copy in a root-only temp
+directory. The verified Node toolchain runs as UID 1000 and installs from
+the frozen pnpm lockfile with `pnpm install --frozen-lockfile --ignore-scripts`.
+Root copies only regular files from `dist/` into the release directory.
 
-A failure during preparation (npm, image build, nginx config) leaves the running backend, schema, served frontend and nginx config untouched; only the checkout has moved, and `--rollback` (or a fixed re-deploy) puts it back.
+Preparation checks the frontend build, selected images and nginx config
+before it reaches the live services. If preparation fails, the current
+services keep running. Use `--rollback` or rerun deploy with a fixed ref
+to restore the checkout.
 
 If the checked-out ref changes `deploy/deploy.sh`, the script logs `deploy.sh changed in <ref>; re-running the new version` and re-runs the new version once for the same commit (still holding the deploy lock), so a release is always deployed with its own deploy logic; tested offline by `deploy/tests/test-reexec.sh`.
 

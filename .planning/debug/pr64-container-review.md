@@ -53,6 +53,9 @@ For patched v10, `registry_reference` and `registry_index_digest` identify the h
 
 **Fix** Document the base and built-image digest distinction and the new pnpm and containerd prerequisites in the runbook. Existing authenticated archive bytes can remain unchanged.
 
+**Disposition** The production runbook records the two verified identities,
+the containerd requirement and the exact frozen pnpm build command.
+
 ## Resolved during review
 
 - **CR-01** The read-only upgrade gate now accepts the exact released v0.10.0 (`ad67c345`) image and prior retained HBA policy after authentication. Verified the previous Git object's PostgreSQL and Redis refs and HBA checksum. The same-image lane checks the previous retained manifest's Compose image and HBA. After quiescing writers and recreating datastores, the gate requires the exact current image and mounted HBA. The focused HBA fixture covers both valid prior manifest paths and refusal on a changed policy or image.
