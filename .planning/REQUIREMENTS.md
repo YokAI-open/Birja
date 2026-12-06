@@ -123,6 +123,27 @@ structured instruments, and automated call, default or restructuring payouts.
 
 ## Traceability
 
-The approved roadmap will map each BOND requirement to one phase.
+| Requirement | Phase | Status |
+|---|---|---|
+| BOND-01 | 28 | Pending |
+| BOND-02 | 28 | Pending |
+| BOND-03 | 29 | Pending |
+| BOND-04 | 29 | Pending |
+| BOND-05 | 29 | Pending |
+| BOND-06 | 29 | Pending |
+| BOND-07 | 29 | Pending |
+| BOND-08 | 29 | Pending |
+| BOND-09 | 29 | Pending |
+| BOND-10 | 29 | Pending |
+| BOND-11 | 29 | Pending |
+| BOND-12 | 30 | Pending |
+| BOND-13 | 30 | Pending |
+| BOND-14 | 30 | Pending |
+| BOND-15 | 30 | Pending |
+| BOND-16 | 30 | Pending |
+| BOND-17 | 30 | Pending |
+| BOND-18 | 31 | Pending |
+| BOND-19 | 31 | Pending |
+| BOND-20 | 31 | Pending |
 
 [v1.6 dividend handoff](milestones/v1.6-OPEN-HANDOFF.md)

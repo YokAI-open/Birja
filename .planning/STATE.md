@@ -3,10 +3,10 @@ gsd_state_version: 1.0
 milestone: v1.7
 milestone_name: U.S. Bond Trading
 status: planning
-last_updated: "2026-12-06T17:56:34.317Z"
+last_updated: "2026-12-06T18:26:53Z"
 last_activity: 2026-12-06
 progress:
-  total_phases: 0
+  total_phases: 4
   completed_phases: 0
   total_plans: 0
   completed_plans: 0
@@ -20,16 +20,18 @@ progress:
 Core value: Make a trade at a real, recent price and see its value and
 return to the cent. [Project](PROJECT.md)
 
-Current focus: Verify free metadata and price inputs for both U.S. bond
-categories and define the v1.7 trading, coupon and redemption requirements.
+Current focus: Plan Phase 28 to qualify real source inputs and
+reproducible prices for both bond categories.
 [Project](PROJECT.md#current-milestone-v17-us-bond-trading)
 
 ## Current Position
 
-Phase: Not started (defining requirements)
+Phase: 28 — Qualify bond sources and prices
 Plan: —
-Status: Defining requirements
-Last activity: 2026-12-06 — Milestone v1.7 started
+Status: Roadmap approved. Phase 28 planning in progress.
+Last activity: 2026-12-06 — The owner approved Phases 28–31 and requested Phase 28 planning
+
+Progress: 0 of 4 phases complete.
 
 ## Previous dividend milestone
 
@@ -42,6 +44,11 @@ Phases 26 and 27. [Handoff](milestones/v1.6-OPEN-HANDOFF.md)
 
 ### Decisions
 
+- The owner approved BOND-01 through BOND-20 for nominal USD Treasuries
+  and reviewed U.S. corporate bonds. The simulator may use explicitly
+  labelled model prices from verified market yields. Bond trades use
+  the selected private portfolio, immediate virtual settlement and zero
+  fees or added spread. [Requirements](REQUIREMENTS.md)
 - The owner approved DIV-06 through DIV-13 and the two-phase roadmap.
 - The configured production launch date uses `America/New_York`. A verified
   payable date on or after launch qualifies for processing. Historical
@@ -93,5 +100,5 @@ December 5. That test used the previous release. [Renewal recheck](phases/26-res
 ## Session
 
 Last Date: 2026-12-06
-Stopped at: v1.7 scope confirmed. Research and requirements are next.
+Stopped at: v1.7 roadmap approved. Phase 28 planning in progress.
 Resume file: None
