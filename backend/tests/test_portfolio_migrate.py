@@ -523,6 +523,8 @@ def test_successor_source_authentication_pins_every_current_and_retained_asset()
         "alembic/versions/0027_stock_catalog_nyse_source.py",
         "alembic/versions/0028_portfolio_daily_values.py",
         "alembic/sql/0028_portfolio_daily_values.sql",
+        "alembic/versions/0030_bond_trading.py",
+        "alembic/sql/0030_bond_trading.sql",
         "alembic/versions/0029_stock_dividend_launch.py",
         "alembic/sql/0029_stock_dividend_launch.sql",
         "alembic/sql/0026_stock_catalog_finance.sql",
@@ -552,6 +554,7 @@ async def test_successor_authenticated_migrator_accepts_complete_closure_revisio
         "0027",
         "0028",
         "0029",
+        "0030",
     ):
         await asyncio.to_thread(run_test_migration, revision)
         async with portfolio_migration_db.begin() as conn:
@@ -683,12 +686,12 @@ async def test_child_finalization_and_failure_cleanup(outcome, capsys):
     identity = AsyncMock(
         side_effect=ValueError("identity")
         if outcome == "identity"
-        else ["0014", "0016" if outcome == "revision" else "0029"]
+        else ["0014", "0016" if outcome == "revision" else "0030"]
     )
     if outcome == "preflight":
 
         async def execute(statement):
-            if str(statement) == migration.PORTFOLIO_PREFLIGHT_SQL["0029"]:
+            if str(statement) == migration.PORTFOLIO_PREFLIGHT_SQL["0030"]:
                 raise ValueError("preflight")
 
         conn.execute.side_effect = execute
@@ -705,7 +708,7 @@ async def test_child_finalization_and_failure_cleanup(outcome, capsys):
             await migration.migrate(settings)
             assert (
                 capsys.readouterr().out
-                == "portfolio_migration_to_final=true source_revision=0014 final=0029\n"
+                == "portfolio_migration_to_final=true source_revision=0014 final=0030\n"
             )
             conn.rollback.assert_awaited_once()
         else:
@@ -723,7 +726,7 @@ async def test_child_finalization_and_failure_cleanup(outcome, capsys):
         assert statements[0] == "SELECT pg_advisory_lock(1026016017)"
         assert statements[-1] == "SELECT pg_advisory_unlock(1026016017)"
         assert conn.commit.await_count == 2
-        assert spawn.call_args.args[-2:] == ("upgrade", "0029")
+        assert spawn.call_args.args[-2:] == ("upgrade", "0030")
         assert spawn.call_args.kwargs["cwd"] == migration.BACKEND_DIR
     assert child.kill.call_count == (outcome == "timeout")
     assert child.wait.await_count == (outcome == "timeout")
