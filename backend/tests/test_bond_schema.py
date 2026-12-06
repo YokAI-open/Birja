@@ -6,7 +6,12 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import insert, select, text, update
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
+    AsyncEngine,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from app.db.portfolio_bootstrap import (
     ACL_0029_SHA256,
@@ -20,9 +25,11 @@ from app.db.portfolio_bootstrap import (
 from app.db.portfolio_migrate import require_migrator, require_source
 from app.db.schema_contract import SchemaAdmissionError, require_schema
 from app.models.bond import BondFillFacts, BondInputVersion, BondIssue
+from app.models.portfolio_daily_value import PortfolioDailyValue
 from app.models.price import Coin
 from app.models.trade import Holding, Trade
 from app.models.user import Account
+from app.tasks import portfolio_daily_values as daily_task
 from app.tasks import stock_catalog_import
 from app.tasks import stock_dividend_activation as activation
 from tests.portfolio_fixtures import (
@@ -115,6 +122,49 @@ async def test_bond_upgrade_preserves_populated_portfolio_and_launch_authority(
                     )
                 )
     finally:
+        await migrator.dispose()
+
+
+async def test_scheduler_captures_daily_values_on_0030(retained_migration_db: AsyncEngine) -> None:
+    db = retained_migration_db
+    await asyncio.to_thread(run_test_migration, "0030")
+    async with db.begin() as conn:
+        await install_runtime_grants_for_revision(conn, "0030")
+    migrator = create_async_engine(test_migration_url())
+    scheduler = create_async_engine(
+        db.url, connect_args={"server_settings": {"role": "birja_scheduler"}}
+    )
+    try:
+        async with migrator.begin() as conn:
+            world = await seed_portfolio_world(conn)
+        async with scheduler.connect() as conn:
+            assert await conn.scalar(text("SELECT current_user")) == "birja_scheduler"
+        assert await daily_task.daily_capture_schema_available(scheduler)
+
+        capture_at = datetime(2026, 12, 6, 22, 30, tzinfo=UTC)
+        result = await daily_task.run_portfolio_daily_capture(
+            sessionmaker=async_sessionmaker(scheduler),
+            settings=activation_settings(),
+            cursor=daily_task.DailyValueCursor(),
+            clock=lambda: capture_at,
+        )
+        assert (result.status, result.accepted, result.rejected) == ("ok", 4, 0)
+        async with db.connect() as conn:
+            observations = dict(
+                (
+                    await conn.execute(
+                        select(
+                            PortfolioDailyValue.portfolio_id, PortfolioDailyValue.total_value
+                        ).where(PortfolioDailyValue.utc_day == capture_at.date())
+                    )
+                )
+                .tuples()
+                .all()
+            )
+        assert observations.keys() == {world.single, world.first, world.sibling, world.foreign}
+        assert observations[world.single] == Decimal("9876.54")
+    finally:
+        await scheduler.dispose()
         await migrator.dispose()
 
 
