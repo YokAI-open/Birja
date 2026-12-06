@@ -262,8 +262,43 @@ class CurrentCampaign(unittest.TestCase):
             runner.execute_stages(dict.fromkeys(runner.STAGES, lambda: auth), lambda: None,
                                   stages=runner.SUCCESSOR_STAGES)
 
+    def test_dividend_launch_successor_is_separate_from_retained_daily_value_profile(self):
+        self.assertEqual(str(runner.archive_for_phase(27)),
+                         "/tmp/birja-backup-test-phase27-proof/recovery.tar.gz")
+        profile, payload, revision, stages = runner.SUCCESSORS[27]
+        self.assertEqual((profile, payload, revision), ("deploy-recovery-v10", 9, "0029"))
+        self.assertEqual(stages, (*runner.SUCCESSOR_STAGES[:2], "current0029-cold",
+                                  *runner.SUCCESSOR_STAGES[3:]))
+        self.assertEqual(runner.SUCCESSORS[24][:3], ("deploy-recovery-v9", 8, "0028"))
+
+    def test_detached_retained_client_installs_exact_successor_consumer(self):
+        smoke = runner.load("portfolio-smoke")
+        expected = "a" * 64
+        for phase in (24, 27):
+            with self.subTest(phase=phase), patch.object(smoke, "load_recovery") as load:
+                profile = runner.SUCCESSORS[phase][0]
+                archive = runner.archive_for_phase(phase)
+                with smoke.installed_recovery_verifier(archive, expected, profile=profile) as selected:
+                    self.assertIs(selected, load.return_value)
+                    load.return_value.bundle_verify.assert_called_once_with(
+                        archive, expected, required_profile=profile
+                    )
+                    installed_archive, installed_sha, host = load.return_value.bundle_install.call_args.args
+                    self.assertEqual((installed_archive, installed_sha), (archive, expected))
+                    self.assertEqual(load.return_value.bundle_install.call_args.kwargs,
+                                     {"required_profile": profile})
+                    load.assert_called_with(
+                        Path(host) / "var/lib/birja/recovery/releases" / expected / "deploy/verify-restore.py"
+                    )
+        with patch.object(smoke, "load_recovery") as load:
+            with self.assertRaisesRegex(ValueError, "unsupported installed campaign profile"):
+                with smoke.installed_recovery_verifier(runner.PHASE27_ARCHIVE, expected,
+                                                       profile="deploy-recovery-v11"):
+                    self.fail("unselected profile installed")
+            load.return_value.bundle_install.assert_not_called()
+
     def test_successor_receipt_requires_completed_graph_and_exact_source_and_image(self):
-        for phase in (21, 24):
+        for phase in (21, 24, 27):
             with self.subTest(phase=phase):
                 self.check_successor_receipt(phase)
 
@@ -292,7 +327,8 @@ class CurrentCampaign(unittest.TestCase):
             predecessor_binding = dict(binding, source_commit=predecessor["commit"],
                                        app_tree=predecessor["app_tree"],
                                        context_sha256=predecessor["archive_sha256"])
-            predecessor_record = root / "portfolio0027-image-binding.json"
+            predecessor_revision = "0028" if phase == 27 else "0027"
+            predecessor_record = root / f"portfolio{predecessor_revision}-image-binding.json"
             predecessor_data = json.dumps(predecessor_binding).encode()
             complete = {**identity, "archive": str(archive), "archive_sha256": expected,
                         "phase": phase, "suite": "recovery-successor",
@@ -300,10 +336,10 @@ class CurrentCampaign(unittest.TestCase):
                         "stage_order": list(stages), "current_stage": "selected-rollback",
                         "stages": dict.fromkeys(stages, "passed-authenticated"),
                         "current_image": binding, "ok": True, "whole7": True, "same_archive_final_ci": True}
-            if phase == 24:
+            if phase in {24, 27}:
                 complete["predecessor_image_sha256"] = hashlib.sha256(predecessor_data).hexdigest()
             fake = SimpleNamespace(r=SimpleNamespace(private=Path, bundle_verify=lambda *a, **k: None),
-                                   portfolio_sources=lambda: SimpleNamespace(PORTFOLIO0027=predecessor))
+                                   portfolio_sources=lambda: SimpleNamespace(PORTFOLIO0027=predecessor, PORTFOLIO0028=predecessor))
             with patch.object(runner, "load", return_value=fake), \
                  patch.object(runner, "successor_source_identity", return_value=identity), \
                  patch.object(runner, "campaign_sources", return_value={}), \
@@ -320,14 +356,14 @@ class CurrentCampaign(unittest.TestCase):
                 receipt.write_text(json.dumps(complete))
                 with self.assertRaisesRegex(ValueError, "hosted source"):
                     runner.verify_successor_receipt(archive, "f" * 40, phase=phase)
-                if phase == 24:
+                if phase in {24, 27}:
                     with self.assertRaises(FileNotFoundError):
                         runner.verify_successor_receipt(archive, identity["tested_source"], phase=phase)
                     predecessor_record.write_text(json.dumps(binding))
                     with self.assertRaisesRegex(ValueError, "tested source"):
                         runner.verify_successor_receipt(archive, identity["tested_source"], phase=phase)
                     predecessor_record.write_text(json.dumps({**predecessor_binding, "id": "sha256:" + "6" * 64}))
-                    with self.assertRaisesRegex(ValueError, "authenticated 0027 predecessor image"):
+                    with self.assertRaisesRegex(ValueError, f"authenticated {predecessor_revision} predecessor image"):
                         runner.verify_successor_receipt(archive, identity["tested_source"], phase=phase)
                     predecessor_record.write_bytes(predecessor_data)
                 authenticate.assert_not_called()
@@ -528,11 +564,11 @@ class CurrentCampaign(unittest.TestCase):
     def test_dev_diagnostic_uses_current_schema_without_app_account_insert(self):
         module = runner.load('test-dev-bootstrap')
         code = module.financial_program()
-        compile(code, '<dev0028>', 'exec')
-        self.assertIn("version_num FROM alembic_version\")=='0028'", code)
-        self.assertIn("PREFLIGHT_0028_SQL", code)
+        compile(code, '<dev0029>', 'exec')
+        self.assertIn("version_num FROM alembic_version\")=='0029'", code)
+        self.assertIn("PREFLIGHT_0029_SQL", code)
         self.assertIn("version_num='0018'", code)
-        self.assertIn("version_num='0028'", code)
+        self.assertIn("version_num='0029'", code)
         self.assertIn("D('124.45')", code)
         self.assertIn('7777', code)
         self.assertLess(code.index('INSERT INTO accounts'), code.index('SET ROLE birja_app'))

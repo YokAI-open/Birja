@@ -7,14 +7,16 @@ restart scans retained work again and the SQL boundary returns saved results.
 import asyncio
 import logging
 from dataclasses import dataclass
+from datetime import date
 from itertools import zip_longest
 
-from sqlalchemy import text
+from sqlalchemy import BigInteger, bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import SchedulerSettings
 from app.services.dividends import DividendRefused, process_dividend, record_dividend_hold
 from app.tasks.scheduler import CycleResult
+from app.tasks.stock_dividend_activation import read_activation
 
 logger = logging.getLogger(__name__)
 MAX_CANDIDATES = 100
@@ -35,9 +37,15 @@ VERIFIED = """SELECT en.id AS key,en.portfolio_id,en.event_id,en.id AS entitleme
  JOIN public.accounts ac ON (ac.id,ac.user_id)=(en.portfolio_id,en.user_id)
  JOIN public.stock_action_events e ON e.id=en.event_id
  JOIN public.stock_action_revisions r ON r.id=e.current_revision_id
+ LEFT JOIN public.stock_data_admissions calendar ON calendar.product='calendar'
  WHERE en.id>:after AND ac.closed_at IS NULL AND en.revision_id=r.id AND en.state='eligible'
+ AND (:owner=0 OR en.user_id=:owner)
  AND r.classification='supported_dividend'
- AND r.normalized_terms->>'payable_date' <=
+ AND coalesce(r.normalized_terms->>'ex_date' BETWEEN
+   calendar.calendar->>'coverage_start' AND calendar.calendar->>'coverage_end',true)
+ AND (en.eligible_quantity>0 OR EXISTS(SELECT FROM public.stock_dividend_payments p
+   WHERE (p.event_id,p.portfolio_id,p.user_id)=(en.event_id,en.portfolio_id,en.user_id)))
+ AND r.normalized_terms->>'payable_date' BETWEEN to_char(CAST(:launch AS date),'YYYY-MM-DD') AND
  to_char(clock_timestamp() AT TIME ZONE 'America/New_York','YYYY-MM-DD')
  AND NOT EXISTS(SELECT FROM public.stock_dividend_entitlements newer
  WHERE newer.event_id=en.event_id AND newer.portfolio_id=en.portfolio_id
@@ -51,17 +59,27 @@ ANCHORS = """SELECT p.id AS key,p.portfolio_id,p.id AS payment_id,
  JOIN public.accounts ac ON (ac.id,ac.user_id)=(p.portfolio_id,p.user_id)
  JOIN public.stock_action_events e ON e.id=p.event_id
  JOIN public.stock_action_revisions r ON r.id=e.current_revision_id
+ LEFT JOIN public.stock_data_admissions calendar ON calendar.product='calendar'
  JOIN public.stock_action_state st ON st.coin_id=p.coin_id
- WHERE p.id>:after AND ac.closed_at IS NULL AND (
+ LEFT JOIN LATERAL (
+   SELECT id,revision_id,state FROM public.stock_dividend_entitlements en
+   WHERE (en.event_id,en.portfolio_id,en.user_id)=(p.event_id,p.portfolio_id,p.user_id)
+   ORDER BY en.version DESC,en.id DESC LIMIT 1
+ ) latest ON true
+ WHERE p.id>:after AND ac.closed_at IS NULL AND (:owner=0 OR p.user_id=:owner)
+ AND p.payable_date BETWEEN :launch AND (clock_timestamp() AT TIME ZONE 'America/New_York')::date
+ AND (
  r.classification<>'supported_dividend' OR st.health<>'current'
  OR st.valid_until IS NULL OR st.valid_until<=clock_timestamp()
- OR NOT EXISTS(SELECT FROM public.stock_dividend_entitlements en
-   WHERE en.event_id=p.event_id AND en.portfolio_id=p.portfolio_id AND en.user_id=p.user_id
-   AND en.revision_id=r.id AND en.state='eligible'
-   AND NOT EXISTS(SELECT FROM public.stock_dividend_entitlements newer
-     WHERE newer.event_id=en.event_id AND newer.portfolio_id=en.portfolio_id
-     AND newer.user_id=en.user_id
-     AND (newer.version,newer.id)>(en.version,en.id)))
+ OR (r.fingerprint<>p.revision_fingerprint AND (
+   r.normalized_terms->>'payable_date'<to_char(CAST(:launch AS date),'YYYY-MM-DD')
+   OR NOT coalesce(r.normalized_terms->>'ex_date' BETWEEN
+     calendar.calendar->>'coverage_start' AND calendar.calendar->>'coverage_end',true))
+   AND NOT EXISTS(SELECT FROM public.stock_dividend_decisions d
+     WHERE (d.payment_id,d.portfolio_id,d.user_id)=(p.id,p.portfolio_id,p.user_id)
+     AND d.revision_fingerprint=r.fingerprint AND d.entitlement_id=latest.id
+     AND d.outcome IN ('applied','verified_no_change')))
+ OR latest.revision_id IS DISTINCT FROM r.id OR latest.state IS DISTINCT FROM 'eligible'
  OR EXISTS(SELECT FROM public.stock_action_events held
    WHERE held.coin_id=p.coin_id AND (
      EXISTS(SELECT FROM public.stock_action_revisions hr WHERE hr.event_id=held.id
@@ -72,21 +90,14 @@ ANCHORS = """SELECT p.id AS key,p.portfolio_id,p.id AS payment_id,
 
 
 async def _page(
-    sessionmaker: async_sessionmaker[AsyncSession], statement: str, after: int
+    db: AsyncSession, statement: str, after: int, launch: date, owner: int
 ) -> list[dict[str, int | str]]:
-    async with sessionmaker() as db:
-        rows = (
-            (await db.execute(text(statement), {"after": after, "cap": MAX_CANDIDATES // 2}))
-            .mappings()
-            .all()
-        )
-        if not rows and after:
-            rows = (
-                (await db.execute(text(statement), {"after": 0, "cap": MAX_CANDIDATES // 2}))
-                .mappings()
-                .all()
-            )
-        return [dict(row) for row in rows]
+    query = text(statement).bindparams(bindparam("owner", type_=BigInteger))
+    params = {"after": after, "cap": MAX_CANDIDATES // 2, "launch": launch, "owner": owner}
+    rows = (await db.execute(query, params)).mappings().all()
+    if not rows and after:
+        rows = (await db.execute(query, {**params, "after": 0})).mappings().all()
+    return [dict(row) for row in rows]
 
 
 async def run_dividend_cycle(
@@ -95,14 +106,24 @@ async def run_dividend_cycle(
     settings: SchedulerSettings,
     cursor: DividendCursor | None = None,
 ) -> CycleResult:
-    if not settings.stock_actions_enabled:
+    if (
+        getattr(settings, "stock_dividend_posting_enabled", False) is not True
+        or not settings.stock_actions_enabled
+    ):
         return CycleResult("ok")
     cursor = cursor if cursor is not None else DividendCursor()
     accepted = rejected = 0
     try:
         async with asyncio.timeout(CYCLE_SECONDS):
-            verified = await _page(sessionmaker, VERIFIED, cursor.verified)
-            anchors = await _page(sessionmaker, ANCHORS, cursor.anchors)
+            async with sessionmaker() as db:
+                activation = await read_activation(await db.connection(), settings)
+                launch = activation.bound_date
+                if activation.status != "ready" or launch is None:
+                    logger.warning("dividend cycle blocked: %s", activation.status)
+                    return CycleResult("source_error")
+                owner = settings.stock_data_owner_id
+                verified = await _page(db, VERIFIED, cursor.verified, launch, owner)
+                anchors = await _page(db, ANCHORS, cursor.anchors, launch, owner)
             for target, anchor in zip_longest(verified, anchors):
                 for candidate, held in ((target, False), (anchor, True)):
                     if candidate is None:

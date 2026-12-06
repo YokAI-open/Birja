@@ -7,14 +7,20 @@ unchanged restricted SQL functions; cleanup runs after all clients finish.
 import asyncio
 import json
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import SchedulerSettings
 from app.services import dividends
+from app.services.corporate_actions import _load_admission
+from app.services.dividend_source_evidence import DIVIDEND_EVIDENCE_FIELDS
+from app.services.stock_quotes import load_stock_catalog
+from app.tasks.stock_actions import _featured_proof_key
 from tests.stock_action_fixtures import (
     install_current_runtime_roles,
     synthetic_corruption,
@@ -27,6 +33,27 @@ from tests.test_stock_action_migrations import event
 __all__ = ["ownership", "status_case", "stock_trade_case", "dividend_case"]
 
 
+def configured_posting(launch: date, **overrides) -> SchedulerSettings:
+    return SchedulerSettings(
+        **{
+            "env": "test",
+            "stock_actions_enabled": True,
+            "stock_actions_coverage_start": "2026-01-01T00:00:00Z",
+            "stock_dividend_posting_enabled": True,
+            "stock_dividend_launch_date": launch,
+            "alpaca_api_key": "synthetic-key",
+            "alpaca_secret_key": "synthetic-secret",
+            **overrides,
+        }
+    )
+
+
+async def posting_settings(factory) -> SchedulerSettings:
+    async with factory() as db:
+        launch = await db.execute(text("SELECT launch_date FROM stock_dividend_launch_policy"))
+        return configured_posting(launch.scalar_one())
+
+
 async def require_owned(db):
     assert await db.scalar(
         text(
@@ -36,9 +63,177 @@ async def require_owned(db):
     ), "Committed financial fixture requires the guarded disposable test owner"
 
 
+async def bind_synthetic_launch(db, launch_date: date) -> None:
+    """Seed historical policy in an owned fixture, separate from the real binder tests."""
+    await require_owned(db)
+    await db.execute(
+        text("""
+            INSERT INTO public.stock_dividend_launch_policy(singleton,launch_date,bound_at)
+            VALUES (true,:launch_date,:bound_at)
+        """),
+        {
+            "launch_date": launch_date,
+            "bound_at": datetime.combine(launch_date, time.min, ZoneInfo("America/New_York")),
+        },
+    )
+
+
+async def complete_featured_dividend_fixture(db, event_id: int) -> None:
+    """Retain reviewed source and completion rows for older featured ledger fixtures."""
+    await require_owned(db)
+    row = (
+        await db.execute(
+            text("""
+                SELECT r.id AS revision_id, r.source_id, r.normalized_terms AS terms,
+                       r.classification, r.observed_at, s.provider_event_id, e.coin_id,
+                       i.provider_asset_id, i.listing_exchange, c.symbol,
+                       a.epoch, a.coverage_start, a.covered_until,
+                       g.generation, g.reviewed_at, g.valid_until, g.scope, g.allowed_fields,
+                       (SELECT generation FROM stock_data_admissions WHERE product='calendar')
+                         AS calendar_generation
+                FROM stock_action_events e
+                JOIN stock_action_revisions r ON r.id=e.current_revision_id
+                JOIN stock_action_sources s ON s.id=r.source_id
+                JOIN stock_action_state a ON a.coin_id=e.coin_id
+                JOIN stock_instruments i ON i.coin_id=e.coin_id
+                JOIN coins c ON c.id=e.coin_id
+                JOIN stock_data_admissions g ON g.product='actions'
+                WHERE e.id=:event_id
+            """),
+            {"event_id": event_id},
+        )
+    ).one()
+    if row.classification != "supported_dividend":
+        return
+    cutoff = await db.scalar(
+        text("SELECT opens_at FROM public.stock_sessions WHERE exchange=:e AND session_date=:day"),
+        {"e": row.listing_exchange, "day": date.fromisoformat(row.terms["ex_date"])},
+    )
+    assert cutoff is not None
+    now = await db.scalar(text("SELECT clock_timestamp()"))
+    asset = row.provider_asset_id or f"synthetic-dividend-asset-{row.coin_id}"
+    if row.provider_asset_id is None:
+        await db.execute(
+            text("""UPDATE stock_instruments SET provider_asset_id=:asset,
+              provider_verified_at=:verified WHERE coin_id=:coin"""),
+            {"asset": asset, "verified": now, "coin": row.coin_id},
+        )
+    reviewed = {
+        **{
+            key: row.terms[key]
+            for key in (
+                "currency",
+                "subtype",
+                "foreign",
+                "special",
+                "due_bills",
+                "ex_date",
+                "record_date",
+                "payable_date",
+            )
+        },
+        "rate": format(Decimal(row.terms["rate"]), "f"),
+        "provider_event_id": row.provider_event_id,
+        "provider_asset_id": asset,
+        "symbol": row.symbol,
+        "exchange": "XNAS" if row.listing_exchange == "NASDAQ" else "XNYS",
+        "process_date": row.terms.get("process_date", row.terms["ex_date"]),
+        "source": "issuer_exchange",
+        "evidence_ref": "synthetic-dividend-cash-proof",
+        "evidence_digest": "a3" * 32,
+        "reviewed_at": row.reviewed_at.isoformat(),
+        "valid_until": row.valid_until.isoformat(),
+    }
+    terms = {
+        **row.terms,
+        "coin_id": row.coin_id,
+        "provider_asset_id": asset,
+        "symbol": row.symbol,
+        "process_date": reviewed["process_date"],
+        "dividend_evidence_ref": reviewed["evidence_ref"],
+        "dividend_evidence_digest": reviewed["evidence_digest"],
+        "dividend_evidence_valid_until": reviewed["valid_until"],
+    }
+    await db.execute(
+        text("""UPDATE stock_action_revisions SET normalized_terms=CAST(:terms AS jsonb),
+          verified_cutoff=:cutoff WHERE id=:revision"""),
+        {"terms": json.dumps(terms), "cutoff": cutoff, "revision": row.revision_id},
+    )
+    reviews = [
+        prior
+        for prior in row.scope.get("dividend_evidence", [])
+        if prior["provider_event_id"] != row.provider_event_id
+    ]
+    await db.execute(
+        text("""UPDATE stock_data_admissions SET scope=CAST(:scope AS jsonb),
+          allowed_fields=CAST(:fields AS jsonb) WHERE product='actions'"""),
+        {
+            "scope": json.dumps({**row.scope, "dividend_evidence": [*reviews, reviewed]}),
+            "fields": json.dumps(sorted(set(row.allowed_fields) | DIVIDEND_EVIDENCE_FIELDS)),
+        },
+    )
+    connection = await db.connection() if isinstance(db, AsyncSession) else db
+    async with AsyncSession(bind=connection) as reader:
+        authority = {}
+        for product in ("actions", "calendar", "reference"):
+            grant = await _load_admission(reader, product)
+            assert grant is not None
+            authority[product] = grant
+        scope_key = _featured_proof_key(
+            authority,
+            await load_stock_catalog(reader),
+            {"account": row.scope["account"], "server": row.scope["server"]},
+            row.coverage_start,
+            31,
+        )
+    sweep_key = "c9" * 32
+    checked = now.isoformat()
+    start = row.coverage_start.isoformat()
+    end = row.covered_until.isoformat()
+    marker = {
+        "state_epoch": row.epoch,
+        "policy_key": scope_key,
+        "last_completed": {
+            "policy_key": scope_key,
+            "known_sweep_key": sweep_key,
+            "calendar_generation": row.calendar_generation,
+            "segment_days": 31,
+            "start": start,
+            "end": end,
+            "checked_at": checked,
+            "replay": {
+                "start": start,
+                "terminal_start": start,
+                "end": end,
+                "target": end,
+                "reason": "historical_until_close",
+            },
+        },
+    }
+    await db.execute(
+        text("""INSERT INTO stock_action_observations(event_id,revision_id,source_id,
+          admission_generation,source_kind,observed_at,cycle_id)
+          VALUES (:event,:revision,:source,:generation,'rest',:checked,:sweep_key)"""),
+        {
+            "event": event_id,
+            "revision": row.revision_id,
+            "source": row.source_id,
+            "generation": row.generation,
+            "checked": now,
+            "sweep_key": sweep_key,
+        },
+    )
+    await db.execute(
+        text("""UPDATE stock_action_state
+          SET checked_at=:checked,staged_continuation=CAST(:stage AS jsonb) WHERE coin_id=:coin"""),
+        {"checked": now, "stage": json.dumps(marker), "coin": row.coin_id},
+    )
+
+
 @pytest_asyncio.fixture
 async def dividend_case(stock_trade_case, engine, request):
     factory, cid, uid, now = stock_trade_case
+    scheduled = getattr(request, "param", None)
     async with engine.begin() as conn:
         await install_current_runtime_roles(conn)
     ids = None
@@ -61,7 +256,9 @@ async def dividend_case(stock_trade_case, engine, request):
                 "symbol": "AAPL",
                 "ex_date": str(now.date() - timedelta(days=3)),
                 "record_date": str(now.date() - timedelta(days=2)),
-                "payable_date": str(now.date() - timedelta(days=1)),
+                "payable_date": str(
+                    now.date() + timedelta(days=2 if scheduled == "future" else -1)
+                ),
             }
             cutoff = await db.scalar(
                 text(
@@ -122,11 +319,15 @@ async def dividend_case(stock_trade_case, engine, request):
                 "entitlement_id": ent,
                 "entitlement_fingerprint": "b" * 64,
             }
+            launch = now.date() if scheduled else date.fromisoformat(terms["payable_date"])
+            await bind_synthetic_launch(db, launch)
+            await complete_featured_dividend_fixture(db, eid)
         yield factory, ids
     finally:
         async with factory.begin() as db:
             await require_owned(db)
             await db.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
+            await db.execute(text("TRUNCATE public.stock_dividend_launch_policy"))
             for table in ("stock_dividend_decisions", "stock_dividend_payments"):
                 async with synthetic_corruption(db, table, trigger="stock_dividend_immutable"):
                     await db.execute(
@@ -190,7 +391,9 @@ async def hold(factory, payment, fingerprint):
         )
 
 
-async def successor(conn, ids, *, rate="0.75", classification="supported_dividend", eligible=True):
+async def successor(
+    conn, ids, *, rate="0.75", payable_date=None, classification="supported_dividend", eligible=True
+):
     """Append current-root synthetic evidence; accounting remains actual restricted SQL."""
     fp = (
         await conn.execute(text("SELECT encode(sha256(gen_random_uuid()::text::bytea),'hex')"))
@@ -201,9 +404,19 @@ async def successor(conn, ids, *, rate="0.75", classification="supported_dividen
       ordinal,fingerprint,mutation_kind,observed_at,admission_generation,normalized_terms,
       classification,reason,verified_cutoff)
       SELECT event_id,source_id,ordinal+1,:fp,'snapshot',clock_timestamp(),admission_generation,
-      jsonb_set(normalized_terms,'{rate}',to_jsonb(CAST(:rate AS text))),:classification,'fixture',
+      normalized_terms || CAST(:changes AS jsonb),:classification,'fixture',
       NULL FROM stock_action_revisions WHERE id=:revision_id RETURNING id"""),
-            {**ids, "fp": fp, "rate": rate, "classification": classification},
+            {
+                **ids,
+                "fp": fp,
+                "changes": json.dumps(
+                    {
+                        "rate": rate,
+                        **({"payable_date": payable_date.isoformat()} if payable_date else {}),
+                    }
+                ),
+                "classification": classification,
+            },
         )
     ).scalar_one()
     await conn.execute(
@@ -213,6 +426,7 @@ async def successor(conn, ids, *, rate="0.75", classification="supported_dividen
     await conn.execute(
         text("UPDATE stock_action_state SET epoch=epoch+1 WHERE coin_id=:coin_id"), ids
     )
+    await complete_featured_dividend_fixture(conn, ids["event_id"])
     new = {**ids, "revision_id": rid, "revision_fingerprint": fp}
     if eligible:
         efp = (

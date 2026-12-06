@@ -868,6 +868,31 @@ async def test_entitlement_historical_quantity_and_idempotent_snapshot(actions):
         assert await derive_dividend_entitlements(db, event.event_id) == entitlements
 
 
+@pytest.mark.parametrize("blocker", ["unresolved_history", "cutoff_before_coverage"])
+async def test_launch_handoff_requires_reviewed_historical_hold_resolution(actions, blocker):
+    factory, cid, _, _, auth = actions
+    event, action = await prepare_dividend(
+        actions, **({"rate": None} if blocker == "unresolved_history" else {})
+    )
+    async with factory.begin() as db:
+        if blocker == "unresolved_history":
+            (corrected,) = await persist_action_batch(
+                db, batch(replace(action, rate=Decimal("0.50"))), auth
+            )
+            assert corrected.classification == "supported_dividend"
+        cutoff = previous_session(action.observed_at).opens_at
+        assert cutoff is not None
+        state = await db.get(StockActionState, cid)
+        assert state is not None
+        state.health = "current"
+        state.valid_until = auth.valid_until
+        if blocker == "cutoff_before_coverage":
+            state.coverage_start = cutoff + timedelta(microseconds=1)
+        await db.flush()
+        (held,) = await derive_dividend_entitlements(db, event.event_id)
+        assert held.state == "held" and held.eligible_quantity == 0
+
+
 @pytest_asyncio.fixture
 async def actions(ownership):
     factory, cid, uid = ownership

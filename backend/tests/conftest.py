@@ -170,6 +170,20 @@ async def clean_auth_redis(redis_client: Redis) -> None:
 
 
 @pytest_asyncio.fixture
+async def clean_account_attempts(redis_client: Redis) -> AsyncIterator[None]:
+    """Keep the shared synthetic provider quota local to each test."""
+    from app.tasks.stock_scheduler import ACCOUNT_WINDOW_PREFIX
+
+    async def clear() -> None:
+        async for key in redis_client.scan_iter(match=ACCOUNT_WINDOW_PREFIX + "*"):
+            await redis_client.delete(key)
+
+    await clear()
+    yield
+    await clear()
+
+
+@pytest_asyncio.fixture
 async def clean_stock_discovery(engine: AsyncEngine, migrated: None) -> AsyncIterator[None]:
     """Clear synthetic mutable discovery state, preserving both seeded catalogues."""
     from sqlalchemy import delete

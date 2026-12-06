@@ -48,7 +48,8 @@ def options(argv):
         assert (inventory.get('recovery_profile'),family.get('version'),family.get('revision')) in {
             ('deploy-recovery-v3',2,'0020'), ('deploy-recovery-v4',3,'0023'),
             ('deploy-recovery-v5',4,'0024'), ('deploy-recovery-v7',6,'0026'),
-            ('deploy-recovery-v8',7,'0027'), ('deploy-recovery-v9',8,'0028')}
+            ('deploy-recovery-v8',7,'0027'), ('deploy-recovery-v9',8,'0028'),
+            ('deploy-recovery-v10',9,'0029')}
     return a
 
 
@@ -95,6 +96,11 @@ def approved_runtime_artifacts(old_lock, current_lock):
     assert before['version']=='2.9.0' and after['version']=='2.9.2'
     assert fingerprint(before)=='94eaf4580a2e9ddcebeb20c972343bd5ba85647b9d292423921c9652fc3eac21'
     assert fingerprint(after)=='4ad11523a6d2c2d0989a1eb5dd28d6edfa8c86170728ffc04ca47e1b173d3f79'
+    before, after = original.pop('filelock'), current.pop('filelock')
+    # PR 64 verified the exact patched filelock record against the retained lock.
+    assert before['version']=='4.2.4' and after['version']=='4.3.0'
+    assert fingerprint(before)=='265581f32cfbec010f4276579dce30b2da769d421651114dc55ef27f433a2e6e'
+    assert fingerprint(after)=='f3d9892fb17145f99763060b7ccc120ac07fc6a29ef67ad37e9bd0655d0923f6'
     assert original == current
 
 
@@ -107,13 +113,14 @@ def orchestration_self_test():
     for package, field, value in [('opentelemetry-api','version','1.45.3'),
                                   ('opentelemetry-api','dependencies',[]),
                                   ('dnspython','version','2.9.3'),
+                                  ('filelock','version','4.3.1'),
                                   ('typing-extensions','version','0.0.0')]:
         damaged=copy.deepcopy(current_lock)
         next(p for p in damaged['package'] if p['name']==package)[field]=value
         try: approved_runtime_artifacts(historical,damaged)
         except AssertionError: pass
         else: raise AssertionError('unapproved package drift accepted')
-    for package in ('opentelemetry-api','dnspython','exchange-calendars'):
+    for package in ('opentelemetry-api','dnspython','filelock','exchange-calendars'):
         damaged=copy.deepcopy(current_lock)
         next(p for p in damaged['package'] if p['name']==package)['wheels'][0]['hash']='sha256:'+'0'*64
         try: approved_runtime_artifacts(historical,damaged)
@@ -139,6 +146,7 @@ def orchestration_self_test():
                  'deploy/db/pg_hba.conf','docker-compose.prod.yml',
                  'deploy/smoke-prod.sh','deploy/configure-db.sh','deploy/provision-db-tls.sh',
                  'deploy/backup-snapshot.py','deploy/db/bootstrap-roles.sql','deploy/datastore-bindings.py',
+                 'deploy/datastores/Dockerfile','deploy/datastores/build.sh',
                  'backend/Dockerfile','backend/uv.lock','backend/pyproject.toml','frontend/Dockerfile']
         for name in names:
             dest=app/name
@@ -170,7 +178,7 @@ def orchestration_self_test():
         git('tag','v0.3.1')
         old=git('rev-parse','HEAD')
         git('checkout','main')
-        run(['bash','-c','exec 9>"$1"; flock -n 9; BIRJA_BACKUP_LOCK_FD=9 bash "$2" --install --approved-operation install-retained-deploy --tested-source "$3"; ! flock -n "$1" true',
+        run(['bash','-ec','exec 9>"$1"; flock -n 9; BIRJA_BACKUP_LOCK_FD=9 bash "$2" --install --approved-operation install-retained-deploy --tested-source "$3"; ! flock -n "$1" true',
             '_',str(root/'operation.lock'),str(app/'deploy/deploy-entrypoint.sh'),current])
         launcher=root/'bin/birja-deploy'
         legacy=app/'deploy/deploy.sh'

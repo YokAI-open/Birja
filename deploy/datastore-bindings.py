@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fixed protected existing-volume bindings for retained production orchestration."""
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -17,6 +18,12 @@ OVERLAY = Path("/var/lib/birja/ops/datastore-volumes.json")
 LOCK = Path("/var/lock/birja-deploy.lock")
 ENV = {"PATH": "/usr/bin:/bin", "HOME": "/tmp", "LANG": "C.UTF-8"}
 LOGICAL = {"pgdata", "redisdata"}
+PREDECESSOR_IMAGES = {
+    "postgres": "cgr.dev/chainguard/postgres@sha256:adbf3d8db097696ed6e997b108b51393786be999c04d543502f8959e1bafa8de",
+    "redis": "cgr.dev/chainguard/redis@sha256:26bb2dd4412f902f3decd44fba5dfaef4360d97004d44f6cff7f28d6aba19c48",
+}
+PREDECESSOR_SOURCE = "ad67c345da074258e3907082331c44721bece68a"  # v0.10.0
+PREDECESSOR_HBA_SHA256 = "3d43c597bdc7028e2a1f262b0601c2714989dee403e9959256b90635c1d142cf"
 
 PROBES = {
     "pgdata": """for p in /selected/18 /selected/18/docker /selected/18/docker/global /selected/18/docker/PG_VERSION /selected/18/docker/global/pg_control; do test ! -L "$p"; done
@@ -126,8 +133,8 @@ def inspect_volumes(binding):
     return {row["Name"]: row for row in rows}
 
 
-def images():
-    source = (HERE.parent / "docker-compose.prod.yml").read_text()
+def images(compose=None):
+    source = (compose or HERE.parent / "docker-compose.prod.yml").read_text()
     return {
         service: re.search(
             r"^  " + service + r":\n.*?^    image: (\S+)$",
@@ -140,7 +147,7 @@ def images():
 
 def check_data(binding, volumes):
     image = images()["postgres"]
-    require(re.fullmatch(r"cgr\.dev/chainguard/postgres@sha256:[0-9a-f]{64}", image))
+    require(re.fullmatch(r"sha256:[0-9a-f]{64}", image))
     for logical in sorted(LOGICAL):
         name = binding["volumes"][logical]["candidate"]["name"]
         # A volume mount can implicitly create a deleted source. A bind mount
@@ -204,8 +211,47 @@ def write_overlay(binding):
         temporary.unlink(missing_ok=True)
 
 
-def check_running(binding):
+def inspect_image(ref):
+    approved = json.loads(command(
+        ["/usr/bin/docker", "image", "inspect", ref, "--platform", "linux/amd64"]
+    ))
+    require(len(approved) == 1 and approved[0]["Os"] == "linux"
+            and approved[0]["Architecture"] == "amd64")
+    return approved[0]["Id"]
+
+
+def retained_hba(path, expected_image, *, old_image):
+    release = path.parent.parent
+    require(path == release / "deploy/db" and release.parent == HERE.parent.parent)
+    require(re.fullmatch(r"[0-9a-f]{64}", release.name))
+    protected(path, directory=True)
+    manifest = release / "MANIFEST.json"
+    policy = path / "pg_hba.conf"
+    protected(manifest)
+    protected(policy)
+    require(manifest.stat().st_size <= 1024 * 1024 and policy.stat().st_size <= 8192)
+    encoded = manifest.read_bytes()
+    require(hashlib.sha256(encoded).hexdigest() == release.name)
+    record = json.loads(encoded, object_pairs_hook=unique_object)
+    require(
+        record["profile"] == "retained-deploy-v1"
+        and re.fullmatch(r"[0-9a-f]{40}", record["tested_source"])
+        and record["files"]["deploy/db/pg_hba.conf"] == PREDECESSOR_HBA_SHA256
+        and hashlib.sha256(policy.read_bytes()).hexdigest() == PREDECESSOR_HBA_SHA256
+    )
+    if old_image:
+        require(record["tested_source"] == PREDECESSOR_SOURCE)
+    else:
+        compose = release / "docker-compose.prod.yml"
+        protected(compose)
+        require(compose.stat().st_size <= 1024 * 1024)
+        require(hashlib.sha256(compose.read_bytes()).hexdigest() == record["files"][compose.name])
+        require(images(compose)["postgres"] == expected_image)
+
+
+def check_running(binding, *, before_upgrade=False):
     projection = '{"Id":{{json .Id}},"Image":{{json .Image}},"ImageManifestDescriptor":{{json .ImageManifestDescriptor}},"Platform":{{json .Platform}},"State":{"Running":{{json .State.Running}}},"Config":{"User":{{json .Config.User}},"Labels":{{json .Config.Labels}}},"HostConfig":{"PortBindings":{{json .HostConfig.PortBindings}},"Privileged":{{json .HostConfig.Privileged}}},"Mounts":{{json .Mounts}},"NetworkSettings":{"Networks":{{json .NetworkSettings.Networks}}}}'
+    approved_images = images()
     for service, logical, destination, user in [
         ("postgres", "pgdata", "/var/lib/postgresql", "70:70"),
         ("redis", "redisdata", "/data", "65532"),
@@ -236,32 +282,22 @@ def check_running(binding):
             and labels["com.docker.compose.service"] == service
         )
         require(row["Id"] == ids[0] and row["State"]["Running"] is True)
-        approved = json.loads(
-            command(
-                [
-                    "/usr/bin/docker",
-                    "image",
-                    "inspect",
-                    images()[service],
-                    "--platform",
-                    "linux/amd64",
-                ]
-            )
-        )
-        require(
-            len(approved) == 1
-            and approved[0]["Os"] == "linux"
-            and approved[0]["Architecture"] == "amd64"
-        )
-        if row["Image"] != approved[0]["Id"]:
+        approved_image = approved_images[service]
+        require(re.fullmatch(r"sha256:[0-9a-f]{64}", approved_image))
+        if before_upgrade and row["Image"] != approved_image:
+            predecessor = PREDECESSOR_IMAGES[service]
+            child = inspect_image(predecessor)
             descriptor = row.get("ImageManifestDescriptor")
-            require(row["Image"] == images()[service].split("@", 1)[1])
             require(
-                isinstance(descriptor, dict)
-                and descriptor.get("digest") == approved[0]["Id"]
-                and descriptor.get("platform")
-                == {"architecture": "amd64", "os": "linux"}
+                row["Image"] == child or (
+                    row["Image"] == predecessor.split("@", 1)[1]
+                    and isinstance(descriptor, dict)
+                    and descriptor.get("digest") == child
+                    and descriptor.get("platform") == {"architecture": "amd64", "os": "linux"}
+                )
             )
+        else:
+            require(inspect_image(approved_image) == approved_image == row["Image"])
         require(row["Platform"] == "linux")
         require(
             row["Config"]["User"] == user and row["HostConfig"]["Privileged"] is False
@@ -286,6 +322,12 @@ def check_running(binding):
         )
         require(len(binds) == len(expected))
         require({m["Destination"] for m in binds} == set(expected))
+        if service == "postgres" and before_upgrade:
+            path = next(Path(m["Source"]) for m in binds if m["Destination"] == "/run/birja/db-hba")
+            old_image = row["Image"] != approved_image
+            if old_image or path != HERE / "db":
+                retained_hba(path, approved_image, old_image=old_image)
+                expected["/run/birja/db-hba"] = str(path)
         require(
             all(
                 m["Type"] == "bind"
@@ -315,7 +357,8 @@ def operation_lock(inherited=None):
 
 def main(args=None, inherited=None):
     args = sys.argv[1:] if args is None else args
-    require(args in [["--check-volumes"], ["--write-overlay"], ["--check-running"]])
+    require(args in [["--check-volumes"], ["--write-overlay"], ["--check-running"],
+                     ["--check-running-before-upgrade"]])
     with operation_lock(inherited):
         binding = read_bindings()
         volumes = inspect_volumes(binding)
@@ -324,7 +367,7 @@ def main(args=None, inherited=None):
         elif args == ["--check-volumes"]:
             check_data(binding, volumes)
         else:
-            check_running(binding)
+            check_running(binding, before_upgrade=args == ["--check-running-before-upgrade"])
 
 
 if __name__ == "__main__":

@@ -11,14 +11,20 @@ lane=paired
 revision=0027
 predecessor_revision=0023
 predecessor_binding=predecessor0023
+postgres_image=cgr.dev/chainguard/postgres@sha256:adbf3d8db097696ed6e997b108b51393786be999c04d543502f8959e1bafa8de
+redis_image=cgr.dev/chainguard/redis@sha256:26bb2dd4412f902f3decd44fba5dfaef4360d97004d44f6cff7f28d6aba19c48
 if (( $# )); then
   [[ ( $# == 6 || $# == 8 ) && $1 == --lane && $3 == --archive && $5 == --sha256 ]]
   lane=$2 archive=$4 archive_sha=$6
   if (( $# == 8 )); then
-    [[ $7 == --revision && $8 == 0028 ]]
-    revision=0028
-    predecessor_revision=0027
-    predecessor_binding=portfolio0027
+    [[ $7 == --revision && ( $8 == 0028 || $8 == 0029 ) ]]
+    revision=$8
+    if [[ $revision == 0028 ]]; then
+      predecessor_revision=0027
+    else
+      predecessor_revision=0028
+    fi
+    predecessor_binding=portfolio$predecessor_revision
   fi
   [[ $lane =~ ^(retained0025|cold|roles|upgraded|fresh|rollback)$ ]]
   [[ $archive == /tmp/birja-backup-test-*/recovery.tar.gz && $archive == "$(realpath -- "$archive")" ]]
@@ -31,6 +37,14 @@ if (( $# )); then
     predecessor_image=$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' \
       "$archive_dir/$predecessor_binding-image-binding.json")
     [[ $predecessor_image =~ ^sha256:[a-f0-9]{64}$ ]]
+  fi
+  if [[ $revision == 0029 && $lane != retained0025 ]]; then
+    read -r postgres_image redis_image < <("$PYTHON" -c '
+import runpy
+images = runpy.run_path("deploy/datastore-bindings.py")["images"]()
+print(images["postgres"], images["redis"])
+')
+    [[ $postgres_image =~ ^sha256:[a-f0-9]{64}$ && $redis_image =~ ^sha256:[a-f0-9]{64}$ ]]
   fi
 fi
 test -x "$PYTHON"
@@ -91,7 +105,7 @@ start_postgres() {
     -e POSTGRES_PASSWORD=test -e POSTGRES_DB=birja_test \
     -v "$stage/ca.crt:/fixture-cert.crt:ro" -v "$stage/server.key:/fixture-key.key:ro" \
     -p 127.0.0.1:55434:5432 \
-    cgr.dev/chainguard/postgres@sha256:adbf3d8db097696ed6e997b108b51393786be999c04d543502f8959e1bafa8de \
+    "$postgres_image" \
     -c ssl=on -c ssl_cert_file=/fixture-cert.crt -c ssl_key_file=/fixture-key.key)
   if [[ -n "$network" ]]; then
     # The host-only seed client uses the loopback port. Application image clients
@@ -154,7 +168,7 @@ PY
 }
 start_cache() {
   redis=$(docker run -d --pull never --network none \
-    cgr.dev/chainguard/redis@sha256:26bb2dd4412f902f3decd44fba5dfaef4360d97004d44f6cff7f28d6aba19c48 \
+    "$redis_image" \
     --save '' --appendonly no)
   for try in {1..10}; do
     if [[ "$(docker exec "$redis" redis-cli ping 2>/dev/null)" == PONG ]]; then return; fi
@@ -250,10 +264,58 @@ runtime() {
     "$@" --entrypoint python "$image" -
 }
 
+dividend_launch() {
+  local mode=$1 database=$2
+  local plan="$stage/dividend-compose.json" test_project
+  test_project="birja-launch-proof-${stage##*.}"
+  test_project=${test_project,,}
+  # Exercise the production stage/readback functions with an isolated Compose
+  # scheduler using the authenticated image and scheduler TLS role.
+  "$PYTHON" - "$plan" "$stage" "$network" "$current_image" "$database" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+output, stage, network, image, db = sys.argv[1:]
+assert db in {"birja_test", "birja_restore_test"}
+environment = {
+    "ENV": "prod",
+    "DATABASE_URL": f"postgresql+asyncpg://birja_scheduler:test-scheduler@postgres:5432/{db}",
+    "DATABASE_SSL_CA_FILE": "/run/birja/db-ca.crt",
+    "REDIS_URL": "redis://127.0.0.1:6379/0",
+    "PRICE_SOURCE": "kraken",
+    "STOCK_DIVIDEND_POSTING_ENABLED": "false",
+}
+service = {"image": image, "pull_policy": "never", "environment": environment,
+           "volumes": [stage + "/ca.crt:/run/birja/db-ca.crt:ro"], "networks": ["proof"]}
+migrator = {**service, "environment": {**environment, "DATABASE_URL":
+            f"postgresql+asyncpg://birja_migrator:fixture-migrator-only@postgres:5432/{db}"}}
+Path(output).write_text(json.dumps({
+    "services": {"scheduler": service, "migrate": migrator},
+    "networks": {"proof": {"name": network, "external": True}},
+}))
+PY
+  (
+    . "$ROOT/deploy/deploy.sh"
+    dc() {
+      docker compose --env-file /dev/null -p "$test_project" -f "$plan" "$@"
+    }
+    stage_dividend_scheduler
+    if [[ $mode == bind ]]; then
+      local day
+      day=$(sql -d "$database" -c "SELECT (clock_timestamp() AT TIME ZONE 'America/New_York')::date")
+      dc run --rm --no-deps -T --entrypoint python migrate \
+        -m app.tasks.stock_dividend_activation --bind --launch-date "$day" |
+        "$PYTHON" -c 'import json,sys; v=json.load(sys.stdin); assert v["status"]=="bound" and v["revision"]=="0029" and v["configured_date"]==v["bound_date"]==sys.argv[1]' "$day"
+      stage_dividend_scheduler
+    fi
+  )
+}
+
 old_runtime() {
   local mode=$1
-  if [[ $predecessor_revision == 0027 ]]; then
-    "$PYTHON" "$contracts" --catalog-runtime-program roles /run/birja/catalog-receipts.json 0027 |
+  if [[ $predecessor_revision != 0023 ]]; then
+    "$PYTHON" "$contracts" --catalog-runtime-program roles /run/birja/catalog-receipts.json "$predecessor_revision" |
       runtime "$predecessor_image" birja_test
   else
     "$PYTHON" "$contracts" --catalog-runtime-program "$mode" "$predecessor" |
@@ -264,7 +326,7 @@ old_runtime() {
 }
 
 daily_values() {
-  "$PYTHON" "$contracts" --daily-value-program "$1" | runtime "$current_image" "$2"
+  "$PYTHON" "$contracts" --daily-value-program "$1" "$revision" | runtime "$current_image" "$2"
 }
 
 use_primary_name() {
@@ -280,7 +342,9 @@ downgrade_refuses() {
     "$PYTHON" -m alembic downgrade 0025) >"$stage/downgrade.log" 2>&1; then
     return 1
   fi
-  if [[ $revision == 0028 ]]; then
+  if [[ $revision == 0029 ]]; then
+    grep -qi 'dividend launch downgrade refused' "$stage/downgrade.log"
+  elif [[ $revision == 0028 ]]; then
     grep -q 'Daily value downgrade refused; portfolio observations are retained' "$stage/downgrade.log"
   else
     grep -q 'ck_stock_catalog_listings_source_known.*is violated' "$stage/downgrade.log"
@@ -292,6 +356,7 @@ downgrade_refuses() {
 
 current_authority() {
   local database=$1
+  if [[ $revision == 0029 ]]; then dividend_launch check "$database"; fi
   "$PYTHON" "$contracts" --catalog-runtime-program roles /run/birja/catalog-receipts.json "$revision" |
     runtime "$current_image" "$database"
   observe "$installed" "$database" authority
@@ -301,8 +366,8 @@ current_authority() {
 if [[ $lane =~ ^(cold|upgraded|rollback)$ ]]; then
   predecessor="$stage/predecessor"
   mkdir "$predecessor"
-  if [[ $revision == 0028 ]]; then
-    "$PYTHON" "$contracts" --materialize-0027 "$predecessor" "$archive" "$archive_sha"
+  if [[ $predecessor_revision != 0023 ]]; then
+    "$PYTHON" "$contracts" "--materialize-$predecessor_revision" "$predecessor" "$archive" "$archive_sha"
   else
     "$PYTHON" "$contracts" --materialize-predecessor "$predecessor"
   fi
@@ -311,12 +376,22 @@ if [[ $lane =~ ^(cold|upgraded|rollback)$ ]]; then
   start_postgres "${stage##*/}-predecessor" "$original_volume"
   roles
   # The independently pinned predecessor opens the existing restricted roles.
-  if [[ $revision == 0028 ]]; then
-    migrate "$predecessor" "$predecessor_revision"
-    bootstrap "$predecessor"
-    (cd "$predecessor" && PYTHONPATH="$PWD/backend" "$PYTHON" "$contracts" \
-      --catalog-economics seed "$stage/current-receipts.json")
+  if [[ $predecessor_revision != 0023 ]]; then
+    seed_source=$predecessor
+    if [[ $predecessor_revision == 0028 ]]; then
+      seed_source="$stage/seed-0027"
+      mkdir "$seed_source"
+      "$PYTHON" "$contracts" --materialize-0027 "$seed_source" "$archive" "$archive_sha"
+    fi
+    migrate "$seed_source" 0027
+    bootstrap "$seed_source"
+    (cd "$seed_source" && PYTHONPATH="$PWD/backend" "$PYTHON" "$contracts" \
+      --catalog-economics seed "$stage/current-receipts.json" 0027)
     seed_nyse_provenance
+    if [[ $predecessor_revision == 0028 ]]; then
+      migrate "$predecessor" 0028
+      bootstrap "$predecessor"
+    fi
     old_runtime roles | grep -Fx 'catalog_runtime_verified_tls=true'
   else
     use_primary_name birja_test birja_source_test
@@ -341,7 +416,7 @@ if [[ $lane =~ ^(cold|upgraded|rollback)$ ]]; then
   observe "$installed" birja_test successor
   "$PYTHON" "$contracts" --compare-predecessor "$stage/predecessor.json" "$stage/successor.json"
   printf '%s\n' "populated_${predecessor_revision}_to_${revision}=true predecessor_books_and_sequences_exact=true"
-  if [[ $revision == 0028 ]]; then
+  if [[ $revision != 0027 ]]; then
     printf '%s\n' 'daily_value_upgrade_empty=true'
   fi
   if [[ $lane == upgraded ]]; then
@@ -360,7 +435,7 @@ if [[ $lane =~ ^(cold|upgraded|rollback)$ ]]; then
     docker volume inspect "$original_volume" | cmp "$stage/original-fingerprint"
     observe "$predecessor" birja_test predecessor-reopened
     cmp "$stage/predecessor.json" "$stage/predecessor-reopened.json"
-    if [[ $revision == 0028 ]]; then
+    if [[ $revision != 0027 ]]; then
       old_runtime roles | grep -Fx 'catalog_runtime_verified_tls=true'
     else
       use_primary_name birja_test birja_source_test
@@ -378,7 +453,8 @@ if [[ $lane =~ ^(cold|upgraded|rollback)$ ]]; then
     printf '%s\n' 'prewrite_predecessor_restarted=true original_volume_and_ledger_exact=true'
   fi
 
-  if [[ $revision == 0028 ]]; then
+  if [[ $revision == 0029 ]]; then dividend_launch bind birja_test; fi
+  if [[ $revision != 0027 ]]; then
     daily_values capture birja_test
   else
     PYTHONPATH="$ROOT/backend" "$PYTHON" "$contracts" --catalog-economics seed "$stage/current-receipts.json"
@@ -414,18 +490,22 @@ if [[ $lane =~ ^(cold|upgraded|rollback)$ ]]; then
   "$PYTHON" "$contracts" --catalog-runtime-program replay /run/birja/catalog-receipts.json "$revision" |
     runtime "$current_image" "$replay_db" \
       -v "$stage/current-receipts.json:/run/birja/catalog-receipts.json:ro"
-  if [[ $revision == 0028 ]]; then
+  if [[ $revision != 0027 ]]; then
     daily_values read "$replay_db"
   fi
   downgrade_refuses "$replay_db"
   "${restic[@]}" check --read-data >/dev/null
   if [[ $lane == rollback ]]; then
-    if [[ $revision == 0028 ]]; then
+    if [[ $revision != 0027 ]]; then
       if old_runtime roles > "$stage/incompatible.log" 2>&1; then
         exit 1
       fi
       grep -q 'incompatible_schema' "$stage/incompatible.log"
-      printf '%s\n' 'daily_value_predecessor_refused=true'
+      if [[ $revision == 0029 ]]; then
+        printf '%s\n' 'dividend_launch_predecessor_refused=true'
+      else
+        printf '%s\n' 'daily_value_predecessor_refused=true'
+      fi
     else
       use_primary_name birja_test birja_source_test
       if old_runtime predecessor-read > "$stage/incompatible.log" 2>&1; then

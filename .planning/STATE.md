@@ -1,87 +1,151 @@
 ---
 gsd_state_version: 1.0
-milestone: v1.5
-milestone_name: Market Charts and Workspace Redesign
-current_phase: 25
-status: phase_complete
-last_updated: 2026-11-26T22:52:04.321Z
-last_activity: 2026-11-26 -- Phase 25 passed hosted CI and independent verification
+milestone: v1.6
+milestone_name: Live Stock Dividends
+current_phase: 27
+current_phase_name: Credit dividends and verify live delivery
+status: release_preparation
+stopped_at: PR #64 merged into develop at 6425e4e. Release 0.11.0 and live delivery pending.
+last_updated: "2026-12-06T11:12:03Z"
+last_activity: 2026-12-06 -- Merged the verified dividend implementation
 progress:
-  total_phases: 4
-  completed_phases: 4
-  total_plans: 25
-  completed_plans: 25
-  percent: 100
-stopped_at: Phase 23 replacement feeds verified for v0.9.1
+  total_phases: 2
+  completed_phases: 0
+  total_plans: 12
+  completed_plans: 10
+  percent: 83
 ---
 
 # Project State
 
 ## Project Reference
 
-See [PROJECT.md](PROJECT.md), [ROADMAP.md](ROADMAP.md),
-[REQUIREMENTS.md](REQUIREMENTS.md) and [v1.5 research](research/v1.5/SUMMARY.md) and the
-[approved design](ui-reviews/v1.5/README.md).
+Core value: Make a trade at a real, recent price and see its value and
+return to the cent. [Project](PROJECT.md)
 
-Core value: correct virtual trade and valuation money.
-Current focus: v0.9.1 rollout and live chart verification.
+Current focus: Release the verified dividend candidate, activate the
+private deployment and check live corporate-action evidence after release. [Roadmap](ROADMAP.md) ·
+[Requirements](REQUIREMENTS.md)
 
 ## Current Position
 
-Phase: 25 of 25 (Finish the trading flows and verify the integrated app)
-Plan: 7 of 7 executed
-Status: Phase 25 complete
-Last activity: 2026-11-26 -- Phase 25 passed hosted CI and independent verification
+Current Phase: 27
+Current Phase Name: Credit dividends and verify live delivery
+Total Phases: 2
+Plan: 27-06 release and live delivery, 5 of 6 plans verified
+Status: PR #64 passed all six CI checks and merged into develop at `6425e4e`. Release and live qualification are pending.
+Last activity: 2026-12-06 -- Merged the verified dividend implementation
 
-Phase 25 independently passed all 13 checks and four FLOW requirements.
-PR #55 head `a3b8464` passed all six hosted jobs. The authenticated
-seven-stage recovery receipt matches GitHub's actual checkout `da8ded9`.
-[Phase 25 verification](phases/25-finish-the-trading-flows-and-verify-the-integrated-app/25-VERIFICATION.md) ·
-[Hosted CI](https://github.com/YokAI-open/Birja/actions/runs/45900726488)
+Progress: 83% [████████░░] across 12 plans. Phase 26 is 5/6 verified.
 
-Phase 24 completed eight plans and verified all four portfolio trend
-requirements. Portfolios show exact current figures and a private 30-day
-history from capture enablement. Chromium verified eight journeys and four
-matched app and reference pairs. All seven encrypted recovery stages and
-the exact receipt verifier passed locally. Phase 25 verified the same
-recovery contract in hosted CI.
-[Phase 24 verification](phases/24-compare-portfolio-performance/24-VERIFICATION.md)
+## Phase 27 execution
 
+Six plans across five waves passed independent plan review. Waves 1–4
+can use the locally verified Phase 26 handoff. Production will stage the
+new scheduler with posting off during migration. The owner selected
+activation after the protected readiness check and independent live source
+qualification after release. Payments still require current proof per
+event. The first live credit will be recorded when a real eligible position
+becomes due.
+[Plans](ROADMAP.md#phase-27-credit-dividends-and-verify-live-delivery) ·
+[Validation](phases/27-credit-dividends-and-verify-live-delivery/27-VALIDATION.md)
 
-Phase 25 and the Kraken scheduling fix merged into develop through
-[PR #55](https://github.com/YokAI-open/Birja/pull/55) after all six checks
-and source-bound recovery passed for v0.9.0.
+Plan 27-01 passed isolated PostgreSQL verification of the fixed New York
+launch date, retained schema compatibility, current-proof cash effects,
+corrections and same-payment replay.
+[Plan 27-01 evidence](phases/27-credit-dividends-and-verify-live-delivery/27-01-SUMMARY.md)
 
-## Prior phase evidence
+Plan 27-02 passed isolated configured-date, role, restart and
+renewal/catch-up checks for both stock cohorts. Activation and the dividend
+worker reached 100% statement and branch coverage in the targeted run.
+[Plan 27-02 evidence](phases/27-credit-dividends-and-verify-live-delivery/27-02-SUMMARY.md)
 
-The tested runtime `775c435` passed 11 isolated browser cases and 1,409
-frontend tests. Four app views were compared with the approved ZIP.
-[Phase 23 verification](phases/23-show-historical-market-prices/23-VERIFICATION.md)
+Plans 27-03 and 27-04 verified all six dividend browser journeys, exact
+selected-portfolio cash/value/return, fixed a zero-share original History
+row, and proved safe exact-v10 restore and replay. The retained v9
+0028 archive authenticated independently.
+[Plan 27-03 evidence](phases/27-credit-dividends-and-verify-live-delivery/27-03-SUMMARY.md) ·
+[Plan 27-04 evidence](phases/27-credit-dividends-and-verify-live-delivery/27-04-SUMMARY.md)
 
-The v0.9.1 replacement charts use Coin Metrics for crypto and TradingView
-for stocks. Both sources passed live qualification under CHART-04.
-The [v0.9.1 release record](https://github.com/YokAI-open/Birja/releases/tag/v0.9.1)
-tracks production activation. [Source qualification](phases/23-show-historical-market-prices/23-SOURCE-QUALIFICATION.md)
+Plan 27-05 passed independent code review, the stock catalog browser suite,
+exact preflight and all seven recovery stages on `12ad69c`. The detached
+checkout reauthenticated the same archive and receipt. The verified GitHub
+`develop` base is `a183d9b`.
+[Candidate](phases/27-credit-dividends-and-verify-live-delivery/27-CANDIDATE.md) ·
+[Plan 27-05 evidence](phases/27-credit-dividends-and-verify-live-delivery/27-05-SUMMARY.md) ·
+[Live delivery](phases/27-credit-dividends-and-verify-live-delivery/27-LIVE-DELIVERY.md)
 
-Phase 22 passed all four requirements. The final isolated run passed 105
-browser tests with the expected deployed-site CSP skip. All 1,376 frontend
-tests and the production frontend build passed.
-[Phase 22 verification](phases/22-adopt-the-market-workspace/22-VERIFICATION.md)
+## Performance Metrics
 
-## Carried context
+Zero of two phases complete. The two first-wave plans passed their
+targeted checks. The integrated runtime build and 107 PostgreSQL-backed
+tests passed on `8a5ea7e`. Wave 2 added bounded recovery of source work. Its
+runtime build and 31 integrated tests passed on `23fb2a7`. Wave 3 added
+source health and the historical launch handoff. Its runtime build and
+nine integration cases passed on `1325061`. Candidate `3d7e965` and its
+test-only follow-up `5839b63` verified all 4,329 current backend cases with
+93.018% overall and 100% critical coverage. Five browser journeys passed.
+The exact `3d7e965` archive passed all seven recovery stages and receipt
+authentication. Both live stock cohorts still need qualification.
+[Plans](ROADMAP.md#phase-26-restore-verified-dividend-coverage-and-eligibility) ·
+[Validation](phases/26-restore-verified-dividend-coverage-and-eligibility/26-VALIDATION.md) ·
+[Candidate](phases/26-restore-verified-dividend-coverage-and-eligibility/26-CANDIDATE.md)
 
-- v1.3 Phases 16 and 17 are verified. The [v1.3 audit](v1.3-MILESTONE-AUDIT.md)
-  and original phase records preserve approval and verification evidence.
+## Accumulated Context
 
-- The integration baseline includes v0.8.1. Remaining v1.4 acceptance and
-  closeout evidence is tracked in the [Phase 21 handoff](milestones/v1.4-OPEN-HANDOFF.md).
+### Decisions
 
-- Phase 7 owner acceptance is closed. The actual stock activation outcome is
-  now owned by v1.4. [Deferred work](DEFERRED.md)
+- The owner approved DIV-06 through DIV-13 and the two-phase roadmap.
+- The configured production launch date uses `America/New_York`. A verified
+  payable date on or after launch qualifies for processing. Historical
+  ownership and processed splits determine eligibility at the event cutoff,
+  including qualifying pre-launch holdings.
 
+- Production read-only verification records source coverage and actual event
+  ingestion. The first live cash credit and History entry require an eligible
+  due position. If launch has none, that verification stays pending.
+
+### Blockers and Concerns
+
+The 2026-12-04 read-only check on production v0.10.0 (`ad67c34`) found
+expired corporate-action and reference admissions for featured and catalog
+stocks, a failed first scheduled renewal, and zero entitlements or payments.
+The 2026-12-05 read-only check confirmed expired corporate-action and
+reference grants and a guarded restore failure in the first renewal
+attempt. A later restore succeeded. Current attribution of the underlying
+failure and a live source run remain pending. The launch date awaits
+Phase 27 production configuration. [Project baseline](PROJECT.md#current-milestone-v16-live-stock-dividends)
+
+The renewal recheck verified the existing paper account and sole-owner
+scope. The matching NYSE December 4 file returned HTTP 404. Nasdaq and
+CAT validated for December 4 while the published NYSE file validated for
+December 5. The deployed scheduler combines collection and posting under
+one enable flag. [Renewal recheck](phases/26-restore-verified-dividend-coverage-and-eligibility/26-LIVE-QUALIFICATION.md#renewal-recheck-on-december-5)
+
+## Carried Context
+
+- The existing ownership and dividend accounting paths have isolated proof.
+  [Phase 8 verification](phases/08-corporate-action-safe-ownership/08-VERIFICATION.md) ·
+  [Phase 10 verification](phases/10-dividend-cash-and-event-history/10-VERIFICATION.md)
+
+- v1.5 Phases 22–25 are preserved with their release and verification
+  evidence. [Archived roadmap](milestones/v1.5-ROADMAP.md) ·
+  [Archived state](milestones/v1.5-STATE.md)
+
+- v1.4 acceptance and closeout are still open. Phase 7 owner acceptance is
+  closed. [Phase 21 handoff](milestones/v1.4-OPEN-HANDOFF.md) ·
+  [Deferred work](DEFERRED.md)
+
+- v1.3 Phases 16 and 17 are verified. [v1.3 audit](v1.3-MILESTONE-AUDIT.md)
 
 ## Quick Tasks Completed
 
 | ID | Task | Date | Status | Details |
 | --- | --- | --- | --- | --- |
 | 261127-pvp | Private sign-in and personal stock data | 2026-11-27 | Local tests passed. Production pending. | [Quick task](quick/261127-pvp-restrict-birja-access-with-an-editable-e/261127-pvp-SUMMARY.md) |
+
+## Session
+
+Last Date: 2026-12-06
+Stopped at: PR #64 passed all six required checks and merged at `6425e4e`. Release 0.11.0 and live delivery remain pending.
+Resume file: None

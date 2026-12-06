@@ -3,6 +3,7 @@
 
 import copy
 import fcntl
+import hashlib
 import importlib.util
 import json
 import os
@@ -253,7 +254,7 @@ class Bindings(unittest.TestCase):
                 self.assertEqual(result.returncode == 0, kind == "valid")
 
     def test_running_identity_rejects_foreign_wrong_mount_and_ambiguity(self):
-        images = {"postgres": "sha256:" + "1" * 64, "redis": "sha256:" + "2" * 64}
+        images = self.m.images()
         container_ids = {"postgres": "a" * 64, "redis": "b" * 64}
         rows = {}
         for service, logical in [("postgres", "pgdata"), ("redis", "redisdata")]:
@@ -312,9 +313,8 @@ class Bindings(unittest.TestCase):
                 )
                 return json.dumps(rows[service]).encode()
             if argv[1:3] == ["image", "inspect"]:
-                service = "postgres" if "postgres@" in argv[3] else "redis"
                 return json.dumps(
-                    [{"Id": images[service], "Os": "linux", "Architecture": "amd64"}]
+                    [{"Id": argv[3], "Os": "linux", "Architecture": "amd64"}]
                 ).encode()
             if argv[1:3] == ["network", "inspect"]:
                 return b'[{"Internal":true}]'
@@ -351,34 +351,51 @@ class Bindings(unittest.TestCase):
                 with self.subTest(mutation=mutation), self.assertRaises(ValueError):
                     self.m.check_running(self.binding)
                 rows["postgres"] = saved
-            # Docker29 containerd records the index in container.Image, while
-            # platform image inspect and this actual descriptor name its child.
-            for service, row in rows.items():
-                row["Image"] = self.m.images()[service].split("@", 1)[1]
-                row["ImageManifestDescriptor"] = {
-                    "digest": images[service],
-                    "platform": {"architecture": "amd64", "os": "linux"},
-                }
-            self.m.check_running(self.binding)
-            for mutation in ["missing", "digest", "architecture", "os", "index"]:
-                saved = copy.deepcopy(rows["postgres"])
-                descriptor = rows["postgres"]["ImageManifestDescriptor"]
-                if mutation == "missing":
-                    rows["postgres"]["ImageManifestDescriptor"] = None
-                elif mutation == "digest":
-                    descriptor["digest"] = "sha256:" + "3" * 64
-                elif mutation in {"architecture", "os"}:
-                    descriptor["platform"][mutation] = "unknown"
-                else:
-                    rows["postgres"]["Image"] = "sha256:" + "3" * 64
-                with self.subTest(descriptor=mutation), self.assertRaises(ValueError):
+            for replacement in ["birja-postgres:latest", "sha256:" + "1" * 64]:
+                with (
+                    self.subTest(configured_image=replacement),
+                    patch.object(self.m, "images", return_value={**images, "postgres": replacement}),
+                    self.assertRaises(ValueError),
+                ):
                     self.m.check_running(self.binding)
-                rows["postgres"] = saved
         with (
             patch.object(self.m, "command", return_value=b"one\ntwo\n"),
             self.assertRaises(ValueError),
         ):
             self.m.check_running(self.binding)
+
+    def test_preflight_hba_authenticates_retained_release_and_image(self):
+        releases = self.root / "releases"
+        here = releases / ("8" * 64) / "deploy"
+        here.mkdir(parents=True)
+        policy = (ROOT / "deploy/db/pg_hba.conf").read_bytes()
+        compose = (ROOT / "docker-compose.prod.yml").read_bytes()
+        expected = self.m.images()["postgres"]
+        with patch.object(self.m, "HERE", here):
+            for old_image in (True, False):
+                manifest = json.dumps({
+                    "profile": "retained-deploy-v1",
+                    "tested_source": self.m.PREDECESSOR_SOURCE if old_image else "3" * 40,
+                    "files": {
+                        "deploy/db/pg_hba.conf": hashlib.sha256(policy).hexdigest(),
+                        "docker-compose.prod.yml": hashlib.sha256(compose).hexdigest(),
+                    },
+                }).encode()
+                release = releases / hashlib.sha256(manifest).hexdigest()
+                hba = release / "deploy/db"
+                hba.mkdir(parents=True)
+                (release / "MANIFEST.json").write_bytes(manifest)
+                (release / "docker-compose.prod.yml").write_bytes(compose)
+                (hba / "pg_hba.conf").write_bytes(policy)
+                self.m.retained_hba(hba, expected, old_image=old_image)
+                if not old_image:
+                    with self.assertRaises(ValueError):
+                        self.m.retained_hba(hba, "sha256:" + "4" * 64, old_image=False)
+                    with self.assertRaises(ValueError):
+                        self.m.retained_hba(hba, expected, old_image=True)
+                (hba / "pg_hba.conf").write_bytes(policy + b"\n# changed\n")
+                with self.assertRaises(ValueError):
+                    self.m.retained_hba(hba, expected, old_image=old_image)
 
     def test_root_and_inherited_real_kernel_lock_required(self):
         with (

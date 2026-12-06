@@ -92,10 +92,12 @@ def catalog_snapshot(root, revision, stage, restic_path):
     assert source['revision'] == revision
     if not (stage / 'host').exists():
         assert source['tables']['stock_fill_facts']['count'] == (3 if revision == '0025' else 5)
-    if revision in ('0026', '0027', '0028'):
+    if revision in ('0026', '0027', '0028', '0029'):
         assert source['catalog_finance_invalid'] == 0
         assert source['tables']['stock_catalog_fill_evidence']['count'] == 2
-    if revision == '0028':
+    if revision == '0028' and root == stage / 'predecessor':
+        assert source['daily_value_state'] == {'complete': 0, 'incomplete': 0, 'terminal': 0}
+    elif revision in ('0028', '0029'):
         assert source['daily_value_state'] == {'complete': 3, 'incomplete': 1, 'terminal': 1}
 
 
@@ -154,7 +156,7 @@ def compare_predecessor(before, after):
     prior = json.loads(before.read_text())
     successor = json.loads(after.read_text())
     transition = prior['revision'], successor['revision']
-    assert transition in {('0023', '0027'), ('0027', '0028')}
+    assert transition in {('0023', '0027'), ('0027', '0028'), ('0028', '0029')}
     for key in ('financial', 'portfolio_state', 'management_state', 'closure_state'):
         assert prior[key] == successor[key], key
     for table, entry in prior['tables'].items():
@@ -169,6 +171,12 @@ def compare_predecessor(before, after):
         assert [row for row in successor['identity_state'] if row[0] == daily] == [[daily, 1, False]]
         for key in ('catalog_active_generation', 'catalog_finance_invalid', 'stock_invalid'):
             assert successor[key] == prior[key], key
+    if transition == ('0028', '0029'):
+        policy = 'stock_dividend_launch_policy'
+        assert set(successor['tables']) == set(prior['tables']) | {policy}
+        assert successor['tables'][policy]['count'] == 0
+        assert successor['dividend_launch_policy'] is None
+        assert successor['daily_value_state'] == prior['daily_value_state']
 
 
 def catalog_authority(path):
@@ -188,7 +196,7 @@ def catalog_runtime_program(kind, path, revision="0027"):
         spec.loader.exec_module(fixture)
         print(fixture.program(mode='create' if kind == 'predecessor-seed' else 'projection'))
         return
-    if revision not in {'0027', '0028'}:
+    if revision not in {'0027', '0028', '0029'}:
         raise ValueError('Unexpected disposable runtime schema')
     if kind == 'roles' and path == Path('/run/birja/catalog-receipts.json'):
         print(f'EXPECTED_REVISION = {revision!r}\n' + CATALOG_ROLE_PROBE)
@@ -280,7 +288,7 @@ async def catalog_economics(mode, receipt_path, revision='0027'):
         from tests.test_stock_catalog_trading import _confirmation
         from tests.test_stock_sessions import evidence
 
-    if mode not in {'seed', 'replay'} or revision not in {'0027', '0028'}:
+    if mode not in {'seed', 'replay'} or revision not in {'0027', '0028', '0029'}:
         raise ValueError('Unknown synthetic economics mode')
     settings = Settings(stock_data_enabled=mode == 'seed', stock_data_account='birja',
                         stock_data_server='birja')
@@ -545,6 +553,11 @@ class PortfolioRecoveryContracts(unittest.TestCase):
         sources = load('tests/portfolio-sources')
         with tarfile.open(fileobj=io.BytesIO(sources.source_archive('portfolio0027'))) as archive:
             archive.extractall(cls.retained_0027, filter='data')
+        directory = tempfile.TemporaryDirectory(prefix='birja-retained-0028-')
+        cls.addClassCleanup(directory.cleanup)
+        cls.retained_0028 = Path(directory.name)
+        with tarfile.open(fileobj=io.BytesIO(sources.source_archive('portfolio0028'))) as archive:
+            archive.extractall(cls.retained_0028, filter='data')
 
     def test_ops_archive_family_is_authenticated_and_finite(self):
         spec=importlib.util.spec_from_file_location('ops_contracts',ROOT/'deploy/tests/ops-fixtures.py')
@@ -696,7 +709,8 @@ class PortfolioRecoveryContracts(unittest.TestCase):
         profiles = (
             ('0025', self.retained_0025, historical, current.CATALOG_SOURCE_SHA256),
             ('0027', self.retained_0027, current, current.CATALOG_NYSE_SOURCE_SHA256),
-            ('0028', ROOT, current, current.DAILY_VALUE_SOURCE_SHA256),
+            ('0028', self.retained_0028, current, current.DAILY_VALUE_SOURCE_SHA256),
+            ('0029', ROOT, current, current.DIVIDEND_LAUNCH_SOURCE_SHA256),
         )
         for revision, source, producer, pins in profiles:
             with tempfile.TemporaryDirectory(prefix='birja-closure-source-') as tmp:
@@ -1069,20 +1083,22 @@ if __name__ == "__main__":
         else:
             retained_catalog(destination, runtime=True)
         sys.exit(0)
-    if len(sys.argv) == 5 and sys.argv[1] == '--materialize-0027':
+    if len(sys.argv) == 5 and sys.argv[1] in {'--materialize-0027', '--materialize-0028'}:
         destination = Path(sys.argv[2]).resolve()
         if not destination.is_dir() or any(destination.iterdir()):
             raise ValueError('Expected an empty disposable source directory')
         selected = load('tests/portfolio-sources')
-        payload = selected.source_archive('portfolio0027', archive=Path(sys.argv[3]), archive_sha=sys.argv[4])
+        revision = sys.argv[1][-4:]
+        payload = selected.source_archive('portfolio' + revision, archive=Path(sys.argv[3]), archive_sha=sys.argv[4])
         with tarfile.open(fileobj=io.BytesIO(payload)) as sources:
             sources.extractall(destination, filter='data')
-        load('backup-snapshot').require_closure_source(destination, revision='0027', allow_successor=False)
+        load('backup-snapshot').require_closure_source(destination, revision=revision, allow_successor=False)
         sys.exit(0)
     if len(sys.argv) == 6 and sys.argv[1] == '--install-catalog-archive':
         host = Path(sys.argv[2])
         consumer = load('verify-restore')
-        profile = {'0027': 'deploy-recovery-v8', '0028': 'deploy-recovery-v9'}.get(sys.argv[5])
+        profile = {'0027': 'deploy-recovery-v8', '0028': 'deploy-recovery-v9',
+                   '0029': 'deploy-recovery-v10'}.get(sys.argv[5])
         if profile is None:
             raise ValueError('Only exact successor releases are supported')
         consumer.bundle_install(
@@ -1110,8 +1126,8 @@ if __name__ == "__main__":
     if len(sys.argv) in {4, 5} and sys.argv[1] == '--catalog-runtime-program':
         catalog_runtime_program(sys.argv[2], Path(sys.argv[3]), *sys.argv[4:])
         sys.exit(0)
-    if len(sys.argv) == 3 and sys.argv[1] == '--daily-value-program':
-        print(load('tests/portfolio-smoke').daily_value_program(sys.argv[2]))
+    if len(sys.argv) in {3, 4} and sys.argv[1] == '--daily-value-program':
+        print(load('tests/portfolio-smoke').daily_value_program(*sys.argv[2:]))
         sys.exit(0)
     if len(sys.argv) == 6 and sys.argv[1] == '--catalog-snapshot':
         catalog_snapshot(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]), sys.argv[5])
@@ -1122,10 +1138,10 @@ if __name__ == "__main__":
     if len(sys.argv) == 5 and sys.argv[1] == '--catalog-cache-absent':
         catalog_cache_absent(Path(sys.argv[2]), sys.argv[3], sys.argv[4])
         sys.exit(0)
-    if len(sys.argv) == 4 and sys.argv[1] == '--catalog-economics':
+    if len(sys.argv) in {4, 5} and sys.argv[1] == '--catalog-economics':
         import asyncio
 
-        asyncio.run(catalog_economics(sys.argv[2], Path(sys.argv[3])))
+        asyncio.run(catalog_economics(sys.argv[2], Path(sys.argv[3]), *sys.argv[4:]))
         sys.exit(0)
     if '--postgres' in sys.argv:
         sys.argv.remove('--postgres')

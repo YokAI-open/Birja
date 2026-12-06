@@ -17,6 +17,7 @@ from app.db.portfolio_bootstrap import (
     ACL_0026_SHA256,
     ACL_0026_SQL,
     ACL_0028_SHA256,
+    ACL_0029_SHA256,
     ACL_SQL,
     CATALOGUE_FINANCE_TABLES,
     CATALOGUE_TABLES,
@@ -27,6 +28,7 @@ from app.db.portfolio_bootstrap import (
     GRANTS_0025_SQL,
     GRANTS_0026_SQL,
     GRANTS_0028_SQL,
+    GRANTS_0029_SQL,
     PORTFOLIO_PREFLIGHT_SQL,
 )
 
@@ -121,7 +123,7 @@ FUNCTION_SIGNATURES = frozenset(
 
 def migration_objects(revision: str | None) -> tuple[frozenset[str], frozenset[str]]:
     """Finite migration-only inventories, distinct from runtime admission."""
-    if revision is not None and revision not in {f"{n:04}" for n in range(7, 29)}:
+    if revision is not None and revision not in {f"{n:04}" for n in range(7, 30)}:
         raise ValueError("Unsupported migration revision inventory")
     if revision not in {"0021", "0022", *PORTFOLIO_PREFLIGHT_SQL}:
         return TABLES, FUNCTION_SIGNATURES
@@ -140,9 +142,9 @@ def migration_objects(revision: str | None) -> tuple[frozenset[str], frozenset[s
             "close_portfolio(bigint,bigint,uuid,text,text)",
             "check_stock_terminal_clock()",
         }
-    if revision in {"0025", "0026", "0027", "0028"}:
+    if revision in {"0025", "0026", "0027", "0028", "0029"}:
         tables |= CATALOGUE_TABLES
-    if revision in {"0026", "0027", "0028"}:
+    if revision in {"0026", "0027", "0028", "0029"}:
         tables |= CATALOGUE_FINANCE_TABLES
         signatures |= {
             "stock_catalog_scope_current(bigint,text,stock_catalog_instruments,"
@@ -153,11 +155,20 @@ def migration_objects(revision: str | None) -> tuple[frozenset[str], frozenset[s
             "timestampwithtimezone,timestampwithtimezone,boolean)",
             "check_stock_catalog_split_movements()",
         }
-    if revision == "0028":
+    if revision in {"0028", "0029"}:
         tables |= {"portfolio_daily_values"}
         signatures |= {
             "lock_portfolio_daily_value_root(bigint,bigint)",
             "check_portfolio_daily_value_root()",
+        }
+    if revision == "0029":
+        tables |= {"stock_dividend_launch_policy"}
+        signatures |= {
+            "bind_stock_dividend_launch(date)",
+            "stock_catalog_action_context(bigint,bigint,bigint,"
+            "timestampwithtimezone,timestampwithtimezone,boolean,boolean)",
+            "stock_dividend_observation(stock_action_revisions,stock_action_state,"
+            "stock_instruments,bigint,jsonb,jsonb,timestampwithtimezone)",
         }
     return frozenset(tables), frozenset(signatures)
 
@@ -178,6 +189,7 @@ def require_complete_migration_inventory(
         "stock_action_state",
         "stock_fill_facts",
         "stock_status_evidence",
+        "stock_dividend_launch_policy",
     } | CATALOGUE_FINANCE_TABLES
     if (
         {name for name, kind, _ in relations if kind == "r"} != tables
@@ -194,6 +206,7 @@ async def _authorize_portfolios(conn: asyncpg.Connection, revision: str) -> None
         "0026": (GRANTS_0026_SQL, ACL_0026_SQL, ACL_0026_SHA256),
         "0027": (GRANTS_0026_SQL, ACL_0026_SQL, ACL_0026_SHA256),
         "0028": (GRANTS_0028_SQL, ACL_SQL, ACL_0028_SHA256),
+        "0029": (GRANTS_0029_SQL, ACL_SQL, ACL_0029_SHA256),
     }.get(revision, (GRANTS_0023_SQL, ACL_SQL, ACL_0023_SHA256))
     await conn.execute(PORTFOLIO_PREFLIGHT_SQL[revision])
     await conn.execute(grants_sql)

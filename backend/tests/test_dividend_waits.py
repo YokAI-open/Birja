@@ -336,10 +336,15 @@ async def test_due_does_not_require_open_market_or_fresh_quote(dividend_case, qu
                 "WHERE session_date=current_date"
             )
         )
-    assert (await process(factory, ids)).outcome == "original"
-    assert (await books(factory, ids["user_id"]))[0] == Decimal(100) + Decimal(quantity) * Decimal(
-        ".5"
-    )
+    if quantity == 0:
+        before = await books(factory, ids["user_id"])
+        with pytest.raises(dividends.DividendRefused) as refused:
+            await process(factory, ids)
+        assert refused.value.code == "authority_unavailable"
+        assert await books(factory, ids["user_id"]) == before
+    else:
+        assert (await process(factory, ids)).outcome == "original"
+        assert (await books(factory, ids["user_id"]))[0] == Decimal("101")
 
 
 async def test_numeric_overflow_refuses_without_history(dividend_case):

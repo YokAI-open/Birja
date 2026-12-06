@@ -103,7 +103,8 @@ def install(source, args):
              'deploy/cloudflare-ips.sh','deploy/smoke-prod.sh',
              'deploy/configure-db.sh','deploy/provision-db-tls.sh',
              'deploy/backup-snapshot.py','deploy/db/bootstrap-roles.sql',
-             'frontend/Dockerfile','deploy/datastore-bindings.py']
+             'frontend/Dockerfile','deploy/datastore-bindings.py',
+             'deploy/datastores/Dockerfile','deploy/datastores/build.sh']
     names += call(['git','-C','/srv/birja','ls-files','deploy/nginx']).splitlines()
     names += call(['git','-C','/srv/birja','ls-files','backend']).splitlines()
     with tempfile.TemporaryDirectory(prefix='stage-', dir=base) as tmp:
@@ -159,7 +160,7 @@ def main():
     if args and args[0] == '--install':
         install(source, args)
         return
-    require(args in [[], ['--rollback'], ['--start-selected-datastores'], ['--help'], ['-h']])
+    require(args in [[], ['--rollback'], ['--start-selected-datastores'], ['--dividend-status'], ['--help'], ['-h']])
     release = source.parent.parent
     require(release.parent == Path('/var/lib/birja/ops/releases'))
     verify(release)

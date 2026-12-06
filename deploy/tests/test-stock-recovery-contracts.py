@@ -105,6 +105,8 @@ class RevisionContracts(unittest.TestCase):
             (6, '0026', producer.CATALOG_FINANCE_SOURCE_SHA256),
             (7, '0027', producer.CATALOG_NYSE_SOURCE_SHA256),
             (8, '0028', producer.DAILY_VALUE_SOURCE_SHA256),
+            (8, '0028', producer.DIVIDEND_ELIGIBILITY_SOURCE_SHA256),
+            (9, '0029', producer.DIVIDEND_LAUNCH_SOURCE_SHA256),
         ):
             with self.subTest(revision=revision):
                 profile = 'deploy-recovery-v' + str(version + 1)
@@ -134,6 +136,13 @@ class RevisionContracts(unittest.TestCase):
                 forged['portfolio_payload']['sha256'][migration] = '2' * 64
                 with self.assertRaises(ValueError):
                     restore.verify_portfolio_inventory(forged, expected | {migration: '2' * 64})
+                if version == 8:
+                    service = 'backend/app/services/corporate_actions.py'
+                    altered = expected | {service: '3' * 64}
+                    forged = copy.deepcopy(inventory)
+                    forged['portfolio_payload']['sha256'][service] = altered[service]
+                    with self.assertRaises(ValueError):
+                        restore.verify_portfolio_inventory(forged, altered)
 
     def test_catalog_nyse_payload_carries_every_pinned_source(self):
         producer = load('backup-snapshot')
@@ -154,7 +163,12 @@ class RevisionContracts(unittest.TestCase):
 
     def test_daily_value_inventory_and_canonical_schema_are_exact(self):
         producer, restore = load('backup-snapshot'), load('verify-restore')
-        payload = producer.daily_value_payload_inventory(ROOT)
+        source = subprocess.check_output(['git', 'archive', '--format=tar',
+                                          'ad67c345da074258e3907082331c44721bece68a'], cwd=ROOT)
+        with tempfile.TemporaryDirectory() as tmp:
+            with tarfile.open(fileobj=io.BytesIO(source)) as archive:
+                archive.extractall(tmp, filter='data')
+            payload = producer.daily_value_payload_inventory(tmp)
         self.assertEqual((payload['version'], payload['revision']), (8, '0028'))
         restore.verify_portfolio_inventory({'portfolio_payload': payload}, payload['sha256'])
         prior = producer.contract_columns('0027')
@@ -178,6 +192,38 @@ class RevisionContracts(unittest.TestCase):
                              'sources/portfolio0027.tar':
                                  'c97958efd402c26a4e81452bda8019c066d977625ff12e5507dcf1d1fa3f9daf',
                          })
+
+    def test_dividend_launch_inventory_is_exact(self):
+        producer, restore = load('backup-snapshot'), load('verify-restore')
+        payload = producer.dividend_launch_payload_inventory(ROOT)
+        self.assertEqual((payload['version'], payload['revision']), (9, '0029'))
+        restore.verify_portfolio_inventory({'portfolio_payload': payload}, payload['sha256'])
+        self.assertEqual(set(payload['sha256']), set(restore.PORTFOLIO_PAYLOAD_V9))
+        self.assertEqual(producer.contract_columns('0029'), producer.contract_columns('0028') | {
+            'stock_dividend_launch_policy': {'singleton', 'launch_date', 'bound_at'},
+        })
+        self.assertEqual(producer.identity_tables('0029'), producer.identity_tables('0028'))
+        query = producer.manifest_sql('0029')
+        self.assertIn("'dividend_launch_policy'", query)
+        self.assertIn("'daily_value_state'", query)
+        self.assertIn("FROM stock_dividend_launch_policy", query)
+        self.assertNotIn('stock_dividend_launch_policy_id_seq', query)
+        self.assertNotIn('stock_dividend_launch_policy', producer.manifest_sql('0028'))
+
+    def test_successor_restore_compares_the_bound_launch_policy(self):
+        restore = load('verify-restore')
+        common = dict.fromkeys(('tables', 'identity_state', 'financial', 'schema',
+                                'portfolio_state', 'management_state', 'closure_state',
+                                'stock_invalid', 'catalog_active_generation',
+                                'catalog_finance_invalid', 'daily_value_state'))
+        source = {**common, 'revision': '0029', 'dividend_launch_policy': {
+            'launch_date': '2026-12-01', 'bound_at': '2026-12-02T03:04:05.000000Z',
+        }}
+        restore.closure_evidence_matches(copy.deepcopy(source), source)
+        changed = copy.deepcopy(source)
+        changed['dividend_launch_policy']['bound_at'] = '2026-12-02T03:04:06.000000Z'
+        with self.assertRaises(ValueError):
+            restore.closure_evidence_matches(changed, source)
 
     def test_dividend_pregrant_structure_refuses_ambiguous_query(self):
         restore=load('verify-restore')

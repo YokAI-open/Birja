@@ -43,11 +43,25 @@ def image_policy(image, aggregate):
         "target: test-builder",
         "target: runtime",
         "tags: birja-backend-runtime:ci",
+        "target: toolchain",
+        "tags: birja-node-toolchain:ci",
+        "Verify the production frontend build",
+        "git archive HEAD frontend",
+        "pnpm import",
+        'cmp "$build/frontend/pnpm-lock.yaml" "$build/lock-check/pnpm-lock.yaml"',
+        "pnpm install --frozen-lockfile --ignore-scripts && pnpm run build",
+        "docker image inspect birja-node-toolchain:ci --format",
         "python3 deploy/scan-images.py",
         "--runtime",
         "--builder",
         "--postgres",
         "--redis",
+        "bash deploy/datastores/build.sh",
+        "docker compose -f docker-compose.test.yml up --no-build -d --wait",
+        "docker image inspect birja-postgres:18.7-openssl-4.0.4-r0 --format",
+        "docker image inspect birja-redis:8.10.3-openssl-4.0.4-r0 --format",
+        "2> image-reports/postgres-resolve.log",
+        "2> image-reports/redis-resolve.log",
         "--node",
         "actions/upload-artifact@",
         "image-reports",
@@ -76,7 +90,7 @@ def image_policy(image, aggregate):
 
 
 def recovery_policy(ops, runner_source=None):
-    runner = "python3 deploy/tests/run-portfolio-validation.py --phase 24 --suite recovery-successor"
+    runner = "python3 deploy/tests/run-portfolio-validation.py --phase 27 --suite recovery-successor"
     command = "run: sudo -- " + runner
     preflight = f"run: {runner} --preflight"
     clock = "- name: Wait for the archived recovery fixture clock window"
@@ -85,6 +99,10 @@ def recovery_policy(ops, runner_source=None):
         raise ValueError("missing exact serial runner")
     if steps.count(preflight) != 1:
         raise ValueError("missing exact successor preflight")
+    build = "run: bash deploy/datastores/build.sh --require-manifest"
+    db_config = "bash deploy/tests/test-db-config.sh"
+    if steps.count(build) != 1 or not steps.index(build) < steps.index(db_config) < steps.index(preflight):
+        raise ValueError("database fixtures and successor recovery require the exact local datastore manifests")
     if steps.count(clock) != 1 or not steps.index(preflight) < steps.index(clock) < steps.index(command):
         raise ValueError("archived fixture wait must follow preflight and precede serial recovery")
     source = runner_source if runner_source is not None else (ROOT / "deploy/tests/run-portfolio-validation.py").read_text()
@@ -99,9 +117,12 @@ def recovery_policy(ops, runner_source=None):
     if ast.literal_eval(constants["SUCCESSOR_STAGES"]) != successor:
         raise ValueError("missing or reordered retained successor stage")
     expected_graph = '(*SUCCESSOR_STAGES[:2], "current0028-cold", *SUCCESSOR_STAGES[3:])'
+    launch_graph = '(*SUCCESSOR_STAGES[:2], "current0029-cold", *SUCCESSOR_STAGES[3:])'
     expected_profiles = '{21: (SUCCESSOR_PROFILE, 7, "0027", SUCCESSOR_STAGES), ' \
-                        '24: ("deploy-recovery-v9", 8, "0028", DAILY_VALUE_STAGES)}'
-    for constant, value in (("DAILY_VALUE_STAGES", expected_graph), ("SUCCESSORS", expected_profiles)):
+                        '24: ("deploy-recovery-v9", 8, "0028", DAILY_VALUE_STAGES), ' \
+                        '27: ("deploy-recovery-v10", 9, "0029", DIVIDEND_LAUNCH_STAGES)}'
+    for constant, value in (("DAILY_VALUE_STAGES", expected_graph),
+                            ("DIVIDEND_LAUNCH_STAGES", launch_graph), ("SUCCESSORS", expected_profiles)):
         if ast.dump(constants[constant]) != ast.dump(ast.parse(value, mode="eval").body):
             raise ValueError("wrong current recovery graph or profile: " + constant)
     for required in (
@@ -115,22 +136,26 @@ def recovery_policy(ops, runner_source=None):
         "verify_image(binding, inspect)", 'getattr(recovery, "PORTFOLIO_PAYLOAD_V" + str(version))',
         "ops.r.retained_closure_sources(profile[1])", "successor_source_identity(sources)",
         'records.get("current" + profile[2] + "-image-binding.json")',
-        "portfolio0027-image-binding.json", "successor_identity=identity, phase=phase",
+        'PREDECESSOR_LANES = {24: "portfolio0027", 27: "portfolio0028"}',
+        'Path("/tmp/birja-backup-test-phase27-proof/recovery.tar.gz")',
+        "dividend_replay(ops, archive)", "tests/test_dividend_launch_recovery.py",
+        "successor_identity=identity, phase=phase",
         "execute_stages(selected, guard, stages=stages)", "recovery-successor",
         "Path(\"/tmp/birja-phase14-proof/recovery.tar.gz\")",
         "Path(\"/tmp/birja-backup-test-phase21-proof/recovery.tar.gz\")",
-        "Path(\"/tmp/birja-backup-test-phase24-proof/recovery.tar.gz\")",
+        "Path(\"/tmp/birja-backup-test-phase27-proof/recovery.tar.gz\")",
     ):
         if required not in source:
             raise ValueError("missing source-frozen graph: " + required)
     for command in ("bash deploy/tests/test-deploy-compatibility.sh",
+                    "sudo -- bash deploy/tests/test-rollback-db-security.sh --self-test-retained-install",
                     "python3 deploy/tests/test-selected-cutover-contracts.py"):
         if command not in ops:
             raise ValueError("missing selected compatibility contract")
     stage = ops.split("- name: Stage verified recovery tooling", 1)[1].split(
         "- name: Upload verified recovery tooling", 1,
     )[0]
-    selector = "recovery_archive=/tmp/birja-backup-test-phase24-proof/recovery.tar.gz"
+    selector = "recovery_archive=/tmp/birja-backup-test-phase27-proof/recovery.tar.gz"
     verify = f'verification=$(sudo -- {runner} --verify-successor-receipt "$GITHUB_SHA")'
     if ("if: success()" not in stage or selector not in stage or verify not in stage
             or stage.index(verify) >= stage.index("sudo -- install")):
@@ -153,7 +178,7 @@ def postgres_stack_policy(ops):
     code = compile(ast.fix_missing_locations(ast.Module(body=body, type_ignores=[])),
                    "<actual-postgres-stack-step>", "exec")
     stack = ["docker", "compose", "-f", "docker-compose.test.yml"]
-    expected = [stack + ["up", "-d", "--wait"],
+    expected = [stack + ["up", "--no-build", "-d", "--wait"],
                 ["sudo", "--", "python3", "deploy/tests/test-stock-recovery-contracts.py", "--postgres"],
                 stack + ["down", "-v"]]
     for failed in (None, 0, 1, 2):
@@ -505,10 +530,11 @@ class CI(unittest.TestCase):
     def test_actual_postgres_stack_order_and_failure_cleanup(self):
         ops = jobs()["ops"]
         postgres_stack_policy(ops)
-        up = 'subprocess.run(stack + ["up", "-d", "--wait"], check=True)'
+        up = 'subprocess.run(stack + ["up", "--no-build", "-d", "--wait"], check=True)'
         contracts = 'subprocess.run(["sudo", "--", "python3", "deploy/tests/test-stock-recovery-contracts.py", "--postgres"], check=True)'
         mutations = [
-            ops.replace('subprocess.run(stack + ["up", "-d", "--wait"], check=True)', 'pass'),
+            ops.replace(up, 'pass'),
+            ops.replace(up, up.replace('"--no-build", ', '')),
             ops.replace('subprocess.run(stack + ["down", "-v"], check=True)', 'pass'),
             ops.replace('          finally:', '          except Exception:'),
             ops.replace('"deploy/tests/test-stock-recovery-contracts.py", "--postgres"', '"deploy/tests/test-stock-recovery-contracts.py", "--offline"'),
@@ -605,8 +631,8 @@ class CI(unittest.TestCase):
             with self.assertRaises(ValueError):
                 recovery_policy(ops, mutation)
         for mutation in (ops.replace(' --verify-successor-receipt "$GITHUB_SHA"', ""),
-                         ops.replace("--phase 24", "--phase 21"),
-                         ops.replace("phase24-proof/recovery.tar.gz", "phase21-proof/recovery.tar.gz")):
+                         ops.replace("--phase 27", "--phase 24"),
+                         ops.replace("phase27-proof/recovery.tar.gz", "phase24-proof/recovery.tar.gz")):
             with self.assertRaises(ValueError):
                 recovery_policy(mutation)
         for old in ("bash deploy/tests/test-deploy-compatibility.sh", "python3 deploy/tests/test-selected-cutover-contracts.py"):
@@ -853,10 +879,10 @@ class CI(unittest.TestCase):
             ],
         )
         script = textwrap.dedent(preparation.split("run: |\n", 1)[1])
-        canonical = "/tmp/birja-backup-test-phase24-proof"
+        canonical = "/tmp/birja-backup-test-phase27-proof"
         self.assertIn(canonical + "/recovery.tar.gz", script)
         payload = b"public recovery tooling fixture\n"
-        receipt = b'{"phase":24,"revision":"0028","synthetic":true}\n'
+        receipt = b'{"phase":27,"revision":"0029","synthetic":true}\n'
         retained_receipt = b'{"phase":21,"revision":"0027","synthetic":true}\n'
         for case in ("matching", "modified", "missing", "retained-receipt", "unverified"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
@@ -876,7 +902,7 @@ class CI(unittest.TestCase):
                 python = tools / "python3"
                 python.write_text(
                     '#!/bin/sh\n'
-                    '[ "$*" = "deploy/tests/run-portfolio-validation.py --phase 24 --suite recovery-successor'
+                    '[ "$*" = "deploy/tests/run-portfolio-validation.py --phase 27 --suite recovery-successor'
                     ' --verify-successor-receipt $GITHUB_SHA" ] && [ "$VERIFIED" = 1 ] || exit 1\n'
                     'printf "%s %s\\n" "$ARCHIVE_DIGEST" "$RECEIPT_DIGEST"\n'
                 )
@@ -952,7 +978,7 @@ class CI(unittest.TestCase):
         self.assertRegex(
             ops, r"(?m)^          sudo -- bash deploy/check-nginx-config\.sh$"
         )
-        self.assertIn("run: sudo -- python3 deploy/tests/run-portfolio-validation.py --phase 24 --suite recovery-successor", ops)
+        self.assertIn("run: sudo -- python3 deploy/tests/run-portfolio-validation.py --phase 27 --suite recovery-successor", ops)
         recovery_policy(ops)
         self.assertNotIn("sudo -- bash deploy/tests/test-db-config.sh", ops)
         for forbidden in ["sudo -E", "safe.directory=*", "git config --global"]:
@@ -1056,7 +1082,7 @@ class PortfolioValidation(unittest.TestCase):
         scan = commands[-1][1]
         self.assertEqual(scan[0:4], ["python3", "deploy/scan-images.py", "--output", "image-reports"])
         self.assertEqual(scan[4::2], ["--runtime", "--builder", "--postgres", "--redis", "--node"])
-        self.assertEqual(len(backend[4][4].split(",")), 64)
+        self.assertEqual(len(backend[4][4].split(",")), 65)
         recovery = json.loads(subprocess.check_output([sys.executable, str(ROOT / "deploy/tests/run-portfolio-validation.py"),
             "--suite", "recovery", "--dry-run"]))
         self.assertEqual(recovery, {"phase": 14, "suite": "recovery", "archive": "/tmp/birja-phase14-proof/recovery.tar.gz", "stages": list(runner.STAGES)})
@@ -1064,9 +1090,10 @@ class PortfolioValidation(unittest.TestCase):
     def test_security_failures_propagate_and_owned_stack_always_cleans(self):
         runner = self.runner()
         commands = runner.security_commands()
-        expected = [runner.STACK + ["ps", "-q"], runner.STACK + ["up", "-d", "--wait"],
+        expected = [runner.STACK + ["ps", "-q"], ["bash", "deploy/datastores/build.sh"],
+                    runner.STACK + ["up", "--no-build", "-d", "--wait"],
                     *[argv for _, argv in commands]]
-        for failed in range(2, len(expected)):
+        for failed in range(1, len(expected)):
             calls = []
             def run(argv, **kwargs):
                 self.assertTrue(kwargs["check"])
@@ -1079,7 +1106,7 @@ class PortfolioValidation(unittest.TestCase):
             # The scan argv is resolved to immutable IDs, so fail its real form.
             if failed == len(expected) - 1:
                 expected[failed] = commands[-1][1].copy()
-                for flag in ("--runtime", "--builder", "--node"):
+                for flag in ("--runtime", "--builder", "--postgres", "--redis", "--node"):
                     expected[failed][expected[failed].index(flag) + 1] = "sha256:" + "a" * 64
             # This finite command-failure matrix tests orchestration, not a
             # repeated multi-megabyte filesystem hash for every mocked command.

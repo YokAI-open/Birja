@@ -1,5 +1,6 @@
 """Real PostgreSQL continuity; private provider traffic is always mocked."""
 
+import asyncio
 import json
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
@@ -35,6 +36,7 @@ from app.services.alpaca_actions import (
     replay_action_mutations,
 )
 from app.services.corporate_action_rules import classify_action
+from app.services.dividend_source_evidence import DIVIDEND_EVIDENCE_FIELDS
 from app.services.stock_catalog_action_demand import _key, record_catalog_action_interest
 from app.services.stock_catalog_actions import (
     catalog_action_candidates,
@@ -44,7 +46,8 @@ from app.services.stock_catalog_promotion import CATALOG_ACTION_FIELDS
 from app.services.stock_ownership import acquire_stock_gate
 from app.services.stock_quote_rules import StockMapping
 from app.services.stock_sessions import build_sessions
-from app.tasks import stock_actions, stock_catalog_import, stock_scheduler
+from app.tasks import stock_actions, stock_catalog_import
+from tests.test_dividend_source_evidence import REVIEWED_DIVIDEND
 from tests.test_stock_admission import action_admitted, admitted
 from tests.test_stock_catalog_promotion import (
     ACCOUNT,
@@ -60,14 +63,7 @@ from tests.test_stock_catalog_promotion import finance_0026 as finance_0026
 from tests.test_stock_catalog_publish import _manifest, _publish, _rights, _sha
 from tests.test_stock_sessions import evidence
 
-
-@pytest_asyncio.fixture(autouse=True)
-async def clean_account_attempts(redis_client):
-    async for key in redis_client.scan_iter(match=stock_scheduler.ACCOUNT_WINDOW_PREFIX + "*"):
-        await redis_client.delete(key)
-    yield
-    async for key in redis_client.scan_iter(match=stock_scheduler.ACCOUNT_WINDOW_PREFIX + "*"):
-        await redis_client.delete(key)
+pytestmark = pytest.mark.usefixtures("clean_account_attempts")
 
 
 @pytest_asyncio.fixture
@@ -183,6 +179,14 @@ async def test_reviewed_operator_action_scope_is_usable_by_scheduler(
         "listing_id": str(binding.listing_id),
         "provider_asset_id": binding.provider_asset_id,
     }
+    terms, reviewed = dividend_wire_facts(
+        origin,
+        now,
+        binding.provider_symbol,
+        binding.provider_asset_id,
+        binding.listing_exchange,
+        catalog=(binding.catalog_id, binding.listing_id),
+    )
     scope = {
         **base_scope,
         "all_us_replay_ingress": True,
@@ -195,6 +199,7 @@ async def test_reviewed_operator_action_scope_is_usable_by_scheduler(
         "requests_per_minute": 12,
         "symbols_per_request": 1,
         "max_response_bytes": 65536,
+        "dividend_evidence": [reviewed],
     }
 
     def packet_with(scope):
@@ -248,10 +253,52 @@ async def test_reviewed_operator_action_scope_is_usable_by_scheduler(
     assert authority.policy.rest_symbols == (binding.provider_symbol,)
     assert authority.policy.requests_per_minute == 12
     assert authority.policy.mutation_start == origin
+    assert authority.dividend_evidence[0].provider_event_id == terms["id"]
+
+
+def dividend_wire_facts(origin, now, symbol, asset, exchange, *, catalog=None):
+    day = next(
+        session.session_date.isoformat()
+        for session in build_sessions(now, evidence(now))
+        if session.exchange == exchange and session.opens_at and session.opens_at > now
+    )
+    reviewed = {
+        key: value
+        for key, value in REVIEWED_DIVIDEND.items()
+        if key not in {"catalog_id", "listing_id"}
+    }
+    reviewed.update(
+        provider_event_id=str(uuid4()),
+        provider_asset_id=asset,
+        symbol=symbol,
+        exchange="XNYS" if exchange == "NYSE" else "XNAS",
+        process_date=now.date().isoformat(),
+        ex_date=day,
+        record_date=day,
+        payable_date=day,
+        rate="0.25000001",
+        reviewed_at=origin.isoformat(),
+        valid_until=(now + timedelta(hours=1)).isoformat(),
+    )
+    if catalog:
+        reviewed.update(catalog_id=str(catalog[0]), listing_id=str(catalog[1]))
+    wire = {
+        "id": reviewed["provider_event_id"],
+        "symbol": symbol,
+        "process_date": reviewed["process_date"],
+        "ex_date": day,
+        "record_date": day,
+        "payable_date": day,
+        "currency": "",
+        "rate": 0.25000001,
+        "foreign": False,
+        "special": False,
+    }
+    return wire, reviewed
 
 
 @pytest_asyncio.fixture
-async def catalog_monitor(engine, finance_0026, redis_client, request):
+async def catalog_monitor(engine, finance_0026, redis_client, request, clean_account_attempts):
     now = datetime.now(UTC)
     origin = now - timedelta(minutes=4)
     additional = tuple(
@@ -825,6 +872,7 @@ async def test_catalog_renewed_review_rechecks_retained_event_id(catalog_monitor
         "due_bills": False,
     }
     requested_ids = []
+    renewed = False
 
     def source(request):
         ids = request.url.params.get("ids")
@@ -833,7 +881,9 @@ async def test_catalog_renewed_review_rechecks_retained_event_id(catalog_monitor
         return httpx.Response(
             200,
             json={
-                "corporate_actions": {"cash_dividends": [terms]} if ids is None else {},
+                "corporate_actions": {"cash_dividends": [terms]}
+                if ids is None or not renewed
+                else {},
                 "next_page_token": None,
             },
         )
@@ -861,11 +911,12 @@ async def test_catalog_renewed_review_rechecks_retained_event_id(catalog_monitor
                 db.add(replacement)
                 await db.flush()
                 renewed_id = replacement.id
+            renewed = True
             await redis_client.delete(stock_actions.WINDOW_KEY)
             assert (
                 await cycle((factory, settings, origin), redis_client, http)
             ).status == "source_error"
-    assert requested_ids == [identity]
+    assert requested_ids == [identity, identity]
     async with factory() as db:
         source_count = await db.scalar(text("SELECT count(*) FROM stock_action_sources"))
         state = await db.get(StockActionState, binding.coin_id)
@@ -880,24 +931,22 @@ async def test_catalog_monitor_refuses_truncated_work_sets(
     catalog_monitor, redis_client, monkeypatch, limit
 ):
     factory, settings, origin, binding, _ = catalog_monitor
-    real_execute, real_scalars = AsyncSession.execute, AsyncSession.scalars
+    real_execute = AsyncSession.execute
 
     async def known_or_actual(db, stmt, *args, **kwargs):
-        if "SELECT stock_action_sources.provider_event_id, stock_action_events.coin_id" in str(
-            stmt
-        ):
-            return SimpleNamespace(all=lambda: [(str(i), binding.coin_id) for i in range(1001)])
+        if "SELECT stock_action_sources.id, stock_action_sources.provider_event_id" in str(stmt):
+            return [(i + 1, str(i), binding.coin_id) for i in range(1001)]
         return await real_execute(db, stmt, *args, **kwargs)
 
     async def events_or_actual(db, stmt, *args, **kwargs):
-        if "SELECT stock_action_events.id" in str(stmt):
-            return SimpleNamespace(all=lambda: list(range(1001)))
-        return await real_scalars(db, stmt, *args, **kwargs)
+        if "AS entitlement_ready" in str(stmt):
+            return SimpleNamespace(all=lambda: [(i, False) for i in range(1001)])
+        return await real_execute(db, stmt, *args, **kwargs)
 
     if limit == "known_ids":
         monkeypatch.setattr(AsyncSession, "execute", known_or_actual)
     else:
-        monkeypatch.setattr(AsyncSession, "scalars", events_or_actual)
+        monkeypatch.setattr(AsyncSession, "execute", events_or_actual)
     with respx.mock(assert_all_called=False) as router:
         rest = router.get("https://data.alpaca.markets/v1/corporate-actions").respond(
             200, json={"corporate_actions": {}, "next_page_token": None}
@@ -1192,6 +1241,105 @@ async def test_complete_snapshot_and_replay_publish_twenty_durable_current_state
     assert result.status == "ok"
 
 
+async def test_featured_replay_restarts_at_origin_after_reference_renewal(monitor, redis_client):
+    factory, _, origin = monitor
+    with respx.mock() as router:
+        _, replay = routes(router)
+        async with httpx.AsyncClient(trust_env=False) as http:
+            assert (await cycle(monitor, redis_client, http)).status == "ok"
+            original = (await states(factory))[0]
+            assert original.covered_until is not None
+            await redis_client.delete(stock_actions.WINDOW_KEY)
+            assert (await cycle(monitor, redis_client, http)).status == "ok"
+            assert (
+                replay.calls.last.request.url.params["since"] == original.covered_until.isoformat()
+            )
+
+            async with factory.begin() as db:
+                reference = await db.scalar(
+                    select(StockDataAdmission).where(StockDataAdmission.product == "reference")
+                )
+                assert reference is not None
+                reference.generation += 1
+
+            await redis_client.delete(stock_actions.WINDOW_KEY)
+            assert (await cycle(monitor, redis_client, http)).status == "ok"
+            assert replay.calls.last.request.url.params["since"] == origin.isoformat()
+
+    renewed = (await states(factory))[0]
+    assert renewed.admission_generation == original.admission_generation
+    assert (
+        renewed.staged_continuation["last_completed"]["policy_key"]
+        != original.staged_continuation["last_completed"]["policy_key"]
+    )
+
+
+async def test_featured_collector_persists_reviewed_forecast_without_first_entitlement(
+    monitor, redis_client
+):
+    factory, _, origin = monitor
+    now = datetime.now(UTC)
+    async with factory.begin() as db:
+        featured = next(
+            mapping
+            for mapping in await stock_actions.load_stock_catalog(db)
+            if mapping.symbol == "AAPL"
+        )
+        wire, reviewed = dividend_wire_facts(
+            origin, now, featured.symbol, featured.provider_asset_id, featured.listing_exchange
+        )
+        grant = await db.scalar(
+            select(StockDataAdmission).where(StockDataAdmission.product == "actions")
+        )
+        grant.scope = {**grant.scope, "dividend_evidence": [reviewed]}
+        grant.allowed_fields = sorted(set(grant.allowed_fields) | DIVIDEND_EVIDENCE_FIELDS)
+    await assert_collector_retains_forecast(monitor, redis_client, wire)
+
+
+async def test_catalog_collector_persists_reviewed_forecast_without_first_entitlement(
+    catalog_monitor, redis_client
+):
+    factory, settings, origin, binding, admission_id = catalog_monitor
+    now = datetime.now(UTC)
+    wire, reviewed = dividend_wire_facts(
+        origin,
+        now,
+        binding.provider_symbol,
+        binding.provider_asset_id,
+        binding.listing_exchange,
+        catalog=(binding.catalog_id, binding.listing_id),
+    )
+    async with factory.begin() as db:
+        grant = await db.get(StockCatalogAdmission, admission_id)
+        grant.scope = {**grant.scope, "dividend_evidence": [reviewed]}
+    await assert_collector_retains_forecast((factory, settings, origin), redis_client, wire)
+
+
+async def assert_collector_retains_forecast(monitor, redis_client, wire):
+    with respx.mock() as router:
+        routes(
+            router, body={"corporate_actions": {"cash_dividends": [wire]}, "next_page_token": None}
+        )
+        async with httpx.AsyncClient(trust_env=False) as http:
+            assert (await cycle(monitor, redis_client, http)).status == "ok"
+    async with monitor[0]() as db:
+        source = await db.scalar(
+            select(StockActionSource).where(StockActionSource.provider_event_id == wire["id"])
+        )
+        revision = await db.scalar(
+            select(StockActionRevision).where(StockActionRevision.source_id == source.id)
+        )
+        assert revision.classification == "supported_dividend"
+        assert revision.normalized_terms["rate"] == "0.25000001"
+        assert revision.normalized_terms["dividend_evidence_digest"] == "a" * 64
+        assert revision.verified_cutoff > datetime.now(UTC)
+        assert not await db.scalar(
+            select(StockDividendEntitlement.id).where(
+                StockDividendEntitlement.event_id == source.event_id
+            )
+        )
+
+
 def routes(router, *, rest_status=200, replay_status=200, body=None):
     rest = router.get("https://data.alpaca.markets/v1/corporate-actions").respond(
         rest_status, json=body or {"corporate_actions": {}, "next_page_token": None}
@@ -1221,7 +1369,8 @@ async def test_durable_segments_resume_until_future_horizon_complete(monitor, re
         rest, replay = routes(router)
         async with httpx.AsyncClient(trust_env=False) as http:
             starts = []
-            for _index in range(2):
+            for attempt_cap in (2, 1):
+                settings.stock_actions_max_attempts = attempt_cap
                 await redis_client.delete(stock_actions.WINDOW_KEY)
                 assert (await cycle(monitor, redis_client, http)).status == "source_error"
                 rows = await states(factory)
@@ -1255,6 +1404,229 @@ async def test_incomplete_pagination_keeps_start_and_records_continuation(monito
     rows = await states(monitor[0])
     assert all(r.staged_continuation["next_date"] == monitor[2].date().isoformat() for r in rows)
     assert all(r.health == "reconciling" for r in rows)
+
+
+@pytest.fixture
+def action_scope_monitor(request):
+    return request.getfixturevalue(request.param)
+
+
+async def action_scope_state(configured):
+    rows = await states(configured[0])
+    return next(row for row in rows if len(configured) == 3 or row.coin_id == configured[3].coin_id)
+
+
+async def demand_action_scope(configured, redis):
+    if len(configured) == 3:
+        return None
+    binding = configured[3]
+    await record_catalog_action_interest(
+        redis,
+        account=ACCOUNT,
+        server=SERVER,
+        catalog_id=binding.catalog_id,
+        listing_id=binding.listing_id,
+    )
+    return redis
+
+
+@pytest.mark.parametrize("action_scope_monitor", ["monitor", "catalog_monitor"], indirect=True)
+async def test_cycle_timeout_keeps_completed_segment_for_restart(
+    action_scope_monitor, redis_client
+):
+    _, settings, origin = action_scope_monitor[:3]
+    settings.stock_actions_segment_days = 31
+    settings.stock_actions_cycle_budget_seconds = 4
+    catalog = await demand_action_scope(action_scope_monitor, redis_client)
+    starts = []
+
+    async def respond(request):
+        if request.url.host == "stream.data.alpaca.markets":
+            return httpx.Response(200, content=b"", headers={"content-type": "text/event-stream"})
+        starts.append(request.url.params["start"])
+        if len(starts) == 2:
+            await asyncio.sleep(8)
+        return httpx.Response(200, json={"corporate_actions": {}, "next_page_token": None})
+
+    async with httpx.AsyncClient(trust_env=False, transport=httpx.MockTransport(respond)) as http:
+        result = await cycle(action_scope_monitor[:3], redis_client, http, catalog_redis=catalog)
+        assert result.status == "source_error"
+        row = await action_scope_state(action_scope_monitor)
+        resumed_from = (origin.date() + timedelta(days=31)).isoformat()
+        assert starts == [origin.date().isoformat(), resumed_from]
+        assert row.staged_continuation["next_date"] == resumed_from
+        assert row.staged_continuation["last_attempt"]["reason"] == "cycle_budget"
+        assert row.staged_continuation["replay_terminal"]["reason"] == "historical_until_close"
+
+        await redis_client.delete(stock_actions.WINDOW_KEY)
+        result = await cycle(action_scope_monitor[:3], redis_client, http, catalog_redis=catalog)
+        assert result.status == "ok" and starts[2] == resumed_from
+
+
+@pytest.mark.parametrize("action_scope_monitor", ["monitor", "catalog_monitor"], indirect=True)
+async def test_replay_preserves_interval_when_discovery_exhausts_send_window(
+    action_scope_monitor, redis_client, monkeypatch
+):
+    _, settings, origin = action_scope_monitor[:3]
+    settings.stock_actions_segment_days = 100
+    catalog = await demand_action_scope(action_scope_monitor, redis_client)
+    discovery = []
+    replay_intervals = []
+    seconds = 0.0
+    make_budget = stock_actions._cycle_budget
+    read_snapshot = stock_actions.fetch_action_snapshot
+
+    def create_budget(settings):
+        budget = make_budget(settings)
+        if not discovery:
+            budget.monotonic = lambda: seconds
+        return budget
+
+    async def consume_send_window(http, mappings, evidence, now, budget, **options):
+        nonlocal seconds
+        batch = await read_snapshot(http, mappings, evidence, now, budget, **options)
+        assert batch.complete
+        seconds = budget.total_seconds - budget.persistence_reserve_seconds + 0.01
+        return batch
+
+    monkeypatch.setattr(stock_actions, "_cycle_budget", create_budget)
+    monkeypatch.setattr(stock_actions, "fetch_action_snapshot", consume_send_window)
+
+    def respond(request):
+        if request.url.host == "stream.data.alpaca.markets":
+            replay_intervals.append((request.url.params["since"], request.url.params["until"]))
+            return httpx.Response(200, content=b"", headers={"content-type": "text/event-stream"})
+        discovery.append(request.url.params["start"])
+        return httpx.Response(200, json={"corporate_actions": {}, "next_page_token": None})
+
+    async with httpx.AsyncClient(trust_env=False, transport=httpx.MockTransport(respond)) as http:
+        result = await cycle(action_scope_monitor[:3], redis_client, http, catalog_redis=catalog)
+        assert result.status == "source_error"
+        row = await action_scope_state(action_scope_monitor)
+        staged = row.staged_continuation
+        assert staged["last_attempt"]["reason"] == "cycle_budget"
+        assert staged["replay_end"] == staged["target_until"]
+        assert discovery == [origin.date().isoformat()] and not replay_intervals
+
+        await redis_client.delete(stock_actions.WINDOW_KEY)
+        result = await cycle(action_scope_monitor[:3], redis_client, http, catalog_redis=catalog)
+        assert result.status == "ok"
+        assert replay_intervals == [(origin.isoformat(), staged["target_until"])]
+
+
+@pytest.mark.parametrize("action_scope_monitor", ["monitor", "catalog_monitor"], indirect=True)
+async def test_completed_replay_witness_survives_rest_only_continuation(
+    action_scope_monitor, redis_client
+):
+    factory, settings, origin = action_scope_monitor[:3]
+    settings.stock_actions_segment_days = 31
+    settings.stock_actions_max_attempts = 2
+    catalog = await demand_action_scope(action_scope_monitor, redis_client)
+    with respx.mock(assert_all_called=False) as router:
+        rest, replay = routes(router)
+        for _ in range(3):
+            await redis_client.delete(stock_actions.WINDOW_KEY)
+            async with httpx.AsyncClient(trust_env=False) as http:
+                result = await cycle(
+                    (factory, settings, origin), redis_client, http, catalog_redis=catalog
+                )
+            if result.status == "ok":
+                break
+            row = await action_scope_state(action_scope_monitor)
+            assert row.valid_until is None
+            assert "last_completed" not in row.staged_continuation
+            assert row.staged_continuation["replay_terminal"]["reason"] == "historical_until_close"
+        assert result.status == "ok"
+        assert rest.call_count == 3 and replay.call_count == 1
+        row = await action_scope_state(action_scope_monitor)
+        proof = row.staged_continuation["last_completed"]
+        assert proof["quiet"] and proof["observations"] == 0
+        assert proof["replay"]["end"] == replay.calls.last.request.url.params["until"]
+        assert row.valid_until > datetime.now(UTC)
+
+
+@pytest.mark.parametrize("action_scope_monitor", ["monitor", "catalog_monitor"], indirect=True)
+async def test_known_id_sweep_resumes_frozen_set_after_restart(action_scope_monitor, redis_client):
+    factory, settings, origin = action_scope_monitor[:3]
+    binding = action_scope_monitor[3] if len(action_scope_monitor) > 3 else None
+    catalog = await demand_action_scope(action_scope_monitor, redis_client)
+    now = datetime.now(UTC)
+    symbol = "FQA" if binding else "AAPL"
+    original, _ = dividend_wire_facts(origin, now, symbol, "unused", "NASDAQ")
+    originals = [original | {"id": str(uuid4())} for _ in range(3)]
+    expected_ids = {row["id"] for row in originals}
+    known_tokens = []
+
+    def reply(request):
+        parameters = request.url.params
+        if "ids" not in parameters:
+            data, next_page = originals, None
+        else:
+            assert set(parameters["ids"].split(",")) == expected_ids
+            token = parameters.get("page_token")
+            known_tokens.append(token)
+            match len(known_tokens):
+                case 1:
+                    data, next_page = originals[:1], "rejected"
+                case 2:
+                    assert token == "rejected"
+                    return httpx.Response(400, json={"message": "Expired page token"})
+                case 3:
+                    assert token is None
+                    data, next_page = originals[:1], "valid"
+                case _:
+                    assert token == "valid"
+                    data, next_page = originals[:2], None
+        return httpx.Response(
+            200, json={"corporate_actions": {"cash_dividends": data}, "next_page_token": next_page}
+        )
+
+    async def missing_count():
+        async with factory() as db:
+            return len(
+                (
+                    await db.scalars(
+                        select(StockActionObservation.id).where(
+                            StockActionObservation.source_kind == "missing_or_uncertain"
+                        )
+                    )
+                ).all()
+            )
+
+    fingerprint = None
+    with respx.mock(assert_all_called=False) as router:
+        routes(router)
+        router.get("https://data.alpaca.markets/v1/corporate-actions").mock(side_effect=reply)
+        for _ in range(6):
+            settings.stock_actions_max_attempts = 1
+            await redis_client.delete(stock_actions.WINDOW_KEY)
+            async with httpx.AsyncClient(trust_env=False) as http:
+                result = await cycle(
+                    (factory, settings, origin), redis_client, http, catalog_redis=catalog
+                )
+            assert result.status == "source_error"
+            if len(known_tokens) == 4:
+                assert await missing_count() == 1
+                break
+            assert await missing_count() == 0
+            row = await action_scope_state(action_scope_monitor)
+            if sweep := row.staged_continuation.get("known_sweep"):
+                assert sweep["count"] == 3
+                fingerprint = fingerprint or sweep["key"]
+                assert sweep["key"] == fingerprint
+    assert known_tokens == [None, "rejected", None, "valid"]
+    async with factory() as db:
+        repeated_observations = (
+            await db.scalars(
+                select(StockActionObservation.id)
+                .join(StockActionSource, StockActionSource.id == StockActionObservation.source_id)
+                .where(
+                    StockActionSource.provider_event_id == originals[0]["id"],
+                    StockActionObservation.source_kind == "rest",
+                )
+            )
+        ).all()
+    assert len(repeated_observations) == 2  # Discovery and the first accepted known-ID page.
 
 
 @pytest.mark.parametrize("product", ["actions", "calendar", "reference"])
@@ -1450,7 +1822,7 @@ async def test_retained_old_ids_recheck_and_missing_hold_survives_recovery(monit
                 result = await cycle(monitor, redis_client, http)
                 assert result.status == ("source_error" if phase == 1 else "ok")
     known_requests = [request for request in requests if "ids" in request]
-    assert len(known_requests) == 2
+    assert len(known_requests) == 3
     assert all(set(request) == {"ids", "limit"} for request in known_requests)
     async with monitor[0]() as db:
         cid = (await db.execute(select(StockActionEvent.coin_id).limit(1))).scalar_one()
@@ -1489,8 +1861,17 @@ async def test_eight_attempt_rest_bound_resumes_token_after_process_restart(moni
     assert all(r.health == "current" for r in await states(monitor[0]))
 
 
-async def test_large_replay_gap_bisects_and_advances_only_completed_frontier(monitor, redis_client):
+@pytest.mark.parametrize("tail_microseconds", [0, 1], ids=["even-window", "one-microsecond-tail"])
+async def test_large_replay_gap_bisects_and_advances_only_completed_frontier(
+    monitor, redis_client, monkeypatch, tail_microseconds
+):
     monitor[1].stock_actions_max_response_bytes = 1024
+    target = monitor[2] + timedelta(days=2, microseconds=tail_microseconds)
+
+    async def clock(_db):
+        return target
+
+    monkeypatch.setattr(stock_actions, "_clock", clock)
     intervals = []
 
     def replay(request):
@@ -1514,11 +1895,20 @@ async def test_large_replay_gap_bisects_and_advances_only_completed_frontier(mon
             assert second.covered_until is None
             assert second.staged_continuation["replay_frontier"] == intervals[1][1].isoformat()
             await redis_client.delete(stock_actions.WINDOW_KEY)
-            assert (await cycle(monitor, redis_client, http)).status == "ok"
+            result = await cycle(monitor, redis_client, http)
+            if tail_microseconds:
+                assert result.status == "source_error"
+                partial = (await states(monitor[0]))[0]
+                assert partial.covered_until is None
+                assert partial.staged_continuation["replay_frontier"] == intervals[2][1].isoformat()
+                assert target - intervals[2][1] == timedelta(microseconds=tail_microseconds)
+                await redis_client.delete(stock_actions.WINDOW_KEY)
+                result = await cycle(monitor, redis_client, http)
+            assert result.status == "ok"
     assert rest.call_count == 1
     assert intervals[0][0] == intervals[1][0] == monitor[2]
-    assert intervals[1][1] == intervals[2][0]  # Inclusive shared endpoint; no gap.
-    assert intervals[0][1] == intervals[2][1]
+    assert intervals[0][1] == intervals[-1][1] == target
+    assert [end for _, end in intervals[1:-1]] == [start for start, _ in intervals[2:]]
 
 
 async def test_unfinishable_same_instant_density_stays_explicitly_held(

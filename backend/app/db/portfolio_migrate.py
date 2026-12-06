@@ -24,6 +24,12 @@ from app.db.portfolio_bootstrap import (
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 SOURCE = {
+    "alembic/versions/0029_stock_dividend_launch.py": (
+        "e421a87091db44ec5aaa1a2bb492a3657091ff3f745c90a78912211ac8d227cc"
+    ),
+    "alembic/sql/0029_stock_dividend_launch.sql": (
+        "9b1b2f073231e6f60719aaeedf6ddd5a68c83ed5e71447e83e3985cbd00808c1"
+    ),
     "alembic/versions/0028_portfolio_daily_values.py": (
         "99ad0ef275fc877225ea13408b5c7c407465b5fb3cbae1b6ca1aefcaa80f0879"
     ),
@@ -151,7 +157,7 @@ async def require_migrator(conn: AsyncConnection, *, fresh: bool = False) -> str
         versions = (
             (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalars().all()
         )
-        if len(versions) != 1 or versions[0] not in {f"{n:04}" for n in range(7, 29)}:
+        if len(versions) != 1 or versions[0] not in {f"{n:04}" for n in range(7, 30)}:
             raise ValueError("Unsupported portfolio migration revision")
         revision = versions[0]
     elif not fresh:

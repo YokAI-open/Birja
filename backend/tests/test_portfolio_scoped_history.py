@@ -29,6 +29,7 @@ from tests.test_portfolio_splits import record_split, split_case
 from tests.test_portfolio_stock_authority import stock_authority_case
 from tests.test_portfolio_stock_ownership import journal_case
 from tests.test_portfolio_stock_trading import execute, stock_books
+from tests.test_portfolio_strategy_lifecycle import trade
 
 __all__ = [
     "authority",
@@ -184,6 +185,102 @@ async def test_correction_hydrates_only_its_owned_original_off_page(dividend_boo
     tail = await read(factory, targets[0], cursor=page.next_cursor)
     assert [i.id for i in tail.items] == [item.original.id]
     assert corrected.payment_id == original.payment_id
+
+
+async def test_paid_dividend_matches_selected_http_history_and_complete_value(
+    dividend_books, management_api
+):
+    engine, factory, (selected, sibling, foreign) = dividend_books
+    root = selected["portfolio_id"]
+    path = f"/api/v2/portfolios/{root}/event-history"
+
+    # Keep one independently priced BTC holding in each book. Selling the
+    # stock after the cutoff leaves the historical dividend entitlement.
+    for book, quantity in ((selected, "2"), (sibling, "4")):
+        book_id = str(book["portfolio_id"])
+        sold = await trade(management_api, book_id, stock=True, side="sell", quantity=quantity)
+        assert sold.status_code == 201, sold.text
+        bought = await trade(management_api, book_id, quantity="1")
+        assert bought.status_code == 201, bought.text
+
+    async def statement(portfolio_id):
+        response = await management_api.client.get(f"/api/v2/portfolios/{portfolio_id}")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["valuation_complete"]
+        return (
+            *(Decimal(body[field]) for field in ("cash", "total_value", "total_pl")),
+            Decimal(body["total_pl_percent"]),
+            body["holdings"],
+        )
+
+    before = await statement(root)
+    sibling_before = await statement(sibling["portfolio_id"])
+    # A sub-cent unit rate still produces a full cent for two shares.
+    original_target = await revise(factory, selected, rate=".005")
+    payment = await pay(engine, original_target)
+    assert payment.outcome == "original"
+    paid = await statement(root)
+    assert paid[:3] == tuple(value + Decimal(".01") for value in before[:3])
+    assert paid[3] == (paid[2] / Decimal(100)).quantize(Decimal(".01"))
+    assert [holding["current_value"] for holding in paid[4]] == [
+        holding["current_value"] for holding in before[4]
+    ]
+
+    original_page = (await management_api.client.get(path, params={"activity": "dividend"})).json()
+    (original,) = original_page["items"]
+    assert original["id"] == original["payment_reference"] == f"dividend:{payment.payment_id}"
+    assert original["symbol"] == "AAPL"
+    assert original["eligible_quantity"] == "2.00000000"
+    assert original["rate"] == "0.00500000"
+    assert original["credited_amount"] == original["cash_delta"] == "0.01000000"
+    async with factory() as db:
+        cutoff, payable = (
+            await db.execute(
+                text("SELECT cutoff,payable_date FROM stock_dividend_payments WHERE id=:id"),
+                {"id": payment.payment_id},
+            )
+        ).one()
+    assert datetime.fromisoformat(original["cutoff"]) == cutoff
+    assert original["payable_date"] == payable.isoformat()
+
+    corrected = await revise(factory, original_target, rate=".505")
+    receipt = await pay(engine, corrected)
+    assert receipt.outcome == "applied"
+    assert await pay(engine, corrected) == receipt
+    page_response = await management_api.client.get(
+        path, params={"limit": 1, "activity": "dividend"}
+    )
+    assert page_response.status_code == 200
+    page = page_response.json()
+    (adjustment,) = page["items"]
+    assert adjustment["kind"] == "dividend_correction"
+    assert adjustment["cash_delta"] == "1.00000000" and adjustment["original"] == original
+    tail = await management_api.client.get(
+        path, params={"cursor": page["next_cursor"], "activity": "dividend"}
+    )
+    assert tail.json() == {"items": [original], "next_cursor": None}
+
+    after = await statement(root)
+    assert after[:3] == tuple(value + Decimal("1.01") for value in before[:3])
+    assert after[3] == (after[2] / Decimal(100)).quantize(Decimal(".01"))
+    assert [holding["current_value"] for holding in after[4]] == [
+        holding["current_value"] for holding in before[4]
+    ]
+    sibling_after = await statement(sibling["portfolio_id"])
+    assert sibling_after[:4] == sibling_before[:4]
+    for rejected, caller in (
+        (foreign["portfolio_id"], management_api.client),
+        (root, management_api.other),
+    ):
+        response = await caller.get(f"/api/v2/portfolios/{rejected}/event-history")
+        assert response.status_code == 404
+        assert response.json()["detail"] == {"code": "portfolio_unavailable"}
+    await close(management_api, sibling["portfolio_id"])
+    response = await management_api.client.get(
+        f"/api/v2/portfolios/{sibling['portfolio_id']}/event-history"
+    )
+    assert response.status_code == 404
 
 
 async def test_held_correction_remains_zero_cash_with_private_original(dividend_books):

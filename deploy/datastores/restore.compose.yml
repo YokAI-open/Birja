@@ -1,0 +1,4 @@
+# Use the exact locally built PostgreSQL image in the v10 restore clone.
+services:
+  postgres:
+    image: birja-recovery-postgres:verified-3a8038e184331377813a8ac33269b8dced26358c98a6b1a6eb75732036bd4159

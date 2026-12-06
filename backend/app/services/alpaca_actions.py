@@ -15,8 +15,9 @@ import random
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
-from datetime import date, datetime
+from contextlib import aclosing
+from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any, Literal, cast
 from uuid import UUID
@@ -24,13 +25,15 @@ from uuid import UUID
 import httpx
 
 from app.services.corporate_action_rules import NormalizedAction
+from app.services.dividend_source_evidence import ReviewedDividend, featured_dividend_evidence
 from app.services.stock_admission import ProductAdmission, evaluate_admission
 from app.services.stock_catalog_actions import CatalogActionAuthority, matches_catalog_action_symbol
 from app.services.stock_quote_rules import StockMapping, utc, verified_mapping
-from app.services.stock_sessions import build_sessions
+from app.services.stock_sessions import EXCHANGES, build_sessions
 
 REST_URL = "https://data.alpaca.markets/v1/corporate-actions"
 REPLAY_URL = "https://stream.data.alpaca.markets/v1beta1/events/corporate-actions"
+_REPLAY_DISPATCHED = "birja.stock_actions.replay_dispatched"
 _JITTER = random.SystemRandom().random
 _TYPES = {
     "capital_gains_distributions": "capital_gains_distribution",
@@ -90,6 +93,15 @@ class ActionCoverage:
 
 
 @dataclass(frozen=True)
+class KnownIDContinuation:
+    query_key: str
+    token: str
+    page_keys: tuple[str, ...]
+    matches: tuple[tuple[str, str], ...]
+    uncertain: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class ActionBatch:
     records: tuple[NormalizedAction, ...] = ()
     observations: tuple[ActionObservation, ...] = ()
@@ -99,6 +111,15 @@ class ActionBatch:
     attempt_count: int = 0
     reason: str = "source_gap"
     uncertain_coin_ids: frozenset[int] = frozenset()
+    known_continuation: KnownIDContinuation | None = None
+    known_matches: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class ActionQuota:
+    limit: int
+    remaining: int
+    resets_at: datetime
 
 
 @dataclass
@@ -114,18 +135,22 @@ class ActionBudget:
     max_mutations: int = 1024
     max_frame_bytes: int = 65536
     monotonic: Callable[[], float] = field(default=time.monotonic, repr=False)
+    persistence_reserve_seconds: float = 0
     attempts: int = field(default=0, init=False)
     pages: int = field(default=0, init=False)
     total_bytes: int = field(default=0, init=False)
     mutations: int = field(default=0, init=False)
+    observed_quota: ActionQuota | None = field(default=None, init=False)
     _started: float | None = field(default=None, init=False, repr=False)
     _last_attempt: float | None = field(default=None, init=False, repr=False)
     _busy: bool = field(default=False, init=False, repr=False)
 
-    def remaining(self) -> float:
+    def remaining(self, *, persistence: bool = False) -> float:
         if self._started is None:
             self._started = self.monotonic()
         value = self.total_seconds - (self.monotonic() - self._started)
+        if not persistence:
+            value -= self.persistence_reserve_seconds
         if value <= 0:
             raise ActionError("cycle_budget")
         return value
@@ -146,6 +171,24 @@ class ActionBudget:
             for value, limit in ((self.total_seconds, 30), (self.attempt_seconds, 5))
         ):
             raise ActionError("invalid_budget")
+        if not 0 <= self.persistence_reserve_seconds < self.total_seconds:
+            raise ActionError("invalid_budget")
+
+    def observe_quota(self, headers: httpx.Headers, now: datetime) -> None:
+        values = tuple(
+            headers.get(f"x-ratelimit-{name}", "") for name in ("limit", "remaining", "reset")
+        )
+        if not all(re.fullmatch(r"[0-9]{1,12}", value) for value in values):
+            return
+        limit, remaining, reset = map(int, values)
+        if 1 <= limit <= 200 and 0 <= remaining < limit and 0 < reset - now.timestamp() <= 60:
+            previous = self.observed_quota
+            if previous is not None and now < previous.resets_at:
+                # A cross-endpoint report cannot raise a stricter active limit.
+                limit = min(limit, previous.limit)
+                remaining = min(remaining, previous.remaining)
+                reset = max(reset, int(previous.resets_at.timestamp()))
+            self.observed_quota = ActionQuota(limit, remaining, datetime.fromtimestamp(reset, UTC))
 
 
 async def _resolve[T](value: T | Awaitable[T]) -> T:
@@ -165,7 +208,9 @@ class _Context:
     server: str
     capability: Capability
     catalog: tuple[CatalogActionAuthority, ...] = ()
+    featured_calendar: ProductAdmission | None = None
     initial: ProductAdmission | None = None
+    dividend_evidence: tuple[ReviewedDividend, ...] = ()
     uncertain_coin_ids: set[int] = field(default_factory=set)
 
     async def guard(self) -> tuple[int, int]:
@@ -207,6 +252,9 @@ class _Context:
             raise ActionError("admission")
         if self.initial is None:
             self.initial = copy.deepcopy(value)
+            self.dividend_evidence = featured_dividend_evidence(
+                self.initial, at=self.now(), account=self.account, server=self.server
+            )
         elif value != self.initial:
             raise ActionError("admission_changed")
         return cast(int, value.quota["requests_per_minute"]), cast(
@@ -312,6 +360,49 @@ def _rate(value: Any, *, replay: bool) -> Decimal | None:
         raise ActionError("invalid_rate") from None
 
 
+def _review_matches_wire(review: ReviewedDividend, entry: dict[str, Any]) -> bool:
+    """Source identifiers provided by the review must be present in the wire record."""
+    return all(
+        expected is None or entry.get(key) == expected
+        for key, expected in (("cusip", review.cusip), ("isin", review.isin))
+    )
+
+
+def _reviewed_terms(
+    action: NormalizedAction, review: ReviewedDividend, valid_until: datetime
+) -> NormalizedAction:
+    facts = {
+        "process_date": review.process_date,
+        "ex_date": review.ex_date,
+        "record_date": review.record_date,
+        "payable_date": review.payable_date,
+        "rate": review.rate,
+        "currency": review.currency,
+        "subtype": review.subtype,
+        "foreign": review.foreign,
+        "special": review.special,
+        "due_bills": review.due_bills,
+    }
+    if any(getattr(action, key) not in (None, value) for key, value in facts.items()):
+        return replace(action, identity_verified=False)
+    return replace(
+        action,
+        process_date=review.process_date,
+        ex_date=review.ex_date,
+        record_date=review.record_date,
+        payable_date=review.payable_date,
+        rate=review.rate,
+        currency=review.currency,
+        subtype=review.subtype,
+        foreign=review.foreign,
+        special=review.special,
+        due_bills=review.due_bills,
+        dividend_evidence_ref=review.evidence_ref,
+        dividend_evidence_digest=review.evidence_digest,
+        dividend_evidence_valid_until=min(review.valid_until, valid_until),
+    )
+
+
 def _normalize(
     entry: Any,
     event_type: str,
@@ -375,7 +466,33 @@ def _normalize(
         return ()
     for mapping in ctx.mappings:
         target = catalog.get(mapping.coin_id)
-        cutoff = None
+        at = ctx.now()
+        grant_expiry = (
+            target.valid_until if target else ctx.initial.valid_until if ctx.initial else None
+        )
+        records = target.dividend_evidence if target else ctx.dividend_evidence
+        review = (
+            next(
+                (
+                    item
+                    for item in records
+                    if item.provider_event_id == identity and at < item.valid_until
+                ),
+                None,
+            )
+            if event_type == "cash_dividend"
+            else None
+        )
+        review_identity = review is not None and (
+            review.symbol in symbols
+            and review.matches_listing(
+                mapping.provider_asset_id,
+                EXCHANGES.get(mapping.listing_exchange, ""),
+                str(target.binding.catalog_id) if target else None,
+                str(target.binding.listing_id) if target else None,
+            )
+            and _review_matches_wire(review, entry)
+        )
         due_bills = (
             True
             if any(
@@ -384,65 +501,83 @@ def _normalize(
             )
             else None
         )
-        units = None
+        fixture = target is not None and target.is_fixture
+        if (
+            due_bills is None
+            and type(entry.get("due_bills")) is bool
+            and (
+                entry["due_bills"]
+                or fixture
+                or target is not None
+                and event_type != "cash_dividend"
+            )
+        ):
+            due_bills = entry["due_bills"]
         if target is not None:
             matched = target.known_symbols & symbols
             if not matched:
                 continue
             if any(
-                not matches_catalog_action_symbol(target, symbol, dates["process_date"], ctx.now())
+                not matches_catalog_action_symbol(
+                    target,
+                    symbol,
+                    dates["process_date"],
+                    at,
+                    corroborated=bool(review_identity and review and (review.cusip or review.isin)),
+                )
                 for symbol in matched
             ):
                 ctx.uncertain_coin_ids.add(mapping.coin_id)
                 continue
-            if due_bills is None and type(entry.get("due_bills")) is bool:
-                due_bills = entry["due_bills"]
-            units = "pre_split" if entry.get("units") == "pre_split" else None
-            if all(dates[name] is not None for name in ("ex_date", "record_date", "payable_date")):
-                cutoff = next(
-                    (
-                        row.opens_at
-                        for row in build_sessions(
-                            ctx.now(),
-                            target.calendar,
-                            account=ctx.account,
-                            server=ctx.server,
-                        )
-                        if row.exchange == target.binding.listing_exchange
-                        and row.session_date == dates["ex_date"]
-                    ),
-                    None,
-                )
         elif mapping.symbol not in symbols:
             continue
-        result.append(
-            NormalizedAction(
-                identity,
-                mapping.coin_id,
-                mapping.symbol,
-                event_type,
-                dates["process_date"],
-                ctx.now(),
-                source_event_at=source_at,
-                economic_at=cutoff if event_type == "forward_split" else None,
-                currency=currency or None,
-                rate=rate,
-                new_rate=new_rate,
-                old_rate=old_rate,
-                ex_date=dates["ex_date"],
-                record_date=dates["record_date"],
-                payable_date=dates["payable_date"],
-                subtype=subtype,
-                foreign=entry.get("foreign"),
-                special=entry.get("special"),
-                due_bills=due_bills,
-                identity_verified=not changed,
-                dates_verified=cutoff is not None,
-                identity_changed=changed,
-                cancelled=cancelled,
-                units=units,
-            )
+        action = NormalizedAction(
+            identity,
+            mapping.coin_id,
+            mapping.symbol,
+            event_type,
+            dates["process_date"],
+            at,
+            source_event_at=source_at,
+            currency=currency or None,
+            rate=rate,
+            new_rate=new_rate,
+            old_rate=old_rate,
+            ex_date=dates["ex_date"],
+            record_date=dates["record_date"],
+            payable_date=dates["payable_date"],
+            subtype=subtype if fixture or subtype != "ordinary" else None,
+            foreign=entry.get("foreign"),
+            special=entry.get("special"),
+            due_bills=due_bills,
+            identity_verified=not changed,
+            identity_changed=changed,
+            cancelled=cancelled,
+            units="pre_split" if target is not None and entry.get("units") == "pre_split" else None,
         )
+        if review is not None and not review_identity:
+            action = replace(action, identity_verified=False)
+        elif review is not None and grant_expiry is not None:
+            action = _reviewed_terms(action, review, grant_expiry)
+        calendar = target.calendar if target else ctx.featured_calendar
+        if (target is not None or event_type == "cash_dividend") and all(
+            value is not None for value in (action.ex_date, action.record_date, action.payable_date)
+        ):
+            cutoff = next(
+                (
+                    row.opens_at
+                    for row in build_sessions(at, calendar, account=ctx.account, server=ctx.server)
+                    if row.exchange == mapping.listing_exchange
+                    and row.session_date == action.ex_date
+                ),
+                None,
+            )
+            action = replace(
+                action,
+                dates_verified=cutoff is not None,
+                economic_at=cutoff if event_type == "forward_split" else None,
+            )
+        result.append(action)
     return tuple(result)
 
 
@@ -465,6 +600,11 @@ async def _pause(ctx: _Context, seconds: float) -> None:
 async def _attempt(ctx: _Context) -> int:
     requests, _ = await ctx.guard()
     budget = ctx.budget
+    observed = budget.observed_quota
+    if observed is not None and ctx.now() < observed.resets_at:
+        if observed.remaining <= 0:
+            raise ActionError("provider_quota")
+        requests = min(requests, observed.limit)
     if budget.attempts >= min(budget.max_attempts, requests):
         raise ActionError("attempt_budget")
     cadence = 60 / requests
@@ -473,7 +613,40 @@ async def _attempt(ctx: _Context) -> int:
     _, max_bytes = await ctx.guard()
     budget.attempts += 1
     budget._last_attempt = budget.monotonic()
+    if observed is not None and ctx.now() < observed.resets_at:
+        budget.observed_quota = replace(observed, remaining=observed.remaining - 1)
     return min(budget.max_response_bytes, max_bytes)
+
+
+async def _response_bytes(ctx: _Context, response: httpx.Response, limit: int) -> bytes:
+    body = bytearray()
+    async for chunk in response.aiter_bytes():
+        await ctx.guard()
+        ctx.budget.total_bytes += len(chunk)
+        if len(body) + len(chunk) > limit:
+            raise ActionError("response_limit")
+        if ctx.budget.total_bytes > ctx.budget.max_total_bytes:
+            raise ActionError("byte_budget")
+        body.extend(chunk)
+    await ctx.guard()
+    return bytes(body)
+
+
+async def _page_token_rejected(ctx: _Context, response: httpx.Response, limit: int) -> bool:
+    # Provider documents a 400 with a parameter-specific message. Match only
+    # the explicit token diagnosis, keeping unrelated 400s as ordinary errors.
+    try:
+        body = _decode(await _response_bytes(ctx, response, min(limit, 4096)))
+    except ActionError as exc:
+        if str(exc) in ("admission", "admission_changed", "lease", "cycle_budget", "byte_budget"):
+            raise
+        return False
+    message = body.get("message") if isinstance(body, dict) else None
+    return (
+        isinstance(message, str)
+        and re.fullmatch(r"(?:invalid|expired) page[_ ]token[.!]?", message, re.IGNORECASE)
+        is not None
+    )
 
 
 async def _request(ctx: _Context, params: dict[str, str]) -> bytes:
@@ -481,8 +654,9 @@ async def _request(ctx: _Context, params: dict[str, str]) -> bytes:
     while True:
         limit = await _attempt(ctx)
         delay = 0.0
+        remaining = ctx.budget.remaining()
         try:
-            async with asyncio.timeout(min(ctx.budget.remaining(), ctx.budget.attempt_seconds)):
+            async with asyncio.timeout(min(remaining, ctx.budget.attempt_seconds)):
                 async with ctx.http.stream(
                     "GET",
                     REST_URL,
@@ -492,6 +666,7 @@ async def _request(ctx: _Context, params: dict[str, str]) -> bytes:
                     headers={"Accept-Encoding": "identity"},
                 ) as response:
                     await ctx.guard()
+                    ctx.budget.observe_quota(response.headers, ctx.now())
                     if response.headers.get("Content-Encoding", "identity").lower() != "identity":
                         raise ActionError("content_encoding")
                     if response.status_code in (429, 500, 502, 503, 504):
@@ -504,25 +679,23 @@ async def _request(ctx: _Context, params: dict[str, str]) -> bytes:
                         if retry:
                             raise ActionError("http_retry_exhausted")
                     elif response.status_code != 200:
+                        if (
+                            response.status_code == 400
+                            and "page_token" in params
+                            and await _page_token_rejected(ctx, response, limit)
+                        ):
+                            raise ActionError("page_token_rejected")
                         raise ActionError("http_status")
                     else:
-                        body = bytearray()
-                        async for chunk in response.aiter_bytes():
-                            await ctx.guard()
-                            ctx.budget.total_bytes += len(chunk)
-                            if len(body) + len(chunk) > limit:
-                                raise ActionError("response_limit")
-                            if ctx.budget.total_bytes > ctx.budget.max_total_bytes:
-                                raise ActionError("byte_budget")
-                            body.extend(chunk)
-                        await ctx.guard()
-                        return bytes(body)
+                        return await _response_bytes(ctx, response, limit)
         except httpx.TransportError:
             if retry:
                 raise ActionError("transport") from None
             delay = 1
         except TimeoutError:
-            raise ActionError("attempt_timeout") from None
+            raise ActionError(
+                "cycle_budget" if remaining <= ctx.budget.attempt_seconds else "attempt_timeout"
+            ) from None
         await _pause(ctx, max(1 + _JITTER(), delay))
         retry = True
 
@@ -539,6 +712,7 @@ def _context(
     server: str,
     capability: Capability,
     catalog: tuple[CatalogActionAuthority, ...] = (),
+    featured_calendar: ProductAdmission | None = None,
 ) -> _Context:
     budget.validate()
     if budget._busy:
@@ -580,6 +754,7 @@ def _context(
         server,
         capability,
         catalog,
+        featured_calendar,
     )
 
 
@@ -591,6 +766,8 @@ def _batch(
     budget: ActionBudget,
     reason: str,
     uncertain_coin_ids: set[int] | None = None,
+    known_continuation: KnownIDContinuation | None = None,
+    known_matches: tuple[tuple[str, str], ...] = (),
 ) -> ActionBatch:
     return ActionBatch(
         tuple(row.action for row in rows),
@@ -601,6 +778,56 @@ def _batch(
         budget.attempts,
         reason,
         frozenset(uncertain_coin_ids or ()),
+        known_continuation,
+        known_matches,
+    )
+
+
+def _known_query_key(ctx: _Context, ids: Mapping[str, str], proof_scope: str) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            {
+                "account": ctx.account,
+                "server": ctx.server,
+                "scope": proof_scope,
+                "ids": sorted(ids.items()),
+                "mappings": sorted(
+                    (
+                        m.coin_id,
+                        m.symbol,
+                        m.provider_asset_id,
+                        m.listing_exchange,
+                        m.provider_verified_at,
+                    )
+                    for m in ctx.mappings
+                ),
+                "authority": asdict(ctx.initial)
+                if ctx.initial is not None
+                else [asdict(row) for row in ctx.catalog],
+                "calendar": asdict(ctx.featured_calendar) if ctx.featured_calendar else None,
+            },
+            default=lambda value: (
+                sorted(value) if isinstance(value, (set, frozenset)) else str(value)
+            ),
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
+
+
+def _cursor_key(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _known_coverage(matches: Mapping[str, str], uncertain: set[str]) -> tuple[ActionCoverage, ...]:
+    return (
+        *(
+            ActionCoverage("known_id", identity, identity, True, "matched")
+            for identity in sorted(matches)
+        ),
+        *(
+            ActionCoverage("known_id", identity, identity, False, "identity_uncertain")
+            for identity in sorted(uncertain)
+        ),
     )
 
 
@@ -610,11 +837,20 @@ async def _rest(
     coverage: ActionCoverage,
     ids: Mapping[str, str] | None = None,
     initial_token: str | None = None,
+    known_resume: KnownIDContinuation | None = None,
+    known_query_key: str = "",
 ) -> ActionBatch:
     rows: list[ActionObservation] = []
-    token = initial_token
-    seen_tokens: set[str] = {initial_token} if initial_token is not None else set()
+    token = known_resume.token if known_resume is not None else initial_token
+    seen_tokens = (
+        set(known_resume.page_keys)
+        if known_resume is not None
+        else ({_cursor_key(token)} if token is not None else set())
+    )
     seen_ids: set[str] = set()
+    matches = dict(known_resume.matches) if known_resume is not None else {}
+    uncertain = set(known_resume.uncertain) if known_resume is not None else set()
+    known_coins = {m.symbol: m.coin_id for m in ctx.mappings}
     try:
         async with asyncio.timeout(ctx.budget.remaining()):
             while True:
@@ -632,6 +868,7 @@ async def _rest(
                 if not isinstance(groups, dict) or groups.keys() - _TYPES.keys():
                     raise ActionError("unknown_schema")
                 page: list[ActionObservation] = []
+                page_matches, page_uncertain = matches.copy(), uncertain.copy()
                 count = 0
                 for group, entries in groups.items():
                     if not isinstance(entries, list):
@@ -642,27 +879,34 @@ async def _rest(
                     for entry in entries:
                         normalized = _normalize(entry, _TYPES[group], ctx)
                         event_id = _uuid(entry.get("id"))
+                        if ids is not None:
+                            if event_id not in ids:
+                                raise ActionError("unexpected_identity")
+                            if event_id in page_uncertain:
+                                continue
+                            if not normalized or {row.symbol for row in normalized} != {
+                                ids[event_id]
+                            }:
+                                page_uncertain.add(event_id)
+                                page_matches.pop(event_id, None)
+                                continue
+                            signature = hashlib.sha256(
+                                json.dumps((group, entry), sort_keys=True, default=str).encode()
+                            ).hexdigest()
+                            if event_id in page_matches:
+                                if page_matches[event_id] == signature:
+                                    continue
+                                page_uncertain.add(event_id)
+                                page_matches.pop(event_id)
+                            else:
+                                page_matches[event_id] = signature
+                            page.extend(ActionObservation(row) for row in normalized)
+                            continue
                         if event_id in seen_ids:
                             raise ActionError("duplicate_identity")
                         seen_ids.add(event_id)
                         if (
                             ctx.catalog
-                            and ids is not None
-                            and event_id in ids
-                            and (
-                                not normalized
-                                or {row.symbol for row in normalized} != {ids[event_id]}
-                            )
-                        ):
-                            ctx.uncertain_coin_ids.update(
-                                mapping.coin_id
-                                for mapping in ctx.mappings
-                                if mapping.symbol == ids[event_id]
-                            )
-                            continue
-                        if (
-                            ctx.catalog
-                            and ids is None
                             and not normalized
                             and any(
                                 target.binding.coin_id in ctx.uncertain_coin_ids
@@ -673,22 +917,12 @@ async def _rest(
                             )
                         ):
                             continue
-                        if (
-                            ctx.catalog
-                            and ids is None
-                            and any(row.process_date is None for row in normalized)
-                        ):
+                        if ctx.catalog and any(row.process_date is None for row in normalized):
                             ctx.uncertain_coin_ids.update(row.coin_id for row in normalized)
                             continue
-                        if not normalized or (
-                            ids is not None
-                            and (
-                                event_id not in ids
-                                or {row.symbol for row in normalized} != {ids[event_id]}
-                            )
-                        ):
+                        if not normalized:
                             raise ActionError("unexpected_identity")
-                        if ids is None and any(
+                        if any(
                             row.process_date is None
                             or not coverage.start <= row.process_date.isoformat() <= coverage.end
                             for row in normalized
@@ -696,39 +930,68 @@ async def _rest(
                             raise ActionError("outside_window")
                         page.extend(ActionObservation(row) for row in normalized)
                 next_token = _token(body["next_page_token"])
-                if next_token is not None and next_token in seen_tokens:
-                    raise ActionError("cursor_loop")
+                if next_token is not None:
+                    next_key = _cursor_key(next_token)
+                    if next_key in seen_tokens:
+                        raise ActionError("cursor_loop")
+                    if ids is not None and len(seen_tokens) >= 64:
+                        raise ActionError("known_page_limit")
+                    seen_tokens.add(next_key)
                 await ctx.guard()
                 ctx.budget.pages += 1
                 rows.extend(page)
+                matches, uncertain = page_matches, page_uncertain
+                if ids is not None:
+                    ctx.uncertain_coin_ids.update(known_coins[ids[id_]] for id_ in uncertain)
                 token = next_token
                 if token is None:
                     missing = tuple(
                         ActionCoverage(
                             "known_id", identity, identity, False, "missing_or_uncertain"
                         )
-                        for identity in sorted(set(ids or {}) - seen_ids)
+                        for identity in sorted(set(ids or {}) - matches.keys() - uncertain)
                     )
                     completed = ActionCoverage(
                         coverage.kind, coverage.start, coverage.end, True, "pages_exhausted"
                     )
                     return _batch(
                         rows,
-                        (completed, *missing),
+                        (completed, *_known_coverage(matches, uncertain), *missing),
                         None,
-                        not missing,
+                        not (missing or uncertain),
                         ctx.budget,
-                        "missing_or_uncertain" if missing else "pages_exhausted",
+                        "missing_or_uncertain" if missing or uncertain else "pages_exhausted",
                         ctx.uncertain_coin_ids,
+                        known_matches=tuple(sorted(matches.items())),
                     )
-                seen_tokens.add(token)
     except ActionError as exc:
         reason = str(exc)
     except TimeoutError:
         reason = "cycle_budget"
     if reason in ("admission", "admission_changed", "lease"):
-        rows.clear()
-    return _batch(rows, (coverage,), token, False, ctx.budget, reason, ctx.uncertain_coin_ids)
+        return _batch([], (coverage,), token if ids is None else None, False, ctx.budget, reason)
+    continuation = (
+        KnownIDContinuation(
+            known_query_key,
+            token,
+            tuple(sorted(seen_tokens)),
+            tuple(sorted(matches.items())),
+            tuple(sorted(uncertain)),
+        )
+        if ids is not None and token is not None
+        else None
+    )
+    return _batch(
+        rows,
+        (coverage, *_known_coverage(matches, uncertain)),
+        token,
+        False,
+        ctx.budget,
+        reason,
+        ctx.uncertain_coin_ids,
+        continuation,
+        tuple(sorted(matches.items())),
+    )
 
 
 async def fetch_action_snapshot(
@@ -746,6 +1009,7 @@ async def fetch_action_snapshot(
     server: str = "birja",
     page_token: str | None = None,
     catalog: tuple[CatalogActionAuthority, ...] = (),
+    featured_calendar: ProductAdmission | None = None,
 ) -> ActionBatch:
     """Exhaust inclusive process-date pages; this does not prove financial health."""
     try:
@@ -759,7 +1023,18 @@ async def fetch_action_snapshot(
         ):
             raise ActionError("unreviewed_window")
         ctx = _context(
-            http, mappings, evidence, now, budget, lease, sleep, account, server, "rest", catalog
+            http,
+            mappings,
+            evidence,
+            now,
+            budget,
+            lease,
+            sleep,
+            account,
+            server,
+            "rest",
+            catalog,
+            featured_calendar,
         )
     except ActionError as exc:
         return ActionBatch(attempt_count=budget.attempts, reason=str(exc))
@@ -801,6 +1076,9 @@ async def recheck_action_ids(
     account: str = "birja",
     server: str = "birja",
     catalog: tuple[CatalogActionAuthority, ...] = (),
+    featured_calendar: ProductAdmission | None = None,
+    resume: KnownIDContinuation | None = None,
+    proof_scope: str = "",
 ) -> ActionBatch:
     """Known-ID absence is uncertain; never fabricate deletion/cancellation."""
     try:
@@ -812,17 +1090,52 @@ async def recheck_action_ids(
             if symbol not in symbols:
                 raise ActionError("invalid_ids")
         ctx = _context(
-            http, mappings, evidence, now, budget, lease, sleep, account, server, "rest", catalog
+            http,
+            mappings,
+            evidence,
+            now,
+            budget,
+            lease,
+            sleep,
+            account,
+            server,
+            "rest",
+            catalog,
+            featured_calendar,
         )
     except ActionError as exc:
         return ActionBatch(attempt_count=budget.attempts, reason=str(exc))
     try:
+        await ctx.guard()
+        key = _known_query_key(ctx, ids, proof_scope)
+        if resume is not None:
+            matches = dict(resume.matches)
+            uncertain = set(resume.uncertain)
+            if (
+                resume.query_key != key
+                or not _token(resume.token)
+                or not 1 <= len(resume.page_keys) <= 64
+                or _cursor_key(resume.token) not in resume.page_keys
+                or len(matches) != len(resume.matches)
+                or len(uncertain) != len(resume.uncertain)
+                or matches.keys() & uncertain
+                or (matches.keys() | uncertain) - ids.keys()
+                or any(
+                    not re.fullmatch(r"[a-f0-9]{64}", digest)
+                    for digest in (*matches.values(), *resume.page_keys)
+                )
+            ):
+                raise ActionError("known_cursor_mismatch")
         return await _rest(
             ctx,
             {"ids": ",".join(sorted(ids)), "limit": "1000"},
             ActionCoverage("known_id", "", "", False, "source_gap"),
             dict(ids),
+            known_resume=resume,
+            known_query_key=key,
         )
+    except ActionError as exc:
+        return ActionBatch(attempt_count=budget.attempts, reason=str(exc))
     finally:
         budget._busy = False
 
@@ -922,21 +1235,33 @@ async def _replay(
     last: str | None = None
     seen: dict[str, bytes] = {}
     terminal = False
+    request = ctx.http.build_request(
+        "GET",
+        REPLAY_URL,
+        params=params,
+        timeout=ctx.budget.attempt_seconds,
+        headers={"Accept": "text/event-stream", "Accept-Encoding": "identity"},
+    )
+
+    async def mark_dispatched(candidate: httpx.Request) -> None:
+        if candidate is request:
+            candidate.extensions[_REPLAY_DISPATCHED] = True
+
+    # HTTPX runs request hooks before handing the request to its transport.
+    # Direct clients dispatch after the caller's request hooks. A guarded
+    # transport can defer this marker until its own admission checks finish.
+    ctx.http.event_hooks["request"].append(mark_dispatched)
     try:
         # Replay never reconnects automatically: validated partial frames/cursors
         # are returned as incomplete, for the durable consumer to reconcile.
         async with asyncio.timeout(ctx.budget.remaining()):
             limit = await _attempt(ctx)
             async with asyncio.timeout(min(ctx.budget.remaining(), ctx.budget.attempt_seconds)):
-                async with ctx.http.stream(
-                    "GET",
-                    REPLAY_URL,
-                    params=params,
-                    follow_redirects=False,
-                    timeout=ctx.budget.attempt_seconds,
-                    headers={"Accept": "text/event-stream", "Accept-Encoding": "identity"},
+                async with aclosing(
+                    await ctx.http.send(request, follow_redirects=False, stream=True)
                 ) as response:
                     await ctx.guard()
+                    ctx.budget.observe_quota(response.headers, ctx.now())
                     if response.headers.get("Content-Encoding", "identity").lower() != "identity":
                         raise ActionError("content_encoding")
                     if response.status_code != 200:
@@ -1023,10 +1348,14 @@ async def _replay(
                     )
     except ActionError as exc:
         reason = str(exc)
+        if request.extensions.get(_REPLAY_DISPATCHED) and reason == "cycle_budget":
+            reason = "replay_timeout"
     except httpx.TransportError:
         reason = "source_gap"
     except TimeoutError:
-        reason = "replay_timeout"
+        reason = "replay_timeout" if request.extensions.get(_REPLAY_DISPATCHED) else "cycle_budget"
+    finally:
+        ctx.http.event_hooks["request"].remove(mark_dispatched)
     if reason in ("admission", "admission_changed", "lease"):
         rows.clear()
         last = None
@@ -1049,6 +1378,7 @@ async def replay_action_mutations(
     account: str = "birja",
     server: str = "birja",
     catalog: tuple[CatalogActionAuthority, ...] = (),
+    featured_calendar: ProductAdmission | None = None,
 ) -> ActionBatch:
     """One finite, separately admitted all-US historical replay; no live worker.
 
@@ -1089,7 +1419,18 @@ async def replay_action_mutations(
             first, final = cast(datetime, since).isoformat(), cast(datetime, until).isoformat()
             params = {"since": first, "until": final, "region": "us"}
         ctx = _context(
-            http, mappings, evidence, now, budget, lease, sleep, account, server, "replay", catalog
+            http,
+            mappings,
+            evidence,
+            now,
+            budget,
+            lease,
+            sleep,
+            account,
+            server,
+            "replay",
+            catalog,
+            featured_calendar,
         )
     except ActionError as exc:
         return ActionBatch(attempt_count=budget.attempts, reason=str(exc))

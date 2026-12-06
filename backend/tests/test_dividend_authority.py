@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import asdict, replace
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +12,7 @@ import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from tests.dividend_fixtures import bind_synthetic_launch, complete_featured_dividend_fixture
 from tests.portfolio_fixtures import migrate_to, portfolio_migration_db
 from tests.test_dividend_rules import TARGET_VECTORS
 from tests.test_dividend_schema import dividend_case
@@ -226,6 +227,12 @@ async def authority_case(dividend_case, request):
       JOIN stock_dividend_entitlements en ON en.id=:entitlement_id WHERE i.coin_id=:coin_id"""),
         ids,
     )
+    revision = await conn.scalar(text("SELECT version_num FROM public.alembic_version"))
+    if revision == "0029":
+        await bind_synthetic_launch(conn, date.fromisoformat(terms["payable_date"]))
+        await complete_featured_dividend_fixture(conn, ids["event_id"])
+    else:
+        assert revision == "0025", "Only the explicit retained authority lane predates launch"
     yield conn, ids
 
 
@@ -316,6 +323,20 @@ async def test_half_even_sql_matches_literal_python_vectors(
         ),
         {**ids, "r": str(rate)},
     )
+    await complete_featured_dividend_fixture(conn, ids["event_id"])
+    if Decimal(rate) == 0 or Decimal(quantity) == 0:
+        reason = (
+            "dividend review is unavailable"
+            if Decimal(rate) == 0
+            else "dividend has no eligible shares"
+        )
+        with pytest.raises(DBAPIError, match=reason):
+            await apply(conn, ids)
+        assert await conn.scalar(text("SELECT count(*) FROM stock_dividend_payments")) == 0
+        assert await conn.scalar(
+            text("SELECT cash FROM accounts WHERE user_id=:user_id"), ids
+        ) == Decimal(0)
+        return
     await apply(conn, ids)
     assert (
         await conn.execute(text("SELECT original_amount FROM stock_dividend_payments"))
@@ -376,6 +397,7 @@ async def successor(conn, ids, *, rate="0.75", classification="supported_dividen
     await conn.execute(
         text("UPDATE stock_action_state SET epoch=epoch+1 WHERE coin_id=:coin_id"), ids
     )
+    await complete_featured_dividend_fixture(conn, ids["event_id"])
     new = {**ids, "revision_id": rid, "revision_fingerprint": fp}
     if eligible:
         efp = (
@@ -544,7 +566,8 @@ async def test_scheduler_boundary_unverified_retained_work_refuses_no_cash(autho
     ).scalar_one() == 0
 
 
-async def test_scheduler_boundary_actual_producer_snapshot_without_split_cutoff(authority_case):
+@pytest.mark.usefixtures("retained_dividend_authority")
+async def test_retained_producer_snapshot_without_recorded_cutoff(authority_case):
     from sqlalchemy import select
     from sqlalchemy.ext.asyncio import AsyncSession
 

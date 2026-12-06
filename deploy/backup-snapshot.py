@@ -36,6 +36,7 @@ import tempfile
 import time
 from decimal import Decimal
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
 DESTINATION = "s3:https://s3.eu-central-003.backblazeb2.com/Birja-backup/prod"
@@ -80,10 +81,12 @@ def require(value):
         raise ValueError("guard")
 
 
-SUPPORTED_REVISIONS = ("0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0017", "0020", "0023", "0024", "0025", "0026", "0027", "0028")
-CLOSURE_REVISIONS = ('0023', '0024', '0025', '0026', '0027', '0028')
-CATALOG_REVISIONS = ('0025', '0026', '0027', '0028')
-CATALOG_FINANCE_REVISIONS = ('0026', '0027', '0028')
+SUPPORTED_REVISIONS = ("0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0017", "0020", "0023", "0024", "0025", "0026", "0027", "0028", "0029")
+CLOSURE_REVISIONS = ('0023', '0024', '0025', '0026', '0027', '0028', '0029')
+CATALOG_REVISIONS = ('0025', '0026', '0027', '0028', '0029')
+CATALOG_FINANCE_REVISIONS = ('0026', '0027', '0028', '0029')
+DAILY_REVISIONS = ('0028', '0029')
+LAUNCH_COLUMNS = {'stock_dividend_launch_policy': 'singleton launch_date bound_at'}
 DAILY_COLUMNS = {
     'portfolio_daily_values': 'id portfolio_id user_id utc_day captured_at starting_cash total_value valuation_complete',
 }
@@ -197,6 +200,16 @@ PORTFOLIO_PAYLOAD_V8 = PORTFOLIO_PAYLOAD_V7 + [
     'backend/app/schemas/portfolio_daily_values.py',
 ]
 
+PORTFOLIO_PAYLOAD_V9 = PORTFOLIO_PAYLOAD_V8 + [
+    'backend/alembic/versions/0029_stock_dividend_launch.py',
+    'backend/alembic/sql/0029_stock_dividend_launch.sql',
+    'backend/app/core/config.py',
+    'backend/app/models/dividend.py',
+    'backend/app/tasks/stock_dividend_activation.py',
+    'backend/app/tasks/dividends.py',
+    'backend/app/tasks/scheduler.py',
+]
+
 
 def portfolio_payload_inventory(root):
     root = Path(root).resolve(strict=True)
@@ -272,6 +285,17 @@ def daily_value_payload_inventory(root):
         require(path.is_file() and not path.is_symlink() and path.resolve() == path)
         hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
     return {'version': 8, 'revision': '0028', 'sha256': hashes}
+
+
+def dividend_launch_payload_inventory(root):
+    root = Path(root).resolve(strict=True)
+    require_closure_source(root, revision='0029', allow_successor=False)
+    hashes = {}
+    for name in PORTFOLIO_PAYLOAD_V9:
+        path = root / name
+        require(path.is_file() and not path.is_symlink() and path.resolve() == path)
+        hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return {'version': 9, 'revision': '0029', 'sha256': hashes}
 
 
 def verify_halt_inventory(root, inventory):
@@ -585,7 +609,7 @@ def validate_resolution_authority(authority, revision='0012'):
 def identity_tables(revision):
     if revision in ('0015', '0016', '0018', '0019', '0021', '0022'):
         raise ValueError('migration_only')
-    if revision == '0028':
+    if revision in DAILY_REVISIONS:
         return sorted([*identity_tables('0027'), *DAILY_COLUMNS])
     if revision in CATALOG_FINANCE_REVISIONS:
         return identity_tables('0025')
@@ -634,8 +658,10 @@ def contract_columns(revision):
     if revision in CATALOG_FINANCE_REVISIONS:
         columns = contract_columns('0025')
         columns.update({table: set(value.split()) for table, value in CATALOG_FINANCE_COLUMNS.items()})
-        if revision == '0028':
+        if revision in DAILY_REVISIONS:
             columns.update({table: set(value.split()) for table, value in DAILY_COLUMNS.items()})
+        if revision == '0029':
+            columns.update({table: set(value.split()) for table, value in LAUNCH_COLUMNS.items()})
         return columns
     if revision == '0025':
         columns = contract_columns('0024')
@@ -1276,10 +1302,37 @@ DAILY_VALUE_SOURCE_SHA256 = {
     'backend/app/tasks/portfolio_daily_values.py': 'e1c3b5e1f619b0f9f24dc3984c17d30cf741e09caf66ac438ad97ed2f1e27aca',
     'deploy/db/bootstrap-roles.sql': '7e51a8bb080519e838a3cf756db4214a9d45fd45eb383248f2ee55270acda03d',
 }
+# Phase 26 changes dividend evidence processing while retaining the 0028 schema and cash authority.
+DIVIDEND_ELIGIBILITY_SOURCE_SHA256 = {
+    **DAILY_VALUE_SOURCE_SHA256,
+    'backend/app/services/corporate_actions.py': '6d943e63803e031439f06ae2893b5f17883f30e79a7626bb9404ecea724e51d2',
+}
+DAILY_VALUE_SOURCE_PROFILES = (DAILY_VALUE_SOURCE_SHA256, DIVIDEND_ELIGIBILITY_SOURCE_SHA256)
 # Canonical schema and role authority from the reviewed PostgreSQL 18 migration.
 DAILY_VALUE_SCHEMA_SHA256 = 'd9a4ee43bdb6fa96891dd087a32131510ceb596548a6947b28c15fd699a7dc0b'
 DAILY_VALUE_AUTHORITY_SHA256 = '00e3ccb0993ae129c28969c11063ec6a5a72c29a73eba383f05ca38da03cd3bd'
 DAILY_VALUE_QUARANTINE_AUTHORITY_SHA256 = '56f9f871fbd03561e84a51a64274c6f1b5cd3daef3ab8d3ce5a1d5ae3e518c47'
+
+# Exact reviewed authority and configuration used for launch-bound snapshots.
+DIVIDEND_LAUNCH_SOURCE_SHA256 = {
+    **DIVIDEND_ELIGIBILITY_SOURCE_SHA256,
+    'backend/app/models/__init__.py': '78688ec3f3e90a0ebed976f9137754b5fbea31b16ed91d5853fc778be69ae876',
+    'backend/alembic/versions/0029_stock_dividend_launch.py': 'e421a87091db44ec5aaa1a2bb492a3657091ff3f745c90a78912211ac8d227cc',
+    'backend/alembic/sql/0029_stock_dividend_launch.sql': '9b1b2f073231e6f60719aaeedf6ddd5a68c83ed5e71447e83e3985cbd00808c1',
+    'backend/app/core/config.py': 'ca293bf140f584d6350b72e97a5f32183c2be6a507e37b8280ad6f4a2d175366',
+    'backend/app/models/dividend.py': '1898fa8b1538337123cec0b67608ba205a54c6a6903d6dba04748ad373d64e1d',
+    'backend/app/tasks/stock_dividend_activation.py': '77354b47bbc18764ac93c477aa548719670506603a48350ae5ff2c2d3622de34',
+    'backend/app/tasks/dividends.py': '00416f6a45bd2a17aecce02e64d4cf581c346de960dd002a979e912ed6ae3b58',
+    'backend/app/tasks/scheduler.py': 'b65d607d0f78ae4c5f0f98c2d0e1008709cab1e8f97e58359582f0f8b28484cd',
+    'backend/app/db/dev_bootstrap.py': 'dbc628400d13b3da615ee0b20a868b9b04311c9724bd3a2497c9d702dc0267b4',
+    'backend/app/db/portfolio_bootstrap.py': 'a40509222b9b781644694a88ca3211eaccc3e56ebf3d9af9595431f735f3c565',
+    'backend/app/db/portfolio_migrate.py': '0bec6e915b149bec35bb12497b5c327b75b5241da5138769a9a1409aea90c29d',
+    'backend/app/db/schema_contract.py': '6dc5044a1dc58581145176e62b94d278694d41a1665b0039cd6d2ec2c82bf2e8',
+    'deploy/db/bootstrap-roles.sql': 'de364409369ad7a5775844a4f8b19da226154379a70137efbd029db9de5cf545',
+}
+DIVIDEND_LAUNCH_SCHEMA_SHA256 = 'e7f2b2167e24ba064c83f8f369254482fc5106e3d5b7587053a08edb7fbaa31d'
+DIVIDEND_LAUNCH_AUTHORITY_SHA256 = 'e50990d7b40fe7ae44093af499edbedcdd175ae4a5c5be8344e7adfebfdabd7c'
+DIVIDEND_LAUNCH_QUARANTINE_AUTHORITY_SHA256 = '9f815d80b697e59adaaaa0093f7a694b66062ffae0399eec0d9f70d4fa06d24f'
 
 CLOSURE_CATALOGUE_SHA256 = '59aeeee9428fac73f96143cc8afdd77e3b6a8f81b30ed37b752666579d69a66e'
 CLOSURE_SCHEMA_SHA256 = '64dc79e1add352d2cb53486ff2f1cce86d40e9540ad25a980c6dc07003da7d4e'
@@ -1292,8 +1345,9 @@ CLOSURE_EMPTY_ACL_SHA256 = '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f
 def require_closure_source(root=None, *, revision='0023', allow_successor=True):
     root = HERE.parent if root is None else Path(root)
     require(revision in CLOSURE_REVISIONS)
-    profiles = (CLOSURE_SOURCE_SHA256, REPORTED_HALT_SOURCE_SHA256, CATALOG_SOURCE_SHA256,
-                CATALOG_FINANCE_SOURCE_SHA256, CATALOG_NYSE_SOURCE_SHA256, DAILY_VALUE_SOURCE_SHA256)
+    profiles = ((CLOSURE_SOURCE_SHA256,), (REPORTED_HALT_SOURCE_SHA256,), (CATALOG_SOURCE_SHA256,),
+                (CATALOG_FINANCE_SOURCE_SHA256,), (CATALOG_NYSE_SOURCE_SHA256,),
+                DAILY_VALUE_SOURCE_PROFILES, (DIVIDEND_LAUNCH_SOURCE_SHA256,))
     index = CLOSURE_REVISIONS.index(revision)
     profiles = profiles[index:] if allow_successor else profiles[index:index + 1]
 
@@ -1306,7 +1360,7 @@ def require_closure_source(root=None, *, revision='0023', allow_successor=True):
                 return False
         return True
 
-    require(any(matches(pins) for pins in profiles))
+    require(any(matches(pins) for revision_profiles in profiles for pins in revision_profiles))
 
 
 def closure_bootstrap(revision='0023'):
@@ -1323,9 +1377,11 @@ def closure_manifest_sql(revision='0023'):
     query = management_manifest_sql(bootstrap=bootstrap)
     is_catalog = revision in CATALOG_REVISIONS
     identities = {**CLOSURE_COLUMNS, **CATALOG_COLUMNS} if is_catalog else CLOSURE_COLUMNS
-    if revision == '0028':
+    if revision in DAILY_REVISIONS:
         identities = {**identities, **DAILY_COLUMNS}
     tables = {**identities, **CATALOG_FINANCE_COLUMNS} if revision in CATALOG_FINANCE_REVISIONS else identities
+    if revision == '0029':
+        tables = {**tables, **LAUNCH_COLUMNS}
     timestamp_columns = {
         'closed_at', 'recorded_at', 'reviewed_at', 'valid_until', 'revoked_at',
         'verified_at', 'published_at', 'evidence_at', 'provider_verified_at',
@@ -1337,15 +1393,18 @@ def closure_manifest_sql(revision='0023'):
             'journal_origin', 'coverage_start', 'covered_until', 'report_event_at',
             'report_valid_until', 'quote_valid_until',
         })
-    if revision == '0028':
+    if revision in DAILY_REVISIONS:
         timestamp_columns.add('captured_at')
+    if revision == '0029':
+        timestamp_columns.add('bound_at')
     rows = []
     for table, fields in tables.items():
         columns = fields.split()
         values = ["to_char("+c+",'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')"
-                  if c in timestamp_columns else "to_char(utc_day,'YYYY-MM-DD')"
-                  if c == 'utc_day' else c+'::text' for c in columns]
-        rows.append(" UNION ALL SELECT '"+table+"',"+columns[0]+",json_build_array("+','.join(values)+")::text FROM "+table)
+                  if c in timestamp_columns else "to_char("+c+",'YYYY-MM-DD')"
+                  if c in {'utc_day', 'launch_date'} else c+'::text' for c in columns]
+        key = 'singleton::integer' if table in LAUNCH_COLUMNS else columns[0]
+        rows.append(" UNION ALL SELECT '"+table+"',"+key+",json_build_array("+','.join(values)+")::text FROM "+table)
     query = query.replace('\n), names(name) AS (', '\n'+'\n'.join(rows)+'\n), names(name) AS (')
     query = query.replace("('portfolio_initializations')\n", "('portfolio_initializations'),"+
                           ','.join("('"+t+"')" for t in tables)+'\n')
@@ -1397,25 +1456,55 @@ def closure_manifest_sql(revision='0023'):
        OR (f.provider_asset_id,f.symbol,f.company_name,f.listing_exchange)
           IS DISTINCT FROM (l.provider_asset_id,l.ticker,l.company_name,l.listing_exchange)),
 """
-    if revision == '0028':
+    if revision in DAILY_REVISIONS:
         fields += """ 'daily_value_state',json_build_object(
  'complete',(SELECT count(*) FROM portfolio_daily_values WHERE valuation_complete),
  'incomplete',(SELECT count(*) FROM portfolio_daily_values WHERE NOT valuation_complete),
  'terminal',(SELECT count(*) FROM portfolio_daily_values v JOIN accounts a ON a.id=v.portfolio_id
              WHERE a.closed_at IS NOT NULL)),
 """
+    if revision == '0029':
+        source = (HERE / 'backup-manifest.sql').read_text()
+        fields += source.split('/* DIVIDEND_LAUNCH_POLICY\n', 1)[1].split('\nDIVIDEND_LAUNCH_POLICY */', 1)[0] + '\n'
     return query.replace(" 'schema',json_build_object(", fields+" 'schema',json_build_object(")
+
+
+def validate_launch_policy(manifest):
+    policy = manifest['dividend_launch_policy']
+    table = manifest['tables']['stock_dividend_launch_policy']
+    require(type(table['count']) is int and table['count'] == int(policy is not None))
+    row_hashes = b''
+    if policy is not None:
+        require(isinstance(policy, dict) and set(policy) == {'launch_date', 'bound_at'})
+        require(isinstance(policy['launch_date'], str) and
+                re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', policy['launch_date']))
+        require(isinstance(policy['bound_at'], str) and
+                re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z',
+                             policy['bound_at']))
+        bound = dt.datetime.fromisoformat(policy['bound_at'])
+        require(bound.astimezone(ZoneInfo('America/New_York')).date().isoformat() == policy['launch_date'])
+        body = json.dumps(['true', policy['launch_date'], policy['bound_at']]).encode('ascii')
+        row_hashes = hashlib.sha256(body).hexdigest().encode('ascii')
+    require(table['sha256'] == hashlib.sha256(row_hashes).hexdigest())
 
 
 def validate_closure_manifest(manifest, *, quarantined=False):
     revision = manifest['revision']
     require(revision in CLOSURE_REVISIONS)
     acl = CLOSURE_ACL_SHA256
-    if revision == '0028':
+    if revision == '0029':
+        bootstrap = closure_bootstrap(revision)
+        schema, catalogue = DIVIDEND_LAUNCH_SCHEMA_SHA256, bootstrap.CATALOGUE_0029_SHA256
+        authority = (DIVIDEND_LAUNCH_QUARANTINE_AUTHORITY_SHA256 if quarantined
+                     else DIVIDEND_LAUNCH_AUTHORITY_SHA256)
+        acl = bootstrap.ACL_0029_SHA256
+        validate_launch_policy(manifest)
+    elif revision == '0028':
         bootstrap = closure_bootstrap(revision)
         schema, catalogue = DAILY_VALUE_SCHEMA_SHA256, bootstrap.CATALOGUE_0028_SHA256
         authority = DAILY_VALUE_QUARANTINE_AUTHORITY_SHA256 if quarantined else DAILY_VALUE_AUTHORITY_SHA256
         acl = bootstrap.ACL_0028_SHA256
+    if revision in DAILY_REVISIONS:
         daily = manifest['daily_value_state']
         require(set(daily) == {'complete', 'incomplete', 'terminal'})
         require(all(type(value) is int and value >= 0 for value in daily.values()))
@@ -2391,7 +2480,7 @@ class Job:
 
 def _bundle_package(output, *, recovery=None, payload_version):
     """Stage a finite reviewed family; transport mocks never prove recovery."""
-    require(type(payload_version) is int and payload_version in (2, 3, 4, 5, 6, 7, 8))
+    require(type(payload_version) is int and payload_version in (2, 3, 4, 5, 6, 7, 8, 9))
     if payload_version >= 3:
         require_closure_source(revision=CLOSURE_REVISIONS[payload_version - 3], allow_successor=False)
     else:
@@ -2428,22 +2517,33 @@ def _bundle_package(output, *, recovery=None, payload_version):
     tools = Path("/tmp/birja-test-tools/restic-0.19.1")
     require(digest(tools / "restic") == RESTIC_SHA)
     require(all(digest(tools / n) == h for n, h in PROVENANCE.items()))
-    image_inspect(REGISTRY_REF)
+    successor = payload_version == 9
+    if successor:
+        image_ref = image_inspect(recovery.SUCCESSOR_POSTGRES_BUILD, successor=True)
+        IMAGE_ID = recovery.SUCCESSOR_IMAGE_ID
+        PLATFORM_DIGEST = recovery.SUCCESSOR_PLATFORM_DIGEST
+    else:
+        image_inspect(REGISTRY_REF)
+        image_ref = REGISTRY_REF
     index_bytes, manifest_bytes = registry_manifests()
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp)
         payload_files = {2: PORTFOLIO_PAYLOAD_V2, 3: PORTFOLIO_PAYLOAD_V3,
                          4: PORTFOLIO_PAYLOAD_V4, 5: PORTFOLIO_PAYLOAD_V5,
                          6: PORTFOLIO_PAYLOAD_V6, 7: PORTFOLIO_PAYLOAD_V7,
-                         8: PORTFOLIO_PAYLOAD_V8}[payload_version]
+                         8: PORTFOLIO_PAYLOAD_V8, 9: PORTFOLIO_PAYLOAD_V9}[payload_version]
         files = CORE + UNITS + payload_files
+        if successor:
+            files.append(recovery.SUCCESSOR_COMPOSE)
+            require(digest(HERE.parent / recovery.SUCCESSOR_COMPOSE) == recovery.SUCCESSOR_COMPOSE_SHA)
         for name in files:
             src = HERE.parent / name
             require(src.is_file() and not src.is_symlink())
             dest = stage / name
             dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             shutil.copyfile(src, dest)
-        source_payloads = source_module.archive_payloads(include_0027=payload_version == 8)
+        source_payloads = source_module.archive_payloads(include_0027=payload_version >= 8,
+                                                        include_0028=payload_version == 9)
         if payload_version == 2:
             source_payloads = {name: data for name, data in source_payloads.items()
                                if name != 'sources/portfolio0020.tar'}
@@ -2451,7 +2551,8 @@ def _bundle_package(output, *, recovery=None, payload_version):
             RETAINED_SOURCE_PAYLOADS = {name: identity[1] for lane, identity in source_module.FIXED_RELEASES.items()
                                         for name in ['sources/' + lane + '.tar']
                                         if (payload_version >= 3 or lane != 'portfolio0020')
-                                        and (payload_version == 8 or lane != 'portfolio0027')}
+                                        and (payload_version >= 8 or lane != 'portfolio0027')
+                                        and (payload_version == 9 or lane != 'portfolio0028')}
             require(set(source_payloads) == set(RETAINED_SOURCE_PAYLOADS))
             for name, data in source_payloads.items():
                 require(hashlib.sha256(data).hexdigest() == RETAINED_SOURCE_PAYLOADS[name])
@@ -2476,7 +2577,7 @@ def _bundle_package(output, *, recovery=None, payload_version):
         )
         with (stage / "images/postgres.tar").open("wb") as f:
             run = subprocess.run(
-                ["docker", "image", "save", "--platform", "linux/amd64", REGISTRY_REF],
+                ["docker", "image", "save", "--platform", "linux/amd64", image_ref],
                 check=False,
                 stdout=f,
                 stderr=subprocess.DEVNULL,
@@ -2489,7 +2590,7 @@ def _bundle_package(output, *, recovery=None, payload_version):
         ):
             (stage / name).write_bytes(data)
         with (stage / "images/postgres.tar").open("rb") as saved:
-            verify_saved_image(saved, index_bytes, manifest_bytes)
+            verify_saved_image(saved, index_bytes, manifest_bytes, **({"successor": True} if successor else {}))
         files = sorted(
             p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file()
         )
@@ -2499,11 +2600,14 @@ def _bundle_package(output, *, recovery=None, payload_version):
                                   4: halt_payload_inventory, 5: catalog_payload_inventory,
                                   6: catalog_finance_payload_inventory,
                                   7: catalog_nyse_payload_inventory,
-                                  8: daily_value_payload_inventory}[payload_version](stage),
+                                  8: daily_value_payload_inventory,
+                                  9: dividend_launch_payload_inventory}[payload_version](stage),
             "recovery_profile": "deploy-recovery-v" + str(payload_version + 1),
             "files": files,
             "units": UNITS,
             "image_id": IMAGE_ID,
+            # For the patched v10 image, registry fields authenticate the
+            # immutable base. The platform digest identifies the built image.
             "registry_reference": REGISTRY_REF,
             "registry_index_digest": INDEX_DIGEST,
             "platform_manifest_digest": PLATFORM_DIGEST,
@@ -2517,6 +2621,8 @@ def _bundle_package(output, *, recovery=None, payload_version):
         }
         if source_payloads:
             inventory["retained_source_payloads"] = RETAINED_SOURCE_PAYLOADS
+        if successor:
+            inventory["postgres_profile"] = recovery.SUCCESSOR_POSTGRES_PROFILE
         (stage / "INVENTORY.json").write_text(json.dumps(inventory, sort_keys=True))
         files.append("INVENTORY.json")
         (stage / "SHA256SUMS").write_text(
@@ -2578,12 +2684,16 @@ def bundle_package_v8(output, *, recovery=None):
     return _bundle_package(output, recovery=recovery, payload_version=8)
 
 
+def bundle_package_v9(output, *, recovery=None):
+    return _bundle_package(output, recovery=recovery, payload_version=9)
+
+
 def main(argv, *, config=None):
     os.umask(0o077)
     bundles = {'bundle-v2': bundle_package_v2, 'bundle-v3': bundle_package_v3,
                'bundle-v4': bundle_package_v4, 'bundle-v5': bundle_package_v5,
                'bundle-v6': bundle_package_v6, 'bundle-v7': bundle_package_v7,
-               'bundle-v8': bundle_package_v8}
+               'bundle-v8': bundle_package_v8, 'bundle-v9': bundle_package_v9}
     if argv and argv[0] in bundles:
         parser = argparse.ArgumentParser(allow_abbrev=False)
         parser.add_argument('--output', required=True)

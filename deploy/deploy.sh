@@ -40,7 +40,7 @@ HOST=birja.nist.one                         # public host name
 CERT=/etc/nginx/certs/nist.one/fullchain.pem  # installed origin certificate
 NODE_BASE_IMAGE=cgr.dev/chainguard/wolfi-base@sha256:24f549a7fcace88e69b9557941168c74645688ecc4acf7fb6d734a6b74e9019d # frontend toolchain base
 KEEP_RELEASES=3                             # static releases kept on disk
-BUILD_UID=1000                              # unprivileged uid for the npm build (node in the image)
+BUILD_UID=1000                              # unprivileged uid for the frontend build (node in the image)
 REF="${DEPLOY_REF:-main}"                   # D-05: ref override
 NEW_SCRIPT=$APP_DIR/deploy/deploy.sh        # this script as checked out by a deploy
 if [ -n "${BIRJA_RETAINED_DIR:-}" ]; then
@@ -222,10 +222,50 @@ daily_value_source_marker() {
   git -C "$APP_DIR" cat-file -e "$1:backend/alembic/versions/0028_portfolio_daily_values.py" 2>/dev/null
 }
 
+dividend_launch_source_marker() {
+  git -C "$APP_DIR" cat-file -e "$1:backend/alembic/versions/0029_stock_dividend_launch.py" 2>/dev/null
+}
+
+dividend_launch_source_supported() {
+  # Use the same reviewed pins as the recovery producer, against the selected
+  # Git object. The helper is an authenticated file in the retained installer.
+  python3 -I - "$BIRJA_RETAINED_DIR/deploy/backup-snapshot.py" "$APP_DIR" "$1" <<'PYTHON'
+import hashlib
+import importlib.util
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+helper, checkout, commit = sys.argv[1:]
+spec = importlib.util.spec_from_file_location('backup_source', helper)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+for name, expected in module.DIVIDEND_LAUNCH_SOURCE_SHA256.items():
+    source = subprocess.run(['git', '-C', checkout, 'show', commit + ':' + name],
+                            capture_output=True, check=False)
+    if source.returncode != 0 or hashlib.sha256(source.stdout).hexdigest() != expected:
+        sys.exit(1)
+PYTHON
+}
+
 admit_application_source() {
   # ADMITTED_REVISION is authenticated by recovery_gate; tested_source is
   # pinned by the retained manifest. A mutable ref name proves neither.
   [[ "${1:-}" =~ ^[0-9a-f]{40}$ ]] || { application_schema_incompatible; return 1; }
+  if dividend_launch_source_marker "$1"; then
+    [ "$1" = "${BIRJA_TESTED_SOURCE:-}" ] && dividend_launch_source_supported "$1" || {
+      application_schema_incompatible; return 1;
+    }
+    if [ "${2:-runtime}" = portfolio-upgrade ]; then
+      case "${ADMITTED_REVISION:-}" in
+        0028|0029) return 0 ;;
+        *) application_schema_incompatible; return 1 ;;
+      esac
+    fi
+    [ "${ADMITTED_REVISION:-}" = 0029 ] && return 0
+    application_schema_incompatible
+    return 1
+  fi
   if daily_value_source_marker "$1"; then
     [ "$1" = "${BIRJA_TESTED_SOURCE:-}" ] && stock_catalog_finance_source_supported "$1" 0028 || {
       application_schema_incompatible; return 1;
@@ -407,7 +447,11 @@ recovery_gate() {
     # The unchanged gate authenticates this exact completed profile below.
     revision=$(startup_revision "$source_sha" "$snapshot") || return 1
   else
-    bindings --check-running || return 1
+    if [ "${MODE:-}" = deploy ]; then
+      bindings --check-running-before-upgrade || return 1
+    else
+      bindings --check-running || return 1
+    fi
     revision=$(database_revision 2>/dev/null) || return 1
   fi
   [[ "$revision" =~ ^[A-Za-z0-9_]{1,64}$ ]] || return 1
@@ -430,12 +474,76 @@ app_services() {
   if grep -qx scheduler <<<"$svcs"; then echo "backend scheduler"; else echo "backend"; fi
 }
 
+dividend_stage_config() {
+  # Compose resolves the real scheduler environment. Read only the single
+  # posting flag and keep the resolved service settings private.
+  dc config --format json 2>/dev/null | python3 -I -c '
+import json, sys
+try:
+    value = json.load(sys.stdin)["services"]["scheduler"]["environment"]["STOCK_DIVIDEND_POSTING_ENABLED"]
+    assert value == "false" or value is False
+except (AssertionError, KeyError, TypeError, ValueError):
+    sys.exit(1)
+' || { echo "dividend_posting_stage_required=true" >&2; return 1; }
+}
+
+dividend_status() {
+  local mode=$1
+  shift
+  # The outcome is intentionally narrow. Never emit the scheduler connection
+  # settings or arbitrary container output.
+  dc "$@" -m app.tasks.stock_dividend_activation --check 2>/dev/null | python3 -I -c '
+import json, sys
+from datetime import date
+try:
+    result = json.load(sys.stdin)
+    assert set(result) == {"status", "revision", "configured_date", "bound_date", "posting_enabled"}
+    assert result["revision"] == "0029"
+    configured, bound = result["configured_date"], result["bound_date"]
+    assert all(value is None or date.fromisoformat(value).isoformat() == value
+               for value in (configured, bound))
+    if result["status"] == "disabled":
+        assert result["posting_enabled"] is False
+        assert configured is None or bound is None or configured == bound
+    else:
+        assert sys.argv[1] == "running"
+        assert result["status"] == "ready" and result["posting_enabled"] is True
+        assert configured is not None and configured == bound
+    if sys.argv[1] == "running":
+        print(json.dumps(result, sort_keys=True))
+except (AssertionError, KeyError, TypeError, ValueError):
+    sys.exit(1)
+' "$mode" || { echo "dividend_activation_check_failed=true" >&2; return 1; }
+}
+
+stage_dividend_scheduler() {
+  dividend_stage_config &&
+    dividend_status staged run --rm --no-deps -T --entrypoint python scheduler
+}
+
+check_running_dividends() {
+  local source scheduler selected_image expected_image running_image
+  source=$(git -C "$APP_DIR" rev-parse HEAD) || return 1
+  [ ! -e "$PENDING_MARK" ] && [ "$(live_sha "$DEPLOY_LOG")" = "$source" ] || return 1
+  ADMITTED_REVISION=0029 admit_application_source "$source" || return 1
+  dividend_launch_source_marker "$source" || return 1
+  bindings --check-running || return 1
+  scheduler=$(dc ps -q scheduler) || return 1
+  selected_image=$(dc config --images scheduler) || return 1
+  [ -n "$scheduler" ] && [ -n "$selected_image" ] || return 1
+  expected_image=$(docker image inspect --format '{{.Id}}' "$selected_image") || return 1
+  running_image=$(docker inspect --type container --format '{{.Image}}' "$scheduler") || return 1
+  [[ "$expected_image" =~ ^sha256:[0-9a-f]{64}$ ]] && [ "$running_image" = "$expected_image" ] || return 1
+  dividend_status running exec -T scheduler python
+}
+
 usage() {
   cat <<USAGE
 Usage: deploy.sh [--rollback]
   (no args)    deploy origin/main (or the ref in DEPLOY_REF)
   DEPLOY_REF=<branch|tag|sha> deploy.sh   deploy that ref instead of main
   --rollback   return to the release that was live before the current one
+  --dividend-status   check the running sealed 0029 scheduler without writes
   --start-selected-datastores   start only bound existing datastores after TLS checks
                (see the header of this script for how it is chosen)
   -h, --help   this text
@@ -470,6 +578,7 @@ preflight() {
   [ -f "$ENV_FILE" ] || { echo "$ENV_FILE missing (run deploy/init-prod-env.sh)" >&2; exit 1; }
   [ "$(stat -c '%a %U' "$ENV_FILE")" = "600 root" ] \
     || { echo "$ENV_FILE must be mode 600 owned by root" >&2; exit 1; }
+  if [ "${MODE:-}" = dividend-status ]; then return; fi
   grep -qE '^RESEND_API_KEY=.+' "$ENV_FILE" \
     || { echo "RESEND_API_KEY is empty in $ENV_FILE" >&2; exit 1; }
   grep -qE '^EMAIL_FROM=.+' "$ENV_FILE" \
@@ -488,6 +597,8 @@ preflight() {
 }
 
 start_selected_datastores() {
+  STEP="build selected datastore images"
+  bash "$BIRJA_RETAINED_DIR/deploy/datastores/build.sh" --require-manifest || return 1
   STEP="selected datastore secure startup prerequisites"
   bindings --check-volumes || return 1
   BIRJA_BACKUP_LOCK_FD=9 "$BIRJA_RETAINED_DIR/deploy/provision-db-tls.sh" --production --check || return 1
@@ -521,7 +632,7 @@ health_check() {
 }
 
 # The frontend is built from a clean `git archive` copy, as an unprivileged
-# user, without npm lifecycle scripts (WR-06: a hostile dependency must not
+# user, without dependency lifecycle scripts (WR-06: a hostile dependency must not
 # get host root). Only regular files from dist/ are copied out, by root;
 # nothing else the container wrote is used or executed.
 build_frontend_release() {
@@ -542,9 +653,16 @@ build_frontend_release() {
   [[ "$node_image" =~ ^sha256:[0-9a-f]{64}$ ]]
   git -C "$APP_DIR" archive HEAD frontend | tar -x -C "$BUILD_TMP"
   chown -R "$BUILD_UID:$BUILD_UID" "$BUILD_TMP/frontend"
-  docker run --rm --user "$BUILD_UID:$BUILD_UID" -e HOME=/tmp -e npm_config_cache=/tmp/.npm \
+  # The explicitly supported historical rollback predates the derived lock.
+  if [ ! -f "$BUILD_TMP/frontend/pnpm-lock.yaml" ]; then
+    [ "$(git -C "$APP_DIR" rev-parse HEAD)" = "$(git -C "$APP_DIR" rev-parse --verify 'v0.3.1^{commit}')" ] \
+      || { echo "Reviewed pnpm lock is missing from the release source." >&2; return 1; }
+    docker run --rm --user "$BUILD_UID:$BUILD_UID" -e HOME=/tmp \
+      -v "$BUILD_TMP/frontend":/app -w /app "$node_image" pnpm import
+  fi
+  docker run --rm --user "$BUILD_UID:$BUILD_UID" -e HOME=/tmp \
     -v "$BUILD_TMP/frontend":/app -w /app "$node_image" \
-    sh -c 'npm ci --ignore-scripts && npm run build'
+    sh -c 'pnpm install --frozen-lockfile --ignore-scripts && pnpm run build'
   STEP="frontend release"
   dist="$BUILD_TMP/frontend/dist"
   [ -f "$dist/index.html" ] || { echo "build produced no dist/index.html" >&2; return 1; }
@@ -671,6 +789,7 @@ do_deploy() {
   # The exact selected source determines the migration target. A retained legacy rollback has its own finite
   # no-migration lane; a new deploy cannot pair old code with the final schema.
   portfolio_source_supported "$sha" || { application_schema_incompatible; return 1; }
+  if dividend_launch_source_marker "$sha"; then dividend_stage_config || return 1; fi
   install -d -m 755 "$STATE_DIR"
   date -u +%Y-%m-%dT%H:%M:%SZ > "$PENDING_MARK"
   STEP="git checkout"
@@ -683,8 +802,10 @@ do_deploy() {
     exit 1
   fi
 
-  # Prepare everything that is likely to fail first (image build, npm,
+  # Prepare everything that is likely to fail first (image and frontend builds,
   # nginx config test). Nothing live changes until all of it has passed.
+  STEP="build selected datastore images"
+  bash "$BIRJA_RETAINED_DIR/deploy/datastores/build.sh" --require-manifest || return 1
   STEP="list services"
   local services
   services=$(app_services)
@@ -695,15 +816,13 @@ do_deploy() {
   STEP="nginx config check"
   "$BIRJA_RETAINED_DIR/deploy/check-nginx-config.sh"
 
-  # Go live: schema, backend, static release, nginx.
-  STEP="start postgres and redis"
-  dc up -d --wait postgres redis
-  bindings --check-running
-  STEP="stop financial writers for portfolio finalization"
-  # The old source must not write while0015/16 are migration-only. Keep
-  # writers stopped on failure; only the final-schema app may restart below.
+  # Quiesce both writer services before changing the datastore images or schema.
+  STEP="stop financial writers"
   # shellcheck disable=SC2086 # known service names from app_services
-  dc stop $services
+  dc stop $services || return 1
+  STEP="start postgres and redis"
+  dc up -d --wait postgres redis || return 1
+  bindings --check-running || return 1
   STEP="migrate"
   dc --profile migrate build migrate
   BIRJA_BACKUP_LOCK_FD=9 "$BIRJA_RETAINED_DIR/deploy/configure-db.sh" --production \
@@ -713,6 +832,10 @@ do_deploy() {
     local candidate_revision
     candidate_revision=$(database_revision) || { application_schema_incompatible; return 1; }
     ADMITTED_REVISION=$candidate_revision admit_application_source "$sha" || return 1
+  fi
+  if dividend_launch_source_marker "$sha"; then
+    STEP="verify staged dividend configuration before writer start"
+    stage_dividend_scheduler || return 1
   fi
   STEP="start backend"
   # shellcheck disable=SC2086 # word list on purpose; --remove-orphans drops a scheduler this release lacks
@@ -750,6 +873,7 @@ do_rollback() {
   old_sha=$(git -C "$APP_DIR" rev-parse --verify 'v0.3.1^{commit}')
   [ "$sha" = "$old_sha" ] || [ "$sha" = "$BIRJA_TESTED_SOURCE" ] \
     || { echo "rollback target is outside the supported compatibility set" >&2; return 1; }
+  if dividend_launch_source_marker "$sha"; then dividend_stage_config || return 1; fi
   echo "Rollback target: $sha ($rel)"
   STEP="rollback checkout"
   checkout_source "$sha"
@@ -771,6 +895,10 @@ do_rollback() {
   if [ -x "$BIRJA_RETAINED_DIR/deploy/check-nginx-config.sh" ]; then
     STEP="rollback nginx config check"
     "$BIRJA_RETAINED_DIR/deploy/check-nginx-config.sh"
+  fi
+  if dividend_launch_source_marker "$sha"; then
+    STEP="verify staged dividend configuration before rollback writer start"
+    stage_dividend_scheduler || return 1
   fi
   STEP="rollback backend"
   # shellcheck disable=SC2086 # word list on purpose; --remove-orphans removes the scheduler when the target has none
@@ -795,6 +923,7 @@ main() {
     "") MODE=deploy
         [ "$REF" != rollback ] || { echo "'rollback' is reserved in the deploy log, not a ref" >&2; exit 2; } ;;
     --rollback) MODE=rollback ;;
+    --dividend-status) MODE=dividend-status ;;
     --start-selected-datastores) MODE=start-selected ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -804,6 +933,7 @@ main() {
   preflight
   case "$MODE" in
     rollback) do_rollback ;;
+    dividend-status) check_running_dividends ;;
     start-selected) start_selected_datastores ;;
     *) do_deploy ;;
   esac

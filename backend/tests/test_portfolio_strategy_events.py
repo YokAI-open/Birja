@@ -22,6 +22,12 @@ from app.services.kraken import TICKER_URL
 from app.services.stock_ownership import assert_ownership_consistent
 from app.tasks import dividends as worker
 from app.tasks import scheduler as price_worker
+from tests.dividend_fixtures import (
+    bind_synthetic_launch,
+    complete_featured_dividend_fixture,
+    posting_settings,
+    require_owned,
+)
 from tests.stock_action_fixtures import synthetic_opening
 from tests.test_corporate_action_rules import dividend
 from tests.test_corporate_actions import batch, split_action
@@ -70,6 +76,7 @@ async def strategy_events(strategy_books, engine):
             text("UPDATE stock_action_state SET coverage_start=journal_start_at WHERE coin_id=:c"),
             {"c": cid},
         )
+        await bind_synthetic_launch(db, session.session_date)
         action = dividend(
             coin_id=cid,
             symbol="AAPL",
@@ -88,12 +95,35 @@ async def strategy_events(strategy_books, engine):
         (int(roots[0]), Decimal(2), "eligible"),
         (int(roots[1]), Decimal(4), "eligible"),
     ]
-    yield api, roots, cid, now, action, admission, result.event_id, engine
+    async with factory.begin() as db:
+        await complete_featured_dividend_fixture(db, result.event_id)
+        admission = await actions._load_admission(db, "actions")
+    try:
+        yield api, roots, cid, now, action, admission, result.event_id, engine
+    finally:
+        async with factory.begin() as db:
+            await require_owned(db)
+            await db.execute(text("TRUNCATE public.stock_dividend_launch_policy"))
+
+
+async def revise_reviewed_strategy_event(engine, action, event):
+    async with scheduler(engine) as db:
+        admission = await actions._load_admission(db, "actions")
+        await actions.persist_action_batch(db, batch(action), admission)
+        await db.commit()
+    async with engine.begin() as conn:
+        await complete_featured_dividend_fixture(conn, event)
+    async with scheduler(engine) as db:
+        rows = await actions.derive_dividend_entitlements(db, event)
+        await db.commit()
+        return rows
 
 
 async def cycle(engine):
+    factory = async_sessionmaker(engine)
     return await worker.run_dividend_cycle(
-        sessionmaker=lambda: scheduler(engine), settings=SimpleNamespace(stock_actions_enabled=True)
+        sessionmaker=lambda: scheduler(engine),
+        settings=await posting_settings(factory),
     )
 
 
@@ -120,7 +150,7 @@ async def evidence(api, table):
 async def test_new_books_duplicate_workers_correct_exact_historical_amounts_and_originals(
     strategy_events,
 ):
-    api, roots, _, _, action, admission, event, engine = strategy_events
+    api, roots, _, _, action, _, event, engine = strategy_events
     async with asyncio.timeout(20):
         results = await asyncio.gather(cycle(engine), cycle(engine))
     assert all(r.status == "ok" and r.accepted == 2 and not r.rejected for r in results)
@@ -130,13 +160,10 @@ async def test_new_books_duplicate_workers_correct_exact_historical_amounts_and_
     ]
     originals = await evidence(api, "stock_dividend_payments")
     assert len(originals) == 2
-    async with scheduler(engine) as db:
-        await actions.persist_action_batch(
-            db, batch(replace(action, rate=Decimal(".75"))), admission
-        )
-        corrected = await actions.derive_dividend_entitlements(db, event)
-        assert [e.eligible_quantity for e in corrected] == [Decimal(2), Decimal(4)]
-        await db.commit()
+    corrected = await revise_reviewed_strategy_event(
+        engine, replace(action, rate=Decimal(".75")), event
+    )
+    assert [e.eligible_quantity for e in corrected] == [Decimal(2), Decimal(4)]
     assert (await cycle(engine)).accepted == 2
     assert (await cycle(engine)).accepted == 2
     assert await evidence(api, "stock_dividend_payments") == originals
@@ -184,6 +211,8 @@ async def test_new_books_active_split_conserves_basis_and_historical_dividend_un
         first, duplicate = await asyncio.gather(apply(), apply())
     assert first == duplicate and len(first) == 1
     applied = first
+    async with engine.begin() as conn:
+        await complete_featured_dividend_fixture(conn, event)
     async with scheduler(engine) as db:
         assert await actions.apply_due_actions(db, cid) == applied
         entitlements = await actions.derive_dividend_entitlements(db, event)
@@ -252,12 +281,13 @@ async def test_created_roots_worker_pages_remain_bounded_and_restart_safe(
     strategy_events, monkeypatch
 ):
     api, roots, _, _, _, _, _, engine = strategy_events
+    factory = async_sessionmaker(engine)
     monkeypatch.setattr(worker, "MAX_CANDIDATES", 2)
     cursor = worker.DividendCursor()
     for expected in (roots[0], roots[1]):
         result = await worker.run_dividend_cycle(
             sessionmaker=lambda: scheduler(engine),
-            settings=SimpleNamespace(stock_actions_enabled=True),
+            settings=await posting_settings(factory),
             cursor=cursor,
         )
         assert result.status == "ok" and result.accepted == 1 and not result.rejected
@@ -330,7 +360,7 @@ async def test_created_books_do_not_bypass_existing_backup_storage_capacity(stra
 
 
 async def test_later_stock_fill_and_metadata_preserve_originals_through_correction(strategy_events):
-    api, roots, _, _, action, admission, event, engine = strategy_events
+    api, roots, _, _, action, _, event, engine = strategy_events
     filled = await trade(api, roots[0], stock=True)
     assert filled.status_code == 201, filled.text
     original_trades = await evidence(api, "trades")
@@ -350,12 +380,7 @@ async def test_later_stock_fill_and_metadata_preserve_originals_through_correcti
         assert [r.eligible_quantity for r in rows] == [Decimal(2), Decimal(4)]
         await db.commit()
     assert (await cycle(engine)).accepted == 2
-    async with scheduler(engine) as db:
-        await actions.persist_action_batch(
-            db, batch(replace(action, rate=Decimal(".75"))), admission
-        )
-        await actions.derive_dividend_entitlements(db, event)
-        await db.commit()
+    await revise_reviewed_strategy_event(engine, replace(action, rate=Decimal(".75")), event)
     assert (
         await patch(api, roots[0], {"name": "Renamed after fill", "description": "Stable"})
     ).status_code == 200
