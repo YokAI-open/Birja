@@ -16,7 +16,8 @@ from sqlalchemy.ext.asyncio import (
 from app.models.bond import BondInputVersion, BondIssue
 from app.services.bond_authority import BondInputPacket, lock_bond_issue
 from app.services.bond_qualification import BondRefused, qualify_replay_issue
-from app.tasks.bond_publish import publish_bond_input, review_bond_input
+from app.tasks import bond_publish
+from app.tasks.bond_publish import BondPublication, publish_bond_input, review_bond_input
 from tests.test_migrations import test_migration_url as migration_url
 
 TREASURY_KEY = "us-treasury-note-2029-10-15-4875"
@@ -93,7 +94,7 @@ async def publish_fixture(
     factory: async_sessionmaker[AsyncSession],
     packet: BondInputPacket,
     now: datetime = BOND_TEST_NOW,
-):
+) -> BondPublication:
     async with factory.begin() as db:
         return await publish_bond_input(db, packet, clock=lambda: now)
 
@@ -176,3 +177,21 @@ async def test_concurrent_identical_publications_share_one_version(
     )
     assert left.version_id == right.version_id
     assert left.changed != right.changed
+
+
+def test_normalized_operator_review_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class ReviewClock:
+        @staticmethod
+        def now(tz: object) -> datetime:
+            return BOND_TEST_NOW
+
+    monkeypatch.setattr(bond_publish, "datetime", ReviewClock)
+    packet = bond_packet(CORPORATE_KEY)
+    path = tmp_path / "packet.json"
+    path.write_text(packet.model_dump_json(), encoding="utf-8")
+    assert bond_publish.main(["review", str(path)]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert (result["issue_key"], result["digest"]) == (CORPORATE_KEY, packet.digest())
+    assert result["price_kind"] == "modeled"

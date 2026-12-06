@@ -1,0 +1,124 @@
+# Review and publish bond price inputs
+
+The simulator uses reviewed Treasury CMT and Treasury HQM observations for
+its two registered bonds. Phase 28 preserved the approved terms, references
+and price replay. Renew each issue independently with a current observation
+and reviewed scope. [Phase 28 qualification](../.planning/phases/28-qualify-bond-sources-and-prices/28-QUALIFICATION.md)
+
+| Issue key for Markets | Registry symbol used by the ledger | Model |
+|---|---|---|
+| `us-treasury-note-2029-10-15-4875` | `BONDUST1` | `treasury_cmt_ytm_v1` |
+| `northern-trust-note-2030-11-19-4150` | `BONDNTRS1` | `corporate_hqm_spot_v1` |
+
+Use the displayed issue key when looking up an issue. The normalized packet
+keeps the matched instrument identifier for controlled evidence replay.
+
+## Collect and normalize
+
+1. Review the current issue status, terms and source use. Prepare a local
+   `collection-review.json` that uses the Phase 28 collector contract
+   `schema_version`, `treasury_identifier` and four `grants`. Each grant has
+   `source_id`, `scope_reference`, `reviewed_at`, `valid_until` and `purposes`.
+   Use the reviewed permissions for collection, display, derivation and
+   retention. Place the file in a directory restricted to the operator.
+2. From `backend/`, run the bounded collection command below. Near month
+   rollover, the collector accepts the immediately previous New York month
+   in `treasury_cmt_month`, formatted `YYYYMM`, as well as the current month.
+   Eligibility uses the actual observation date after either selection.
+
+   ```bash
+   uv run --offline --locked --no-sync python -m app.tasks.bond_qualification collect \
+     --review /secure/bond-inputs/collection-review.json \
+     --output-dir /secure/bond-inputs/current-collection
+   ```
+
+3. Use the reviewed nominal coupon dates, adjusted cash dates, entitlement
+   cutoffs and tradeable lot. Confirm the original Treasury auction terms
+   against both reviewed datasets and preserve the original issue on a reopening.
+   For CMT, use the actual date on the selected XML row. HQM uses the actual
+   month-end date in the selected Treasury end-of-month workbook. Use the
+   Phase 28 checksum-verified local workbook read and independently check the
+   selected column and decimal cells. Keep permitted normalized terms, tenor
+   and rate values, exact source URL and locators, and SHA-256 of the acquired
+   bytes. Exclude provider payloads and private operator data from the database.
+   [Workbook read and source evidence](../.planning/phases/28-qualify-bond-sources-and-prices/28-QUALIFICATION.md#bounded-public-campaign-and-permitted-inputs)
+4. Prepare one JSON packet per issue. Include `schema_version: 1`, `issue`
+   with the Phase 28 `ReplayIssue` fields (`terms`, `terms_sources`,
+   `observation`, `benchmark`, `policy`) and a separate `order_calendar`.
+   Keep money, rates and face lots as Decimal strings. Use timezone-aware
+   UTC for acquisition and reviews. The one-issue `review` command below
+   validates the same data consumed by `publish`.
+
+The terms hash uses the existing `terms_revision` function after normalizing
+contract facts and allowed source locators. Record its result in both
+`terms.terms_revision` and `terms.review.terms_revision`. Supply a current
+source-use review from `observation.use_review` with matching source ID
+and version. Supply the benchmark source locator and digest matching the
+observation. Preserve `policy.business_days` as sorted unique approved
+publication dates and include every date needed to determine expiry.
+
+| Source | New York publication deadline | Grace | Maximum age |
+|---|---|---|---|
+| Daily Treasury CMT | 18:00 at the following reviewed business slot | One additional publication slot | Seven calendar days |
+| Monthly Treasury HQM | 18:00 at the tenth reviewed business slot of the following month | Two additional publication slots | 50 calendar days |
+
+The earlier effective deadline is exclusive. Terms and source-use review
+expiry can disable an issue sooner. Fetch time determines whether the
+observation existed at evaluation time.
+
+The `order_calendar` contains `version`, `source_url`, `reviewed_at`,
+`valid_until`, `coverage_start`, `coverage_end`, `closed_dates` and
+`early_closes` entries with `day` and local `at`. Use the reviewed U.S.
+settings at `https://www.sifma.org/resources/guidelines/holiday-schedule`.
+Birja orders open at 09:30 and close at 16:00 New York local time on covered
+weekdays, subject to the reviewed full and earlier closures. The opening
+instant is inclusive and the close instant is exclusive. The order calendar
+uses its own effective dates. The benchmark publication clock and each
+issue's contractual payment and entitlement calendar govern their respective
+checks. [SIFMA U.S. recommendations](https://www.sifma.org/resources/guidelines/holiday-schedule)
+
+For example, Birja uses 14:00 on December 24 and December 31, 2026 and a full
+closure on January 1, 2027 when those dates are reviewed and covered.
+[SIFMA 2026 and 2027 fixed-income schedules](https://www.sifma.org/news/press-releases/sifma-issues-2026-and-2027-fixed-income-recommendations-for-full-early-holiday-closes-in-the-u-s-u-k-and-japan)
+
+## Review, publish and read back
+
+Run the publisher on an admitted schema 0030 target via the existing
+authenticated `birja_migrator` identity. Set `BIRJA_BOND_DATABASE_URL`
+through the protected operator environment and use the trusted
+`DATABASE_SSL_CA_FILE`. Keep connection credentials out of commands,
+artifacts and terminal recordings. The `review` command performs a local
+check at the current clock independently of the database.
+
+```bash
+uv run --offline --locked --no-sync python -m app.tasks.bond_publish review \
+  /secure/bond-inputs/current-issue.json
+uv run --offline --locked --no-sync python -m app.tasks.bond_publish publish \
+  /secure/bond-inputs/current-issue.json
+```
+
+Keep the issue key, input digest and version ID from the receipt. An identical
+current packet returns `changed: false` and the existing version ID. Earlier
+observations, conflicting revisions and expired scope are refused. Publish a
+reviewed correction for the same observation with its new acquisition or
+review. The application reads the new active pointer per request and keeps prior
+versions available for receipt replay. Verify the signed-in readback at
+`GET /api/v2/bonds/{issue_key}`. Compare the source, observation date, modeled
+price and state with the intended active record. `GET /api/v2/bonds?q=...`
+searches issuer and public issue key.
+
+An empty database returns an empty list until publication. Missing or expired
+input, unknown calendar coverage and an unresolved entitlement window block
+a new order. A verified closure gives an opening time only within the reviewed
+calendar. Closed-market display can retain the dated authorized mark through
+its valid display scope. Release preflight must establish readiness for each
+issue at its actual clock and report any expired or withdrawn authority as
+unavailable. The Phase 28 archive is for reproduction at its recorded clock.
+
+## Isolated candidate contract
+
+The guarded candidate uses `BondInputPacket.model_validate_json` and the same
+transactional `publish_bond_input(db, packet, clock=...)` under the admitted
+migrator identity. A controlled clock belongs to the test process. The CLI
+uses the current UTC clock. Tightly scoped fixture examples for both issues
+live in [test_bond_publish.py](../backend/tests/test_bond_publish.py).
