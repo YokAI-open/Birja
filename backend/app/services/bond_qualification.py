@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import re
+from calendar import monthrange
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -20,6 +21,8 @@ _MAX_FACE = Decimal("999999999999")
 _PAR = Decimal(100)
 _HALF_YEAR = Decimal("0.5")
 _DECIMAL_CONTEXT = Context(prec=64, rounding=ROUND_HALF_EVEN)
+_COHORT_SOURCES = {"treasury": "treasury_cmt", "corporate": "treasury_hqm_eom"}
+_PRICE_USES = frozenset({"collection", "display", "derivation", "retention"})
 
 
 class BondRefused(ValueError):
@@ -70,6 +73,15 @@ class CurvePoint:
 
 
 @dataclass(frozen=True)
+class SourceUseReview:
+    source_id: str
+    source_version: str
+    reviewed_at: datetime
+    valid_until: datetime
+    purposes: frozenset[str]
+
+
+@dataclass(frozen=True)
 class CurveObservation:
     cohort: Cohort
     source_id: str
@@ -78,6 +90,23 @@ class CurveObservation:
     acquired_at: datetime
     digest: str
     points: tuple[CurvePoint, ...]
+    use_review: SourceUseReview | None = None
+
+
+@dataclass(frozen=True)
+class FreshnessPolicy:
+    cohort: Cohort
+    source_id: str
+    source_version: str
+    policy_version: str
+    calendar_version: str
+    coverage_start: date
+    coverage_end: date
+    business_days: tuple[date, ...]
+    publication_time: time
+    monthly_release_business_day: int | None
+    grace_business_days: int
+    max_age_days: int
 
 
 @dataclass(frozen=True)
@@ -89,6 +118,35 @@ class BondPrice:
     dirty_per_100: Decimal
     accrued_per_100: Decimal
     minimum_cash_usd: Decimal
+
+
+@dataclass(frozen=True)
+class QualificationEvidence:
+    issue_id: str
+    identifier: str
+    cohort: Cohort
+    terms_revision: str
+    source_id: str
+    source_version: str
+    source_digest: str
+    observed_on: date
+    acquired_at: datetime
+    age_days: int
+    observation_expires_at: datetime
+    expires_at: datetime
+    policy_version: str
+    calendar_version: str
+
+
+@dataclass(frozen=True)
+class Qualification:
+    reason: str
+    price: BondPrice | None = None
+    evidence: QualificationEvidence | None = None
+
+    @property
+    def allowed(self) -> bool:
+        return self.price is not None and self.evidence is not None
 
 
 @dataclass(frozen=True)
@@ -386,3 +444,136 @@ def price_bond(terms: IssueTerms, observation: CurveObservation, valuation_date:
         if clean <= 0 or minimum_cash <= 0:
             raise BondRefused("invalid_model_price")
     return BondPrice("modeled", model, valuation_date, clean, dirty, accrued, minimum_cash)
+
+
+def _validate_source_use(observation: CurveObservation, as_of: datetime) -> SourceUseReview:
+    review = observation.use_review
+    if (
+        review is None
+        or review.source_id != observation.source_id
+        or review.source_version != observation.source_version
+        or review.purposes != _PRICE_USES
+    ):
+        raise BondRefused("source_use_unreviewed")
+    if not _utc(review.reviewed_at) or not _utc(review.valid_until):
+        raise BondRefused("invalid_review_clock")
+    if review.reviewed_at > as_of:
+        raise BondRefused("source_use_future")
+    if review.valid_until <= as_of:
+        raise BondRefused("source_use_expired")
+    return review
+
+
+def _source_expiry(
+    observation: CurveObservation, policy: FreshnessPolicy, valuation_date: date
+) -> datetime:
+    day = observation.observed_on
+    if (
+        not policy.policy_version.strip()
+        or not policy.calendar_version.strip()
+        or policy.publication_time.tzinfo is not None
+        or not 1 <= policy.max_age_days <= 366
+        or not 0 <= policy.grace_business_days <= 31
+    ):
+        raise BondRefused("invalid_freshness_policy")
+    if not policy.coverage_start <= day <= valuation_date <= policy.coverage_end:
+        raise BondRefused("calendar_out_of_range")
+    if (
+        not policy.business_days
+        or tuple(sorted(set(policy.business_days))) != policy.business_days
+        or any(
+            not policy.coverage_start <= slot <= policy.coverage_end or slot.weekday() > 4
+            for slot in policy.business_days
+        )
+    ):
+        raise BondRefused("invalid_publication_calendar")
+
+    release_slot = policy.monthly_release_business_day
+    future_days = [slot for slot in policy.business_days if slot > day]
+    if policy.cohort == "treasury":
+        if release_slot is not None:
+            raise BondRefused("invalid_freshness_policy")
+        if day not in policy.business_days:
+            raise BondRefused("invalid_observation_period")
+        initial_index = 0
+    else:
+        if release_slot is None or not 1 <= release_slot <= 31:
+            raise BondRefused("invalid_freshness_policy")
+        if day.day != monthrange(day.year, day.month)[1]:
+            raise BondRefused("invalid_observation_period")
+        initial_index = release_slot - 1
+        next_month = day + timedelta(days=1)
+        if (
+            len(future_days) <= initial_index
+            or future_days[initial_index].month != next_month.month
+            or future_days[initial_index].year != next_month.year
+        ):
+            raise BondRefused("calendar_out_of_range")
+
+    expiry_index = initial_index + policy.grace_business_days
+    if len(future_days) <= expiry_index:
+        raise BondRefused("calendar_out_of_range")
+    scheduled = datetime.combine(future_days[expiry_index], policy.publication_time, _NEW_YORK)
+    absolute = datetime.combine(day + timedelta(days=policy.max_age_days), time.min, _NEW_YORK)
+    return min(scheduled, absolute).astimezone(UTC)
+
+
+def qualify_issue(
+    terms: IssueTerms,
+    observation: CurveObservation | None,
+    policy: FreshnessPolicy,
+    *,
+    as_of: datetime,
+    starting_cash: Decimal,
+) -> Qualification:
+    """Accept only dated, reviewed input and a price within the virtual starting cash."""
+    try:
+        validate_terms(terms, as_of=as_of)
+        if observation is None:
+            raise BondRefused("observation_missing")
+        if (
+            terms.cohort != observation.cohort
+            or terms.cohort != policy.cohort
+            or observation.source_id != _COHORT_SOURCES.get(terms.cohort)
+            or observation.source_id != policy.source_id
+            or not observation.source_version.strip()
+            or observation.source_version != policy.source_version
+        ):
+            raise BondRefused("source_mismatch")
+        if not _digest(observation.digest) or not _utc(observation.acquired_at):
+            raise BondRefused("invalid_observation")
+        if (
+            observation.acquired_at > as_of
+            or observation.observed_on > observation.acquired_at.astimezone(_NEW_YORK).date()
+        ):
+            raise BondRefused("observation_future")
+        use_review = _validate_source_use(observation, as_of)
+        valuation_date = as_of.astimezone(_NEW_YORK).date()
+        source_expiry = _source_expiry(observation, policy, valuation_date)
+        if as_of >= source_expiry:
+            raise BondRefused("observation_expired")
+        if not starting_cash.is_finite() or starting_cash < 0:
+            raise BondRefused("invalid_starting_cash")
+        price = price_bond(terms, observation, valuation_date)
+        if price.minimum_cash_usd > starting_cash:
+            raise BondRefused("unaffordable_minimum_lot")
+    except BondRefused as refusal:
+        return Qualification(refusal.reason)
+
+    evidence = QualificationEvidence(
+        issue_id=terms.issue_id,
+        identifier=terms.identifier,
+        cohort=terms.cohort,
+        terms_revision=terms.terms_revision,
+        source_id=observation.source_id,
+        source_version=observation.source_version,
+        source_digest=observation.digest,
+        observed_on=observation.observed_on,
+        acquired_at=observation.acquired_at,
+        age_days=(valuation_date - observation.observed_on).days,
+        observation_expires_at=source_expiry,
+        expires_at=min(source_expiry, terms.review.valid_until, use_review.valid_until),
+        policy_version=policy.policy_version,
+        calendar_version=policy.calendar_version,
+    )
+    return Qualification("qualified", price, evidence)
