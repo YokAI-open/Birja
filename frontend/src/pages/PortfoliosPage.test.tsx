@@ -211,12 +211,10 @@ it("shows a bond valuation reason only on the affected portfolio card", () => {
   const bondCard = screen.getByRole("link", { name: "Bond strategy" });
   expect(bondCard).toHaveTextContent("Known value: $9,796.00 — incomplete");
   expect(bondCard).toHaveTextContent("$9,796.00 cash");
-  expect(within(bondCard).getAllByText("Bond holdings are excluded from valuation.")).toHaveLength(
-    1,
-  );
+  expect(within(bondCard).getAllByText("Valuation excludes bond holdings.")).toHaveLength(1);
   const siblingCard = screen.getByRole("link", { name: "My portfolio" });
   expect(siblingCard).toHaveTextContent("$10,000.00 cash");
-  expect(siblingCard).not.toHaveTextContent("Bond holdings");
+  expect(siblingCard).not.toHaveTextContent("bond holdings");
 });
 
 it("distinguishes loading, initial error and failed refresh without hiding permitted rows", () => {

@@ -573,7 +573,7 @@ it.each([false, true])(
   async (mixed) => {
     const portfolio = withUnvaluedBond(mixed ? mixedPortfolio() : cashPortfolio());
     show(portfolio);
-    expect(await screen.findByText("Bond holdings are excluded from valuation.")).toBeVisible();
+    expect(await screen.findByText("Valuation excludes bond holdings.")).toBeVisible();
     const summary = screen.getByRole("region", { name: "Total portfolio value" });
     expect(summary).toHaveTextContent(
       mixed ? "Known value: $9,998.00 — incomplete" : "Known value: $10,000.00 — incomplete",

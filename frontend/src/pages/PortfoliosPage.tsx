@@ -25,8 +25,9 @@ function Value({ row }: { row: PortfolioOverview }) {
           : `Known value: ${formatUsd(row.known_value)} — incomplete`}
       {!row.valuation_complete && (
         <p className="text-sm">
-          {row.unvalued_holding_count} {row.unvalued_holding_count === 1 ? "holding" : "holdings"}{" "}
-          cannot be valued.
+          {(row.unvalued_bond_count ?? 0) > 0
+            ? "Valuation excludes bond holdings."
+            : `${row.unvalued_holding_count} ${row.unvalued_holding_count === 1 ? "holding" : "holdings"} cannot be valued.`}
         </p>
       )}
     </>

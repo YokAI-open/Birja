@@ -274,7 +274,8 @@ export function projectPortfolio(
       total_pl: null,
       total_pl_percent: null,
       cash_allocation_percent: null,
-      unvalued_holding_count: holdings.filter((h) => h.mid === null).length,
+      unvalued_holding_count:
+        holdings.filter((h) => h.mid === null).length + (p.unvalued_bond_count ?? 0),
       class_values: { cash: p.cash, stocks: null, crypto: p.class_values.crypto },
       class_allocation_percent: { cash: null, stocks: null, crypto: null },
     };
