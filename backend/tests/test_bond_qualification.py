@@ -1,9 +1,15 @@
+import json
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, localcontext
+from hashlib import sha256
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
+import respx
+from pydantic_core import to_jsonable_python
 
 from app.services.bond_qualification import (
     BondRefused,
@@ -20,6 +26,7 @@ from app.services.bond_qualification import (
     qualify_issue,
     validate_terms,
 )
+from app.tasks import bond_qualification as runner
 
 NY = ZoneInfo("America/New_York")
 AS_OF = datetime(2026, 12, 6, 16, tzinfo=UTC)
@@ -289,6 +296,217 @@ def freshness_policy(curve: CurveObservation) -> FreshnessPolicy:
         grace_business_days=2 if curve.cohort == "corporate" else 1,
         max_age_days=50 if curve.cohort == "corporate" else 7,
     )
+
+
+def runner_input(tmp_path: Path) -> Path:
+    items = []
+    for cohort in ("treasury", "corporate"):
+        terms = issue(cohort)
+        if cohort == "treasury":
+            terms = replace(terms, treasury_rows=(auction(terms),))
+        curve = reviewed_observation(cohort)
+        body = {
+            "terms": to_jsonable_python(terms),
+            "terms_sources": [
+                {
+                    "publisher": "U.S. Treasury" if cohort == "treasury" else "SEC EDGAR",
+                    "source_url": "https://example.test/terms",
+                    "source_version": "terms-v1",
+                    "sha256": "a" * 64,
+                    "locator": "exact public contract",
+                    "scope_reference": "https://example.test/terms-use",
+                }
+            ],
+            "observation": to_jsonable_python(curve),
+            "benchmark": {
+                "publisher": "U.S. Treasury",
+                "source_url": next(
+                    entry.url for entry in runner.ENDPOINTS if entry.source_id == curve.source_id
+                ),
+                "source_version": curve.source_version,
+                "sha256": curve.digest,
+                "locator": "selected observation",
+                "scope_reference": "https://example.test/curve-use",
+            },
+            "policy": to_jsonable_python(freshness_policy(curve)),
+        }
+        revision = runner.terms_revision(runner.ReplayIssue.model_validate_json(json.dumps(body)))
+        body["terms"]["terms_revision"] = revision
+        body["terms"]["review"]["terms_revision"] = revision
+        items.append(body)
+    path = tmp_path / "inputs.json"
+    path.write_text(json.dumps({"schema_version": 1, "as_of": AS_OF.isoformat(), "issues": items}))
+    return path
+
+
+def test_runner_replay_is_offline_and_deterministic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = runner_input(tmp_path)
+
+    def deny(*args: object, **kwargs: object) -> None:
+        raise AssertionError("Replay instantiated a network client")
+
+    monkeypatch.setattr(httpx, "AsyncClient", deny)
+    args = ["replay", "--input", str(path), "--as-of", AS_OF.isoformat()]
+    assert runner.main(args) == 0
+    result = capsys.readouterr().out
+    assert runner.main(args) == 0
+    assert capsys.readouterr().out == result
+    receipt = json.loads(result)
+    assert receipt["input_sha256"] == sha256(path.read_bytes()).hexdigest()
+    assert [row["evidence"]["cohort"] for row in receipt["issues"]] == ["treasury", "corporate"]
+    for row in receipt["issues"]:
+        assert row["price"]["price_kind"] == "modeled"
+        assert isinstance(row["price"]["minimum_cash_usd"], str)
+        assert row["evidence"]["identifier"]
+        assert row["evidence"]["terms_revision"]
+        assert row["evidence"]["source_version"]
+        assert row["evidence"]["observed_on"]
+        assert row["evidence"]["expires_at"]
+
+
+@pytest.mark.parametrize(
+    ("tamper", "reason"),
+    [
+        ("drop", "both_cohorts_required"),
+        ("unknown", "invalid_input"),
+        ("numeric", "invalid_input"),
+        ("terms", "terms_revision_mismatch"),
+        ("source", "benchmark_mismatch"),
+        ("rights", "source_use_unreviewed"),
+        ("expired", "observation_expired"),
+        ("clock", "as_of_mismatch"),
+    ],
+)
+def test_runner_replay_refusals(
+    tamper: str, reason: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = runner_input(tmp_path)
+    body = json.loads(path.read_bytes())
+    treasury = body["issues"][0]
+    as_of = AS_OF
+    match tamper:
+        case "drop":
+            body["issues"].pop()
+        case "unknown":
+            treasury["terms"]["unreviewed"] = True
+        case "numeric":
+            treasury["terms"]["coupon_percent"] = 4
+        case "terms":
+            treasury["terms"]["coupon_percent"] = "4.01"
+        case "source":
+            treasury["benchmark"]["sha256"] = "d" * 64
+        case "rights":
+            treasury["observation"]["use_review"]["purposes"].remove("retention")
+        case "expired":
+            as_of += timedelta(days=3)
+            body["as_of"] = as_of.isoformat()
+        case "clock":
+            as_of += timedelta(days=1)
+    path.write_text(json.dumps(body))
+    args = ["replay", "--input", str(path), "--as-of", as_of.isoformat()]
+    assert runner.main(args) == 1
+    evidence = capsys.readouterr()
+    assert reason in evidence.out + evidence.err
+    assert '"complete": true' not in evidence.out
+
+
+def collect_review(tmp_path: Path, *, include_retention: bool = True) -> Path:
+    uses = ["collection", "display", "derivation"]
+    if include_retention:
+        uses.append("retention")
+    path = tmp_path / "review.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "treasury_identifier": "91282CRQ6",
+                "grants": [
+                    {
+                        "source_id": endpoint.source_id,
+                        "scope_reference": "https://example.test/official-use",
+                        "reviewed_at": "2026-01-01T00:00:00Z",
+                        "valid_until": "2027-01-01T00:00:00Z",
+                        "purposes": uses,
+                    }
+                    for endpoint in runner.ENDPOINTS
+                ],
+            }
+        )
+    )
+    return path
+
+
+@respx.mock(assert_all_called=False)
+def test_runner_does_not_collect_unreviewed_data(tmp_path: Path) -> None:
+    path = collect_review(tmp_path, include_retention=False)
+    stage = tmp_path / "stage"
+    assert runner.main(["collect", "--review", str(path), "--output-dir", str(stage)]) == 1
+    assert not respx.calls
+    assert not stage.exists()
+
+
+def runner_http_payload(source_id: str) -> tuple[bytes, str]:
+    if source_id in {"fiscal_data_v2", "fiscal_data_legacy"}:
+        return b'{"data":[]}', "application/json"
+    if source_id == "treasury_cmt":
+        return b'<feed xmlns="http://www.w3.org/2005/Atom"/>', "application/xml"
+    return bytes.fromhex("d0cf11e0a1b11ae1") + b"workbook", "application/vnd.ms-excel"
+
+
+@respx.mock
+def test_runner_collects_only_fixed_public_endpoints(tmp_path: Path) -> None:
+    expected = {}
+    for endpoint in runner.ENDPOINTS:
+        body, media_type = runner_http_payload(endpoint.source_id)
+        expected[endpoint.source_id] = body
+        respx.get(url__startswith=endpoint.url).respond(
+            content=body, headers={"Content-Type": media_type, "Set-Cookie": "reject=private"}
+        )
+    path = collect_review(tmp_path)
+    stage = tmp_path / "stage"
+    assert runner.main(["collect", "--review", str(path), "--output-dir", str(stage)]) == 0
+    assert len(respx.calls) == 4
+    for call in respx.calls:
+        assert call.request.method == "GET"
+        assert "authorization" not in call.request.headers
+        assert "cookie" not in call.request.headers
+    info = json.loads((stage / "collection.json").read_bytes())
+    assert info["attempts"] == 4
+    for row in info["sources"]:
+        body = expected[row["source_id"]]
+        assert (stage / row["file"]).read_bytes() == body
+        assert row["sha256"] == sha256(body).hexdigest()
+
+
+@respx.mock
+def test_runner_collection_refuses_oversize_redirect_and_repeated_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(runner, "_MAX_RESPONSE_BYTES", 50)
+    for endpoint in runner.ENDPOINTS:
+        route = respx.get(url__startswith=endpoint.url)
+        body, media_type = runner_http_payload(endpoint.source_id)
+        if endpoint.source_id == "fiscal_data_v2":
+            route.respond(content=b"0" * 51, headers={"Content-Type": media_type})
+        elif endpoint.source_id == "fiscal_data_legacy":
+            route.respond(302, headers={"Location": "https://example.test/alternate"})
+        elif endpoint.source_id == "treasury_hqm_eom":
+            route.mock(side_effect=httpx.ReadTimeout("fixture timeout"))
+        else:
+            route.respond(content=body, headers={"Content-Type": media_type})
+    path = collect_review(tmp_path)
+    stage = tmp_path / "stage"
+    assert runner.main(["collect", "--review", str(path), "--output-dir", str(stage)]) == 1
+    receipt = json.loads((stage / "collection.json").read_bytes())
+    assert receipt["attempts"] == 5
+    assert [source["source_id"] for source in receipt["sources"]] == ["treasury_cmt"]
+    assert {row["reason"] for row in receipt["errors"]} == {
+        "response_too_large",
+        "http_302",
+        "request_timeout",
+    }
 
 
 @pytest.mark.parametrize("cohort", ("treasury", "corporate"))
