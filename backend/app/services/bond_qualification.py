@@ -122,6 +122,12 @@ class BondPrice:
 
 @dataclass(frozen=True)
 class QualificationEvidence:
+    """Provenance and validity horizon for the inputs to a single qualification.
+
+    ``expires_at`` bounds input use. A new valuation date or entitlement
+    decision requires a fresh qualification even within that horizon.
+    """
+
     issue_id: str
     identifier: str
     cohort: Cohort

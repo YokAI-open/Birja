@@ -211,6 +211,13 @@ sha256sum "$input" "$replay_dir/first.json"
   and `qualify_issue` from the same pure service for admission, price
   labels and exact input provenance. Treat the retained snapshot as historical
   evidence at its recorded clock. Runtime inputs and reviews require renewal.
+  `QualificationEvidence.expires_at` bounds use of the inputs. Re-run
+  `qualify_issue` at each preview and fill because the valuation date and
+  entitlement window can change before that instant.
+- During month rollover, collection can name the previous New York month in
+  the reviewed `treasury_cmt_month` field. It still makes one request for the
+  selected month's feed within the original request budget. Qualification
+  independently applies the observation calendar to the data returned.
 - Phase 31 can exercise the same qualification rule on both production-target
   cohorts and require an eligible fresh observation and exact source evidence
   before a rollout. Store the observation and model version for fill replay.

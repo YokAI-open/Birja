@@ -481,6 +481,50 @@ def test_runner_collects_only_fixed_public_endpoints(tmp_path: Path) -> None:
         assert row["sha256"] == sha256(body).hexdigest()
 
 
+@pytest.mark.parametrize(
+    ("day", "month", "accepted"),
+    [(1, "202612", True), (4, "202612", True), (4, "202701", True), (4, "202611", False)],
+)
+def test_runner_collects_reviewed_cmt_month_at_rollover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, day: int, month: str, accepted: bool
+) -> None:
+    now = at_ny(date(2027, 1, day), 17)
+
+    class CollectionClock(datetime):
+        @classmethod
+        def now(cls, tz: object = None) -> datetime:
+            return now
+
+    monkeypatch.setattr(runner, "datetime", CollectionClock)
+    path = collect_review(tmp_path)
+    review = json.loads(path.read_bytes())
+    for grant in review["grants"]:
+        grant["reviewed_at"] = (now - timedelta(minutes=1)).isoformat()
+        grant["valid_until"] = (now + timedelta(minutes=5)).isoformat()
+    review["treasury_cmt_month"] = month
+    path.write_text(json.dumps(review))
+    stage = tmp_path / "stage"
+    with respx.mock(assert_all_called=accepted) as mock:
+        for endpoint in runner.ENDPOINTS:
+            body, media_type = runner_http_payload(endpoint.source_id)
+            mock.get(url__startswith=endpoint.url).respond(
+                content=body, headers={"Content-Type": media_type}
+            )
+
+        assert runner.main(["collect", "--review", str(path), "--output-dir", str(stage)]) == int(
+            not accepted
+        )
+        if accepted:
+            assert len(mock.calls) == 4
+            cmt = next(
+                call.request for call in mock.calls if call.request.url.path.endswith("/xml")
+            )
+            assert cmt.url.params["field_tdr_date_value_month"] == month
+        else:
+            assert not mock.calls
+            assert not stage.exists()
+
+
 @respx.mock
 def test_runner_collection_refuses_oversize_redirect_and_repeated_timeout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -559,6 +603,25 @@ def test_freshness_weekend_holiday_and_absolute_bound() -> None:
     assert just_before.evidence.observation_expires_at == cap
     at_cap = qualify_issue(terms, curve, policy, as_of=cap, starting_cash=Decimal(10000))
     assert at_cap.reason == "observation_expired"
+
+
+def test_freshness_input_horizon_does_not_extend_entitlement() -> None:
+    terms = issue("treasury")
+    terms = replace(terms, treasury_rows=(auction(terms),))
+    as_of = at_ny(date(2026, 12, 9), 19)
+    curve = replace(
+        reviewed_observation("treasury"), observed_on=date(2026, 12, 9), acquired_at=as_of
+    )
+    policy = freshness_policy(curve)
+    result = qualify_issue(terms, curve, policy, as_of=as_of, starting_cash=Decimal(10000))
+    assert result.allowed
+    assert result.evidence is not None
+    cutoff_date = at_ny(date(2026, 12, 10), 0)
+    assert cutoff_date < result.evidence.expires_at
+    next_result = qualify_issue(
+        terms, curve, policy, as_of=cutoff_date, starting_cash=Decimal(10000)
+    )
+    assert (next_result.allowed, next_result.reason) == (False, "entitlement_window")
 
 
 def test_freshness_refuses_missing_scope_and_unusable_inputs() -> None:

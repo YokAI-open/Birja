@@ -100,6 +100,7 @@ class CollectionReview(EvidenceModel):
     schema_version: Literal[1]
     treasury_identifier: Annotated[str, Field(pattern=r"^[A-Z0-9]{9}$")]
     grants: Annotated[tuple[CollectionGrant, ...], Field(min_length=4, max_length=4)]
+    treasury_cmt_month: str | None = None
 
 
 class SourceReference(EvidenceModel):
@@ -226,13 +227,15 @@ def _review_scope(review: CollectionReview, now: datetime) -> dict[SourceId, Col
     return grants
 
 
-def _parameters(source: Endpoint, treasury_identifier: str, now: datetime) -> dict[str, str] | None:
+def _parameters(
+    source: Endpoint, treasury_identifier: str, cmt_month: str
+) -> dict[str, str] | None:
     if source.source_id.startswith("fiscal_data_"):
         return {"filter": f"cusip:eq:{treasury_identifier}", "page[size]": "100"}
     if source.source_id == "treasury_cmt":
         return {
             "data": "daily_treasury_yield_curve",
-            "field_tdr_date_value_month": now.astimezone(_EASTERN).strftime("%Y%m"),
+            "field_tdr_date_value_month": cmt_month,
         }
     return None
 
@@ -326,6 +329,12 @@ async def collect(review_path: Path, output_dir: Path) -> tuple[bool, dict[str, 
     review = CollectionReview.model_validate_json(_read_input(review_path))
     now = datetime.now(UTC)
     grants = _review_scope(review, now)
+    month_start = now.astimezone(_EASTERN).date().replace(day=1)
+    current_month = month_start.strftime("%Y%m")
+    previous_month = (month_start - timedelta(days=1)).strftime("%Y%m")
+    cmt_month = current_month if review.treasury_cmt_month is None else review.treasury_cmt_month
+    if cmt_month not in {current_month, previous_month}:
+        raise EvidenceError("collection_month_unreviewed")
     await asyncio.to_thread(output_dir.mkdir, mode=0o700)
     attempts = 0
     sources: list[dict[str, object]] = []
@@ -341,7 +350,7 @@ async def collect(review_path: Path, output_dir: Path) -> tuple[bool, dict[str, 
             ) as client,
         ):
             for endpoint in ENDPOINTS:
-                parameters = _parameters(endpoint, review.treasury_identifier, now)
+                parameters = _parameters(endpoint, review.treasury_identifier, cmt_month)
                 for retry in (False, True):
                     if attempts >= _MAX_ATTEMPTS:
                         raise EvidenceError("attempt_budget_exhausted")
