@@ -63,9 +63,13 @@ def test_projection_uses_exact_dirty_price_and_reconciles_cents(
     held = Decimal(0) if side == "buy" else n
     basis = Decimal(0) if side == "buy" else Decimal("333.33")
     result = project_bond_trade(terms, price, side=side, face=n, cash=cash, held=held, basis=basis)
-    assert result.clean_amount == Decimal(clean_cash)
-    assert result.accrued_interest == Decimal(accrued_cash)
-    assert result.total == result.clean_amount + result.accrued_interest == Decimal(total)
+    assert result.amounts.clean_amount == Decimal(clean_cash)
+    assert result.amounts.accrued_interest == Decimal(accrued_cash)
+    assert (
+        result.amounts.total
+        == result.amounts.clean_amount + result.amounts.accrued_interest
+        == Decimal(total)
+    )
     assert result.cash_delta == (Decimal(total) if side == "sell" else -Decimal(total))
     assert result.cash_after == cash + result.cash_delta
     assert result.face_after == (Decimal(0) if side == "sell" else n)
@@ -92,7 +96,7 @@ def test_half_even_at_exact_cent_boundary_and_proportional_basis() -> None:
         held=Decimal(300),
         basis=Decimal("271.01"),
     )
-    assert (result.clean_amount, result.accrued_interest, result.total) == (
+    assert (result.amounts.clean_amount, result.amounts.accrued_interest, result.amounts.total) == (
         Decimal("100.00"),
         Decimal(0),
         Decimal("100.00"),
