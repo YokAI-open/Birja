@@ -329,6 +329,7 @@ def _assemble_snapshot(
 ) -> PortfolioSnapshot:
     positions = []
     marks = {}
+    unvalued_bond_count = 0
     for row in rows:
         if row.asset_class != "stock":
             continue
@@ -348,6 +349,10 @@ def _assemble_snapshot(
             )
     for row in rows:
         if row.symbol is None:
+            continue
+        if row.asset_class == "bond":
+            # The snapshot join already limits this row to positive owned face.
+            unvalued_bond_count += 1
             continue
         stock = marks.get(row.coin_id)
         candidate = catalog.get(row.coin_id)
@@ -374,7 +379,9 @@ def _assemble_snapshot(
                 units_safe=stock.mark.units_safe if stock is not None else True,
             )
         )
-    value = calculate_portfolio(rows[0].cash, rows[0].starting_cash, positions)
+    value = calculate_portfolio(
+        rows[0].cash, rows[0].starting_cash, positions, unvalued_bond_count=unvalued_bond_count
+    )
     holdings = []
     for p in value.holdings:
         age = age_seconds(p.as_of, valued_at) if p.as_of is not None else None

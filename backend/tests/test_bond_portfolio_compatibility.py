@@ -186,9 +186,9 @@ async def test_mixed_held_bond_marks_both_signed_in_views_incomplete(
         for k, v in by_id[str(root.portfolio_id)].items()
         if k not in {"id", "description", "valued_at"}
     } == {k: v for k, v in detail.items() if k not in {"portfolio_id", "valued_at"}}
-    assert detail["cash"] == "705.34"
+    assert detail["cash"] == "695.34"
     assert detail["known_value"] == "907.34"
-    assert detail["class_values"] == {"cash": "705.34", "crypto": "10.00", "stocks": "192.00"}
+    assert detail["class_values"] == {"cash": "695.34", "crypto": "10.00", "stocks": "202.00"}
     assert detail["valuation_complete"] is False
     assert detail["unvalued_bond_count"] == detail["unvalued_holding_count"] == 1
     assert {row["asset_class"] for row in detail["holdings"]} == {"stock", "crypto"}

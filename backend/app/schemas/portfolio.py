@@ -60,6 +60,7 @@ class PortfolioOut(BaseModel):
     valuation_complete: bool
     known_value: Money
     unvalued_holding_count: int = Field(ge=0)
+    unvalued_bond_count: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
     class_values: ClassValues
     class_allocation_percent: ClassAllocation
     valued_at: AwareDatetime

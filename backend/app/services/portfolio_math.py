@@ -57,6 +57,7 @@ class PortfolioValue:
     holdings: tuple[PositionValue, ...]
     known_value: Decimal
     unvalued_holding_count: int
+    unvalued_bond_count: int
     class_values: ClassValues
     class_allocation_percent: ClassAllocation
 
@@ -67,7 +68,11 @@ def _round(value: Decimal, places: str = "0.01") -> Decimal:
 
 
 def calculate_portfolio(
-    cash: Decimal, starting_cash: Decimal, positions: Sequence[PositionInput]
+    cash: Decimal,
+    starting_cash: Decimal,
+    positions: Sequence[PositionInput],
+    *,
+    unvalued_bond_count: int = 0,
 ) -> PortfolioValue:
     """Value positive positions without rounding inputs or intermediate results.
 
@@ -85,7 +90,8 @@ def calculate_portfolio(
             key=lambda p: (p.symbol, int(p.coin_id)),
         )
         raw_values = [p.quantity * p.mid if p.mid is not None else None for p in held]
-        complete = all(value is not None for value in raw_values)
+        unvalued = unvalued_bond_count + sum(value is None for value in raw_values)
+        complete = unvalued == 0
         known = cash + sum((v for v in raw_values if v is not None), Decimal(0))
         total = known if complete else None
         pl = total - starting_cash if total is not None else None
@@ -134,7 +140,8 @@ def calculate_portfolio(
             valuation_complete=complete,
             holdings=tuple(holdings),
             known_value=_round(known),
-            unvalued_holding_count=sum(v is None for v in raw_values),
+            unvalued_holding_count=unvalued,
+            unvalued_bond_count=unvalued_bond_count,
             class_values=ClassValues(
                 _round(cash),
                 _round(stocks) if stocks is not None else None,
