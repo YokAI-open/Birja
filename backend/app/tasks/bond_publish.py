@@ -59,7 +59,11 @@ def review_bond_input(packet: BondInputPacket, as_of: datetime) -> BondPrice:
 
 
 async def _issue(db: AsyncSession, issue_key: str, registered: RegisteredBond) -> BondIssue:
-    current = await db.scalar(select(BondIssue).where(BondIssue.issue_key == issue_key))
+    current = await db.scalar(
+        select(BondIssue)
+        .where(BondIssue.issue_key == issue_key)
+        .execution_options(populate_existing=True)
+    )
     if current is not None:
         if current.category != registered.category or current.issuer != registered.issuer:
             raise BondRefused("issue_registry_mismatch")

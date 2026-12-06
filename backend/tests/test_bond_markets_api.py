@@ -4,8 +4,10 @@ from decimal import Decimal
 
 import httpx
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from app.models.bond import BondIssue
 from app.services import bond_markets
 from app.services.bond_authority import BondInputPacket
 from tests.helpers import OutboxSender, sign_in, unique_email
@@ -137,3 +139,19 @@ async def test_closed_and_stale_price_disappears_after_source_display_right_expi
         )
         assert closed is not None and closed.decision == "source_use_expired"
         assert closed.display_price is None
+
+
+async def test_market_uses_only_active_input_under_the_restricted_read_role(
+    bond_publisher: async_sessionmaker[AsyncSession], engine: AsyncEngine
+) -> None:
+    await publish_fixture(bond_publisher, bond_packet(TREASURY_KEY), _ARCHIVE_CLOCK)
+    async with AsyncSession(engine) as app, app.begin():
+        await app.execute(text("SET LOCAL ROLE birja_app"))
+        admitted = await bond_markets.load_bond_market_state(app, TREASURY_KEY, as_of=_MONDAY_OPEN)
+        assert admitted is not None and admitted.decision == "open"
+        async with bond_publisher.begin() as writer:
+            issue = (await writer.scalars(select(BondIssue))).one()
+            issue.active_input_version_id = None
+        cleared = await bond_markets.load_bond_market_state(app, TREASURY_KEY, as_of=_MONDAY_OPEN)
+        assert cleared is not None and cleared.decision == "observation_missing"
+        assert cleared.version is None and cleared.display_price is None
