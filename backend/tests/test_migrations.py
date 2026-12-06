@@ -25,7 +25,7 @@ from app.db.base import Base
 from tests.helpers import unique_email
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
-EXPECTED_HEAD = "0029"
+EXPECTED_HEAD = "0030"
 
 # Fixed application inventory: never REASSIGN OWNED or transfer arbitrary objects.
 MIGRATION_TABLES = frozenset(
@@ -121,7 +121,18 @@ _CATALOG_FINANCE_FUNCTIONS = frozenset(
         "check_stock_catalog_split_movements()",
     }
 )
-_SUCCESSOR_REVISIONS = {"0021", "0022", "0023", "0024", "0025", "0026", "0027", "0028", "0029"}
+_SUCCESSOR_REVISIONS = {
+    "0021",
+    "0022",
+    "0023",
+    "0024",
+    "0025",
+    "0026",
+    "0027",
+    "0028",
+    "0029",
+    "0030",
+}
 
 
 def migration_inventory(revision: str | None) -> tuple[frozenset[str], frozenset[str]]:
@@ -142,18 +153,18 @@ def migration_inventory(revision: str | None) -> tuple[frozenset[str], frozenset
                 "check_stock_terminal_clock()",
             }
         tables = MIGRATION_TABLES | _CLOSURE_TABLES
-        if revision in {"0025", "0026", "0027", "0028", "0029"}:
+        if revision in {"0025", "0026", "0027", "0028", "0029", "0030"}:
             tables |= STOCK_CATALOG_TABLES
-        if revision in {"0026", "0027", "0028", "0029"}:
+        if revision in {"0026", "0027", "0028", "0029", "0030"}:
             tables |= _CATALOG_FINANCE_TABLES
             functions |= _CATALOG_FINANCE_FUNCTIONS
-        if revision in {"0028", "0029"}:
+        if revision in {"0028", "0029", "0030"}:
             tables |= {"portfolio_daily_values"}
             functions |= {
                 "lock_portfolio_daily_value_root(bigint,bigint)",
                 "check_portfolio_daily_value_root()",
             }
-        if revision == "0029":
+        if revision in {"0029", "0030"}:
             tables |= {"stock_dividend_launch_policy"}
             functions |= {
                 "bind_stock_dividend_launch(date)",
@@ -161,6 +172,13 @@ def migration_inventory(revision: str | None) -> tuple[frozenset[str], frozenset
                 "timestampwithtimezone,timestampwithtimezone,boolean,boolean)",
                 "stock_dividend_observation(stock_action_revisions,stock_action_state,"
                 "stock_instruments,bigint,jsonb,jsonb,timestampwithtimezone)",
+            }
+        if revision == "0030":
+            tables |= {"bond_issues", "bond_input_versions", "bond_fill_facts"}
+            functions |= {
+                "check_bond_issue_identity()",
+                "reject_bond_evidence_mutation()",
+                "check_bond_fill_integrity()",
             }
         return tables, frozenset(functions)
     if revision is not None and revision not in {f"{n:04}" for n in range(1, 21)}:
@@ -345,6 +363,7 @@ async def ensure_dividend_test_owner() -> None:
                     "stock_fill_facts",
                     "stock_status_evidence",
                     "stock_dividend_launch_policy",
+                    "bond_fill_facts",
                 }
                 expected_sequences = {
                     f"{t}_id_seq" for t in allowed_tables - nonidentity - _CATALOG_FINANCE_TABLES
@@ -402,6 +421,7 @@ async def install_runtime_grants_for_revision(conn, revision: str) -> None:
         GRANTS_0026_SQL,
         GRANTS_0028_SQL,
         GRANTS_0029_SQL,
+        GRANTS_0030_SQL,
         PORTFOLIO_PREFLIGHT_SQL,
     )
 
@@ -413,6 +433,7 @@ async def install_runtime_grants_for_revision(conn, revision: str) -> None:
         "0027": GRANTS_0026_SQL,
         "0028": GRANTS_0028_SQL,
         "0029": GRANTS_0029_SQL,
+        "0030": GRANTS_0030_SQL,
     }[revision]
     await conn.execute(text(PORTFOLIO_PREFLIGHT_SQL[revision]))
     # The grant contract includes a dollar-quoted block.
@@ -528,12 +549,12 @@ async def test_catalog_upgrade_preserves_0024_and_guards_retained_evidence(
 
 
 async def test_current_fixture_installs_exact_restricted_authority(engine, migrated) -> None:
-    from app.db.portfolio_bootstrap import ACL_0029_SHA256, ACL_SQL
+    from app.db.portfolio_bootstrap import ACL_0030_SHA256, ACL_SQL
     from app.db.schema_contract import require_schema
 
     async with engine.connect() as conn:
         assert await require_schema(conn) == EXPECTED_HEAD
-        assert (await conn.execute(text(ACL_SQL))).scalar_one() == ACL_0029_SHA256
+        assert (await conn.execute(text(ACL_SQL))).scalar_one() == ACL_0030_SHA256
         roles = (
             await conn.execute(
                 text("""SELECT rolname,rolcanlogin,rolinherit,rolsuper,

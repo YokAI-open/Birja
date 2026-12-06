@@ -12,6 +12,7 @@ from app.db.portfolio_bootstrap import (
     ACL_0026_SHA256,
     ACL_0028_SHA256,
     ACL_0029_SHA256,
+    ACL_0030_SHA256,
     ACL_SQL,
     CURRENT_PORTFOLIO_REVISION,
     DEFAULT_ACL_0023_SHA256,
@@ -22,6 +23,7 @@ from app.db.portfolio_bootstrap import (
 Consumer = Literal[
     "portfolio",
     "portfolio_daily",
+    "bond",
     "retained0025",
     "retained0024",
     "retained0023",
@@ -33,8 +35,9 @@ Consumer = Literal[
 SUPPORTED = {
     # The additive provenance constraint does not change financial runtime
     # permissions or behavior on the qualified 0026 predecessor.
-    "portfolio": frozenset({"0026", "0027", "0028", CURRENT_PORTFOLIO_REVISION}),
-    "portfolio_daily": frozenset({"0028", CURRENT_PORTFOLIO_REVISION}),
+    "portfolio": frozenset({"0026", "0027", "0028", "0029", CURRENT_PORTFOLIO_REVISION}),
+    "portfolio_daily": frozenset({"0028", "0029", CURRENT_PORTFOLIO_REVISION}),
+    "bond": frozenset({"0030"}),
     "retained0025": frozenset({"0025"}),
     "retained0024": frozenset({"0024"}),
     "retained0023": frozenset({"0023"}),
@@ -78,6 +81,7 @@ async def require_schema(conn: AsyncConnection, *, consumer: Consumer = "portfol
             "0027": ACL_0026_SHA256,
             "0028": ACL_0028_SHA256,
             "0029": ACL_0029_SHA256,
+            "0030": ACL_0030_SHA256,
         }.get(revision, ACL_0023_SHA256)
         try:
             await conn.execute(text(PORTFOLIO_PREFLIGHT_SQL[revision]))

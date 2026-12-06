@@ -617,7 +617,7 @@ DEFAULT_ACL_0025_SQL = DEFAULT_ACL_0023_SQL
 DEFAULT_ACL_0025_SHA256 = DEFAULT_ACL_0023_SHA256
 CATALOGUE_0025_SHA256 = "64ae5dbb83bfa0fa764d667a91f09abcf023b39f3e3b032354ce1088c45135a3"
 ACL_0025_SHA256 = "a055778473726ac8321879c4c3a93d2810217a388bf70794b7ca773ada1aaf8f"
-CURRENT_PORTFOLIO_REVISION = "0029"
+CURRENT_PORTFOLIO_REVISION = "0030"
 PREFLIGHT_0025_SQL = (
     PREFLIGHT_0024_SQL.replace("version_num='0024'", "version_num='0025'")
     .replace(CATALOGUE_0024_SHA256, CATALOGUE_0025_SHA256)
@@ -676,6 +676,18 @@ PREFLIGHT_0029_SQL = (
     .replace(f"'{ACL_0028_SHA256}',", f"'{ACL_0028_SHA256}','{ACL_0029_SHA256}',")
     .replace(f"'{ACL_0028_SHA256}') AND", f"'{ACL_0028_SHA256}','{ACL_0029_SHA256}') AND")
 )
+CATALOGUE_0030_SHA256 = "84f925df948b2e10130ba0c24d44c80bd906eb1df2cad887f13093191f3507ae"
+ACL_0030_SHA256 = "1a1591710a01b629e4e7fdba674bc57e53589b9d2c8046849a4e326d0082298f"
+PREFLIGHT_0030_SQL = (
+    PREFLIGHT_0029_SQL.replace("version_num='0029'", "version_num='0030'")
+    .replace(CATALOGUE_0029_SHA256, CATALOGUE_0030_SHA256)
+    .replace(f"'{ACL_0029_SHA256}',", f"'{ACL_0029_SHA256}','{ACL_0030_SHA256}',")
+    .replace(f"'{ACL_0029_SHA256}') AND", f"'{ACL_0029_SHA256}','{ACL_0030_SHA256}') AND")
+    .replace(
+        f"='{ACL_0023_SHA256}' AND ({DEFAULT_ACL_0023_SQL})",
+        f" IN ('{ACL_0023_SHA256}','{ACL_0030_SHA256}') AND ({DEFAULT_ACL_0023_SQL})",
+    )
+)
 PORTFOLIO_PREFLIGHT_SQL = {
     "0023": PREFLIGHT_0023_SQL,
     "0024": PREFLIGHT_0024_SQL,
@@ -684,6 +696,7 @@ PORTFOLIO_PREFLIGHT_SQL = {
     "0027": PREFLIGHT_0027_SQL,
     "0028": PREFLIGHT_0028_SQL,
     "0029": PREFLIGHT_0029_SQL,
+    "0030": PREFLIGHT_0030_SQL,
 }
 CATALOGUE_TABLES = frozenset(
     {
@@ -770,5 +783,21 @@ GRANTS_0029_SQL = (
     GRANTS_0028_SQL
     + r"""
 GRANT SELECT ON public.stock_dividend_launch_policy TO birja_scheduler;
+"""
+)
+
+BOND_TABLES = frozenset({"bond_issues", "bond_input_versions", "bond_fill_facts"})
+BOND_FUNCTIONS = frozenset(
+    {
+        "check_bond_issue_identity()",
+        "reject_bond_evidence_mutation()",
+        "check_bond_fill_integrity()",
+    }
+)
+GRANTS_0030_SQL = (
+    GRANTS_0029_SQL
+    + r"""
+GRANT SELECT ON public.bond_issues,public.bond_input_versions TO birja_app;
+GRANT SELECT,INSERT ON public.bond_fill_facts TO birja_app;
 """
 )
