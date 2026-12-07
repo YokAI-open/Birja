@@ -171,8 +171,8 @@ check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
 
 **Wave 1**
 
-- [ ] [31-01-PLAN.md](phases/31-verify-recovery-and-production-trading/31-01-PLAN.md) — Define the exact 0031 snapshot and retained ledger inventory.
-- [ ] [31-02-PLAN.md](phases/31-verify-recovery-and-production-trading/31-02-PLAN.md) — Verify shared order admission and the bond scheduler's own readiness.
+- [x] [31-01-PLAN.md](phases/31-verify-recovery-and-production-trading/31-01-PLAN.md) — Define the exact 0031 snapshot and retained ledger inventory.
+- [x] [31-02-PLAN.md](phases/31-verify-recovery-and-production-trading/31-02-PLAN.md) — Verify shared order admission and the bond scheduler's own readiness.
 
 **Wave 2** *(after the corresponding Wave 1 plans)*
 
@@ -208,7 +208,7 @@ check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
 | 28. Qualify bond sources and prices | 2/2 | Complete    | 2026-12-06 |
 | 29. Trade bonds in existing portfolios | 8/8 | Complete    | 2026-12-07 |
 | 30. Settle coupons and redemption | 10/10 | Complete    | 2026-12-07 |
-| 31. Verify recovery and production trading | 0/9 | Ready to execute | — |
+| 31. Verify recovery and production trading | 2/9 | In progress | — |
 
 The roadmap is approved. All 20 v1.7 requirements map once
 in [REQUIREMENTS.md](REQUIREMENTS.md). Phases 29 and 30 use

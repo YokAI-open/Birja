@@ -3,15 +3,15 @@ gsd_state_version: 1.0
 milestone: v1.7
 milestone_name: U.S. Bond Trading
 status: executing
-stopped_at: Phase 31 planning passed independent review and is ready to execute.
-last_updated: "2026-12-07T11:58:23.863Z"
-last_activity: 2026-12-07 -- Phase 31 planning complete
+stopped_at: Phase 31 plans 01–02 passed. The separate 0031 recovery package is next.
+last_updated: "2026-12-07T12:38:44Z"
+last_activity: 2026-12-07 -- Phase 31 plans 01–02 verified
 progress:
   total_phases: 4
   completed_phases: 3
   total_plans: 29
-  completed_plans: 20
-  percent: 69
+  completed_plans: 22
+  percent: 76
 ---
 
 # Project State
@@ -27,10 +27,10 @@ validate the exact release and confirm both bond categories on the serving site.
 
 ## Current Position
 
-Phase: 31 (Verify recovery and production trading)
-Plan: 0 of 9 complete. Start with 31-01.
-Status: Ready to execute
-Last activity: 2026-12-07 -- Phase 31 planning complete
+Phase: 31 (Verify recovery and production trading) — EXECUTING
+Plan: 3 of 9 (2 plans verified)
+Status: Executing Phase 31
+Last activity: 2026-12-07 -- Phase 31 plans 01–02 verified
 
 Progress: 3 of 4 phases complete.
 
@@ -133,5 +133,5 @@ December 5. That test used the previous release. [Renewal recheck](phases/26-res
 ## Session
 
 Last Date: 2026-12-07
-Stopped at: Phase 31 planning passed independent review and is ready to execute.
-Resume file: phases/31-verify-recovery-and-production-trading/31-01-PLAN.md
+Stopped at: Phase 31 plans 01–02 passed. The separate 0031 recovery package is next.
+Resume file: phases/31-verify-recovery-and-production-trading/31-03-PLAN.md
