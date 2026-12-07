@@ -5,7 +5,6 @@ import importlib.util
 import re
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -76,12 +75,8 @@ class BondSnapshotContract(unittest.TestCase):
             backup.dump_identity_state(dump_sequence_rows([*tables, "unowned_fixture"]), "0031")
 
     def test_projection_adds_bond_rows_and_reuses_bound_launch_policy(self):
-        bootstrap = load_module(
-            "bootstrap", ROOT / "backend/app/db/portfolio_bootstrap.py",
-        )
-        with patch.object(backup, "closure_bootstrap", return_value=bootstrap):
-            legacy = backup.manifest_sql("0029")
-            successor = backup.manifest_sql("0031")
+        legacy = backup.manifest_sql("0029")
+        successor = backup.manifest_sql("0031")
         for table in bond_ddl()[0]:
             with self.subTest(table=table):
                 self.assertNotIn(f"FROM {table}", legacy)

@@ -79,3 +79,12 @@ STOCK_INVALID */
  'bound_at',to_char(bound_at,'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))
  FROM stock_dividend_launch_policy),
 DIVIDEND_LAUNCH_POLICY */
+
+/* BOND_INTEGRITY
+ 'bond_invalid',
+ (SELECT count(*) FROM coins c LEFT JOIN bond_issues i ON i.coin_id=c.id
+  WHERE (c.asset_class='bond') IS DISTINCT FROM (i.id IS NOT NULL))
+ + (SELECT count(*) FROM trades t JOIN coins c ON c.id=t.coin_id
+    LEFT JOIN bond_fill_facts f ON f.trade_id=t.id
+    WHERE (c.asset_class='bond') IS DISTINCT FROM (f.trade_id IS NOT NULL)),
+BOND_INTEGRITY */

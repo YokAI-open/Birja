@@ -81,12 +81,36 @@ def require(value):
         raise ValueError("guard")
 
 
-SUPPORTED_REVISIONS = ("0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0017", "0020", "0023", "0024", "0025", "0026", "0027", "0028", "0029")
-CLOSURE_REVISIONS = ('0023', '0024', '0025', '0026', '0027', '0028', '0029')
-CATALOG_REVISIONS = ('0025', '0026', '0027', '0028', '0029')
-CATALOG_FINANCE_REVISIONS = ('0026', '0027', '0028', '0029')
-DAILY_REVISIONS = ('0028', '0029')
+SUPPORTED_REVISIONS = ("0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0017", "0020", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0031")
+CLOSURE_REVISIONS = ('0023', '0024', '0025', '0026', '0027', '0028', '0029', '0031')
+CATALOG_REVISIONS = ('0025', '0026', '0027', '0028', '0029', '0031')
+CATALOG_FINANCE_REVISIONS = ('0026', '0027', '0028', '0029', '0031')
+DAILY_REVISIONS = ('0028', '0029', '0031')
+LAUNCH_REVISIONS = ('0029', '0031')
 LAUNCH_COLUMNS = {'stock_dividend_launch_policy': 'singleton launch_date bound_at'}
+BOND_COLUMNS = {
+    'bond_issues': 'id issue_key coin_id category issuer display_identifier active_input_version_id',
+    'bond_input_versions': (
+        'id issue_id digest source_digest terms_revision source_id source_version observed_on '
+        'model_version calendar_version policy_version published_at payload'
+    ),
+    'bond_fill_facts': (
+        'trade_id portfolio_id coin_id user_id issue_id input_version_id confirmation_digest executed_at '
+        'clean_per_100 accrued_per_100 dirty_per_100 cash_before cash_after face_before face_after '
+        'basis_before basis_after'
+    ),
+    'bond_contract_reviews': (
+        'id issue_id terms_revision schedule_fingerprint source_id source_version source_digest '
+        'review_scope verified_at valid_until payload evidence'
+    ),
+    'bond_contract_heads': 'issue_id review_id hold_review_id hold_reason changed_at',
+    'bond_obligations': 'id issue_id review_id kind nominal_on due_on cutoff_at payable_at coupon_percent',
+    'bond_payment_receipts': (
+        'id obligation_id issue_id review_id portfolio_id user_id kind effective_on recorded_at cutoff_fill_id '
+        'credited_face amount cash_before cash_after face_before face_after basis_before basis_after'
+    ),
+}
+BOND_IDENTITY_TABLES = tuple(table for table, columns in BOND_COLUMNS.items() if columns.startswith('id '))
 DAILY_COLUMNS = {
     'portfolio_daily_values': 'id portfolio_id user_id utc_day captured_at starting_cash total_value valuation_complete',
 }
@@ -609,6 +633,9 @@ def validate_resolution_authority(authority, revision='0012'):
 def identity_tables(revision):
     if revision in ('0015', '0016', '0018', '0019', '0021', '0022'):
         raise ValueError('migration_only')
+    require(revision in SUPPORTED_REVISIONS)
+    if revision == '0031':
+        return sorted([*identity_tables('0029'), *BOND_IDENTITY_TABLES])
     if revision in DAILY_REVISIONS:
         return sorted([*identity_tables('0027'), *DAILY_COLUMNS])
     if revision in CATALOG_FINANCE_REVISIONS:
@@ -660,8 +687,10 @@ def contract_columns(revision):
         columns.update({table: set(value.split()) for table, value in CATALOG_FINANCE_COLUMNS.items()})
         if revision in DAILY_REVISIONS:
             columns.update({table: set(value.split()) for table, value in DAILY_COLUMNS.items()})
-        if revision == '0029':
+        if revision in LAUNCH_REVISIONS:
             columns.update({table: set(value.split()) for table, value in LAUNCH_COLUMNS.items()})
+        if revision == '0031':
+            columns.update({table: set(value.split()) for table, value in BOND_COLUMNS.items()})
         return columns
     if revision == '0025':
         columns = contract_columns('0024')
@@ -1334,6 +1363,36 @@ DIVIDEND_LAUNCH_SCHEMA_SHA256 = 'e7f2b2167e24ba064c83f8f369254482fc5106e3d5b7587
 DIVIDEND_LAUNCH_AUTHORITY_SHA256 = 'e50990d7b40fe7ae44093af499edbedcdd175ae4a5c5be8344e7adfebfdabd7c'
 DIVIDEND_LAUNCH_QUARANTINE_AUTHORITY_SHA256 = '9f815d80b697e59adaaaa0093f7a694b66062ffae0399eec0d9f70d4fa06d24f'
 
+# New revision authority extends the finite launch profile. Package v10
+# still requires its original exact bytes.
+BOND_SOURCE_SHA256 = {
+    **DIVIDEND_LAUNCH_SOURCE_SHA256,
+    'backend/alembic/sql/0030_bond_trading.sql': 'c030baa469c50f1c0fbc914e9f14e7f1fd472feaf9a9b9fabf9cd3212b25baec',
+    'backend/alembic/sql/0031_bond_payments.sql': 'bb751b4c516aac23683ed9cecefe9953470ab75c5c914527d9f772262ea8fc9d',
+    'backend/alembic/versions/0030_bond_trading.py': 'c33ab3e50dca21e5fd6ffc9a17b4136645ba05f334ed06f5742c462a59b340e3',
+    'backend/alembic/versions/0031_bond_payments.py': 'e990ff6d8b022af693e984aa1a0596bee4ffcde350f71316c11e5899990321cb',
+    'backend/app/db/dev_bootstrap.py': 'c1b101fc17bc77201051833d6871769c6ca2eb859e654b6ad67a320517c52920',
+    'backend/app/db/portfolio_bootstrap.py': 'f2f45091d74f07f5815fa8e2367f0aa3e4a2e845063c420de146a055805db70e',
+    'backend/app/db/portfolio_migrate.py': '0fecf27240a8d16ad307ef0fa8d98e3e5c64bb2b0d2eaa8a3c50e48f87a9e867',
+    'backend/app/db/schema_contract.py': '1634d66f2717a5999c4cc780ed60ec816302a61873184d5d0ffd9fc0945b9209',
+    'backend/app/models/__init__.py': 'fcf6877c47a66144f6d0f6792c8874f7effef363fe2df6be732cf84ac40d0ad5',
+    'backend/app/models/bond.py': '74509d3d1c8eff95883fcd4ea34d3b6e6b07294b0cb47acf6afe5874aacb800d',
+    'backend/app/models/bond_payment.py': 'a6ab70bbc575d2411e1beb5c425b7f1c60a99b7fdca39a45adb19caecfc5013f',
+    'backend/app/models/price.py': 'd89e9e84c8ca62acdd809f526da27eda19655ebd1e39c16a22577bccb5c9b9ce',
+    'backend/app/services/bond_authority.py': 'e35c69cc6163b8ddc41423476ae49b19cc88925b69503b613e3b83a20dc83f12',
+    'backend/app/services/bond_markets.py': '2ba9b1d95d0e9fbfa5b45606837af27fd9b72fecf83ec69b3ef57dc662e687c4',
+    'backend/app/services/bond_payment_rules.py': '60fcd9ba3f7a0010efeb13146703e0de385445c52d8d7d7a121217a4b5ef72d9',
+    'backend/app/services/bond_qualification.py': '463be05dafd651b2c85cee985c558a31d112b5d87a80a2bc22f577b9f3ccdc0c',
+    'backend/app/services/bond_trade_math.py': 'ec7ddd438aeb8c3384a9cc8dfe4a8c11d4513b384ec606c32ef1053dccd1d2e6',
+    'backend/app/services/bond_trading.py': '51f5799dc5f19bca5f915fe1b2ed710fd6c496682fbbd69143ae6b1a15c1be83',
+    'backend/app/tasks/bond_payments.py': '3520e72c8e9ee1fefe947f5c3a12882013ff619c305d7dc39846a842976135f8',
+    'backend/app/tasks/bond_publish.py': 'f8b7b2b3000e370ee6d05876b38c9edcdf4a48135a315231227731e5d99c47c1',
+    'backend/app/tasks/bond_qualification.py': 'e691bb94b0e77f0093e2efc71d796b50141154f3023097d70092c383fdc4421d',
+    'backend/app/tasks/scheduler.py': '3ab2919b896642b3b743591a80a2f0ea8092b0c0bc79e71acf1ec83dcdcbcc74',
+    'backend/app/tasks/stock_dividend_activation.py': '280df98520edb3c0bf8adba631dd087c6bc422de01fa747826bda32cb9756ef5',
+    'deploy/db/bootstrap-roles.sql': 'f20ec71ba5d1774ee3d966d8027c3f92b7d051b14bad491e0ca5856a6cab4d76',
+}
+
 CLOSURE_CATALOGUE_SHA256 = '59aeeee9428fac73f96143cc8afdd77e3b6a8f81b30ed37b752666579d69a66e'
 CLOSURE_SCHEMA_SHA256 = '64dc79e1add352d2cb53486ff2f1cce86d40e9540ad25a980c6dc07003da7d4e'
 CLOSURE_AUTHORITY_SHA256 = '62e3776654a98a62bf605355e209884b32ff1247fec463d6b923f48a76f42492'
@@ -1347,7 +1406,7 @@ def require_closure_source(root=None, *, revision='0023', allow_successor=True):
     require(revision in CLOSURE_REVISIONS)
     profiles = ((CLOSURE_SOURCE_SHA256,), (REPORTED_HALT_SOURCE_SHA256,), (CATALOG_SOURCE_SHA256,),
                 (CATALOG_FINANCE_SOURCE_SHA256,), (CATALOG_NYSE_SOURCE_SHA256,),
-                DAILY_VALUE_SOURCE_PROFILES, (DIVIDEND_LAUNCH_SOURCE_SHA256,))
+                DAILY_VALUE_SOURCE_PROFILES, (DIVIDEND_LAUNCH_SOURCE_SHA256,), (BOND_SOURCE_SHA256,))
     index = CLOSURE_REVISIONS.index(revision)
     profiles = profiles[index:] if allow_successor else profiles[index:index + 1]
 
@@ -1380,8 +1439,11 @@ def closure_manifest_sql(revision='0023'):
     if revision in DAILY_REVISIONS:
         identities = {**identities, **DAILY_COLUMNS}
     tables = {**identities, **CATALOG_FINANCE_COLUMNS} if revision in CATALOG_FINANCE_REVISIONS else identities
-    if revision == '0029':
+    if revision in LAUNCH_REVISIONS:
         tables = {**tables, **LAUNCH_COLUMNS}
+    if revision == '0031':
+        identities = {**identities, **{table: BOND_COLUMNS[table] for table in BOND_IDENTITY_TABLES}}
+        tables = {**tables, **BOND_COLUMNS}
     timestamp_columns = {
         'closed_at', 'recorded_at', 'reviewed_at', 'valid_until', 'revoked_at',
         'verified_at', 'published_at', 'evidence_at', 'provider_verified_at',
@@ -1395,14 +1457,18 @@ def closure_manifest_sql(revision='0023'):
         })
     if revision in DAILY_REVISIONS:
         timestamp_columns.add('captured_at')
-    if revision == '0029':
+    date_columns = {'utc_day', 'launch_date'}
+    if revision in LAUNCH_REVISIONS:
         timestamp_columns.add('bound_at')
+    if revision == '0031':
+        timestamp_columns.update({'executed_at', 'changed_at', 'cutoff_at', 'payable_at'})
+        date_columns.update({'observed_on', 'nominal_on', 'due_on', 'effective_on'})
     rows = []
     for table, fields in tables.items():
         columns = fields.split()
         values = ["to_char("+c+",'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')"
                   if c in timestamp_columns else "to_char("+c+",'YYYY-MM-DD')"
-                  if c in {'utc_day', 'launch_date'} else c+'::text' for c in columns]
+                  if c in date_columns else c+'::text' for c in columns]
         key = 'singleton::integer' if table in LAUNCH_COLUMNS else columns[0]
         rows.append(" UNION ALL SELECT '"+table+"',"+key+",json_build_array("+','.join(values)+")::text FROM "+table)
     query = query.replace('\n), names(name) AS (', '\n'+'\n'.join(rows)+'\n), names(name) AS (')
@@ -1463,9 +1529,17 @@ def closure_manifest_sql(revision='0023'):
  'terminal',(SELECT count(*) FROM portfolio_daily_values v JOIN accounts a ON a.id=v.portfolio_id
              WHERE a.closed_at IS NOT NULL)),
 """
-    if revision == '0029':
+    if revision in LAUNCH_REVISIONS:
         source = (HERE / 'backup-manifest.sql').read_text()
         fields += source.split('/* DIVIDEND_LAUNCH_POLICY\n', 1)[1].split('\nDIVIDEND_LAUNCH_POLICY */', 1)[0] + '\n'
+    if revision == '0031':
+        # Preserve the predecessor stock checks while admitting the new coin class.
+        original_assets = "asset_class NOT IN ('crypto','stock')"
+        original_pair = "(asset_class='stock' AND kraken_pair IS NOT NULL)"
+        require(query.count(original_assets) == query.count(original_pair) == 1)
+        query = query.replace(original_assets, "asset_class NOT IN ('crypto','stock','bond')")
+        query = query.replace(original_pair, "(asset_class IN ('stock','bond') AND kraken_pair IS NOT NULL)")
+        fields += source.split('/* BOND_INTEGRITY\n', 1)[1].split('\nBOND_INTEGRITY */', 1)[0] + '\n'
     return query.replace(" 'schema',json_build_object(", fields+" 'schema',json_build_object(")
 
 
