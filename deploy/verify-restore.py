@@ -1372,21 +1372,14 @@ def verify(dc, manifest, *, quarantined=True):
     actual = canonical(dc)
     if manifest['revision'] in ('0017', '0020', *CLOSURE_REVISIONS):
         contract.validate_manifest(actual, quarantined=quarantined)
-        keys = ['tables','financial','revision','schema','portfolio_state','identity_state']
-        if manifest['revision'] == '0020':
-            keys += ['management_state']
-        elif manifest['revision'] in CLOSURE_REVISIONS:
-            keys += ['management_state', 'closure_state', 'stock_invalid']
-        if manifest['revision'] in CATALOG_REVISIONS:
-            keys.append('catalog_active_generation')
-        if manifest['revision'] in CATALOG_FINANCE_REVISIONS:
-            keys.append('catalog_finance_invalid')
-        if manifest['revision'] in DAILY_REVISIONS:
-            keys.append('daily_value_state')
-        if manifest['revision'] == '0029':
-            keys.append('dividend_launch_policy')
-        for key in keys:
-            require(actual[key] == manifest[key])
+        if manifest['revision'] in CLOSURE_REVISIONS:
+            closure_evidence_matches(actual, manifest)
+        else:
+            keys = ['tables','financial','revision','schema','portfolio_state','identity_state']
+            if manifest['revision'] == '0020':
+                keys.append('management_state')
+            for key in keys:
+                require(actual[key] == manifest[key])
         for table in contract.identity_tables(manifest['revision']):
             # Fixed identifiers only; never execute a manifest-provided name.
             require(sql(dc, "SELECT last_value + CASE WHEN is_called THEN 1 ELSE 0 END > "
@@ -1683,18 +1676,20 @@ def restore_management_authority(dc):
 
 def closure_evidence_matches(actual, expected):
     """Compare immutable source evidence, never a reconstructed expectation."""
+    revision = expected['revision']
     for key in ('tables', 'identity_state', 'financial', 'schema', 'revision',
                 'portfolio_state', 'management_state', 'closure_state', 'stock_invalid'):
         require(actual[key] == expected[key])
-    if expected['revision'] in CATALOG_REVISIONS:
+    if revision in CATALOG_REVISIONS:
         require(actual['catalog_active_generation'] == expected['catalog_active_generation'])
-    if expected['revision'] in CATALOG_FINANCE_REVISIONS:
+    if revision in CATALOG_FINANCE_REVISIONS:
         require(actual['catalog_finance_invalid'] == expected['catalog_finance_invalid'])
-
-    if expected['revision'] in DAILY_REVISIONS:
+    if revision in DAILY_REVISIONS:
         require(actual['daily_value_state'] == expected['daily_value_state'])
-    if expected['revision'] == '0029':
+    if revision in LAUNCH_REVISIONS:
         require(actual['dividend_launch_policy'] == expected['dividend_launch_policy'])
+    if revision == '0031':
+        require(actual['bond_invalid'] == expected['bond_invalid'])
 
 
 def restore_closure_authority(dc, manifest):
@@ -1702,7 +1697,7 @@ def restore_closure_authority(dc, manifest):
     revision = manifest['revision']
     require(revision in CLOSURE_REVISIONS)
     closure_source(revision=revision, allow_successor=True)
-    contract = recovery_contract()
+    contract = recovery_contract(revision)
     contract.validate_manifest(manifest)
     bootstrap = contract.closure_bootstrap(revision)
     preflight = getattr(bootstrap, 'PREFLIGHT_' + revision + '_SQL')
@@ -1714,7 +1709,7 @@ def restore_closure_authority(dc, manifest):
     privilege_query = "SELECT coalesce(json_agg(v ORDER BY v::text),'[]'::json) FROM ("
     grants = json.loads(sql(dc, privilege_query + bootstrap.ACL_SQL.split('FROM (', 1)[1]))
     signatures = {r['signature'] for r in manifest['portfolio_authority']['functions']}
-    expected_functions = {'0026': 26, '0027': 26, '0028': 28, '0029': 31}.get(revision, 21)
+    expected_functions = {'0026': 26, '0027': 26, '0028': 28, '0029': 31, '0031': 39}.get(revision, 21)
     require(len(signatures) == expected_functions)
     require(all(row in [['routine', signature, 'PUBLIC', 'EXECUTE', False]
                         for signature in signatures] for row in grants))
@@ -1739,7 +1734,9 @@ def restore_closure_authority(dc, manifest):
     quarantined = canonical(dc)
     contract.validate_manifest(quarantined, quarantined=True)
     closure_evidence_matches(quarantined, manifest)
-    if revision == '0029':
+    if revision == '0031':
+        grants_sql = bootstrap.GRANTS_0031_SQL
+    elif revision == '0029':
         grants_sql = bootstrap.GRANTS_0029_SQL
     elif revision == '0028':
         grants_sql = bootstrap.GRANTS_0028_SQL
