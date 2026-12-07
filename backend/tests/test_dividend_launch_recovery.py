@@ -1,5 +1,6 @@
 """Verify a 0029 dividend snapshot and restricted replay on an owned PostgreSQL clone."""
 
+import asyncio
 import hashlib
 import importlib.util
 import json
@@ -9,6 +10,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -31,6 +33,8 @@ from tests.dividend_fixtures import (
     dividend_case as dividend_case,
 )
 from tests.guard import dividend_replay_stack
+from tests.portfolio_fixtures import reset_disposable_schema, restore_current_test_schema
+from tests.test_migrations import run_test_migration
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -95,7 +99,19 @@ def recovery_tooling():
     return tooling
 
 
+@pytest_asyncio.fixture
+async def retained_dividend_replay_schema(engine, migrated):
+    """Keep the original v10 archive test on its real 0029 predecessor."""
+    await reset_disposable_schema(engine)
+    try:
+        await asyncio.to_thread(run_test_migration, "0029")
+        yield
+    finally:
+        await restore_current_test_schema(engine)
+
+
 async def test_restored_dividend_policy_original_and_correction_replay(
+    retained_dividend_replay_schema,
     dividend_case,
     tmp_path,
     monkeypatch,

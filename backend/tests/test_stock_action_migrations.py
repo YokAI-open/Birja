@@ -16,6 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from tests.guard import recovery_postgres_exec
 from tests.stock_action_fixtures import install_current_runtime_roles
 from tests.test_migrations import EXPECTED_HEAD, _versions, retained_migration_db
 from tests.test_stock_migrations import _financial_snapshot, migrate
@@ -677,18 +678,24 @@ async def retained_bootstrap(*, script=None):
     root = await asyncio.to_thread(lambda: Path(__file__).resolve().parents[2])
     script = script if script is not None else await retained_bootstrap_source()
     password = make_url(test_migration_url()).password
+    prefix = await asyncio.to_thread(recovery_postgres_exec)
     result = await asyncio.to_thread(
         subprocess.run,
-        [
-            "docker",
-            "compose",
-            "--env-file",
-            "/dev/null",
-            "-f",
-            str(root / "docker-compose.test.yml"),
-            "exec",
-            "-T",
-            "postgres",
+        (
+            prefix
+            or [
+                "docker",
+                "compose",
+                "--env-file",
+                "/dev/null",
+                "-f",
+                str(root / "docker-compose.test.yml"),
+                "exec",
+                "-T",
+                "postgres",
+            ]
+        )
+        + [
             "psql",
             "-U",
             "birja_test",
@@ -738,18 +745,24 @@ async def test_fresh_bootstrap_grants_match_upgrade_without_repair(
     script = script.rsplit("COMMIT;", 1)[0] + matrix + ";\nROLLBACK;\n"
     docker = shutil.which("docker")
     assert docker is not None
+    prefix = await asyncio.to_thread(recovery_postgres_exec)
     result = await asyncio.to_thread(
         subprocess.run,
-        [
-            docker,
-            "compose",
-            "--env-file",
-            "/dev/null",
-            "-f",
-            str(root / "docker-compose.test.yml"),
-            "exec",
-            "-T",
-            "postgres",
+        (
+            prefix
+            or [
+                docker,
+                "compose",
+                "--env-file",
+                "/dev/null",
+                "-f",
+                str(root / "docker-compose.test.yml"),
+                "exec",
+                "-T",
+                "postgres",
+            ]
+        )
+        + [
             "psql",
             "-U",
             "birja_test",
@@ -1080,6 +1093,9 @@ async def test_failed_restricted_upgrade_can_retry_exact_concurrent_index(
         await conn.execute(text("ALTER TABLE trades OWNER TO birja_action_retry_migrator"))
         await conn.execute(text("ALTER TABLE stock_quotes OWNER TO birja_action_retry_migrator"))
     root = await asyncio.to_thread(lambda: Path(__file__).resolve().parents[1])
+    retry_url = engine.url.set(
+        username="birja_action_retry_migrator", password="test-only-retry"
+    ).render_as_string(hide_password=False)
 
     async def restricted_upgrade() -> tuple[int, str]:
         proc = await asyncio.create_subprocess_exec(
@@ -1090,8 +1106,8 @@ async def test_failed_restricted_upgrade_can_retry_exact_concurrent_index(
             env={
                 "PATH": os.defpath,
                 "ENV": "test",
-                "DATABASE_URL": "postgresql+asyncpg://birja_action_retry_migrator:test-only-retry@127.0.0.1:55432/birja_test",
-                "REDIS_URL": "redis://:test@127.0.0.1:56379/0",
+                "DATABASE_URL": retry_url,
+                "REDIS_URL": os.environ["REDIS_URL"],
                 "OTP_HMAC_SECRET": "test-only-otp-secret-not-for-prod-000000",
                 "JWT_SECRET": "test-only-jwt-secret-not-for-prod-000000",
                 "ALPACA_API_KEY": "",

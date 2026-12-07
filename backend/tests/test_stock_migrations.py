@@ -154,7 +154,7 @@ async def test_populated_0008_preserves_exact_financial_identity(
     [
         ("crypto", None),  # crypto requires Kraken mapping
         ("stock", "BADUSD"),  # stock must not acquire a Kraken mapping
-        ("bond", None),
+        ("bond", "BADUSD"),  # bond must not acquire either asset's provider mapping
     ],
 )
 async def test_invalid_asset_discriminator_refused(
