@@ -33,9 +33,9 @@ class BondContractReview(Base):
             name="digests",
         ),
         CheckConstraint(
-            "length(btrim(source_id)) BETWEEN 1 AND 128 "
-            "AND length(btrim(source_version)) BETWEEN 1 AND 128 "
-            "AND length(btrim(review_scope)) BETWEEN 1 AND 128",
+            "length(btrim(source_id)) >= 1 AND length(btrim(source_id)) <= 128 "
+            "AND length(btrim(source_version)) >= 1 AND length(btrim(source_version)) <= 128 "
+            "AND length(btrim(review_scope)) >= 1 AND length(btrim(review_scope)) <= 128",
             name="source",
         ),
         CheckConstraint(

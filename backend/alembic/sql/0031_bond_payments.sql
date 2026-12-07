@@ -19,8 +19,9 @@ CREATE TABLE public.bond_contract_reviews (
        terms_revision ~ '^[0-9a-f]{64}$' AND schedule_fingerprint ~ '^[0-9a-f]{64}$'
        AND source_digest ~ '^[0-9a-f]{64}$'),
     CONSTRAINT ck_bond_contract_reviews_source CHECK (
-       length(btrim(source_id)) BETWEEN 1 AND 128 AND length(btrim(source_version)) BETWEEN 1 AND 128
-       AND length(btrim(review_scope)) BETWEEN 1 AND 128),
+       length(btrim(source_id)) >= 1 AND length(btrim(source_id)) <= 128
+       AND length(btrim(source_version)) >= 1 AND length(btrim(source_version)) <= 128
+       AND length(btrim(review_scope)) >= 1 AND length(btrim(review_scope)) <= 128),
     CONSTRAINT ck_bond_contract_reviews_validity CHECK (
        isfinite(verified_at) AND isfinite(valid_until) AND verified_at < valid_until),
     CONSTRAINT ck_bond_contract_reviews_objects CHECK (

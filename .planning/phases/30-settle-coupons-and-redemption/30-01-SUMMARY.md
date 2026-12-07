@@ -58,7 +58,7 @@ completed: 2026-12-07
 - `bond_payment` admits exact 0031. Application and scheduler roles read payment facts and use projection. Only the scheduler gets candidate selection and settlement calls. The scheduler uses read-only bond issues and inputs for daily marks. Publication continues through the authenticated migrator operator path. No new scheduler balance or holding grants are needed.
 - Fixture handoff. Bind the synthetic reviewed contract and due/cutoff dates to the guarded PostgreSQL instance's real `clock_timestamp()`. Use separate ordinary quote and order-time fixtures. The 0031 routine has no clock parameter or test branch. Keep the approved real-date holiday and maturity examples in pure schedule tests.
 
-## Verified fingerprints
+## Fingerprints measured at Plan 01 completion
 
 | Evidence | SHA-256 |
 | --- | --- |
@@ -69,6 +69,22 @@ completed: 2026-12-07
 | Bootstrap ACL after fresh migration | `6dfc328bda8577360c8a2994cd5c1c00bd1cae1cbd542be6c1b3a0f3c4f71d76` |
 | Bootstrap ACL after populated 0030 runtime | `1a1591710a01b629e4e7fdba674bc57e53589b9d2c8046849a4e326d0082298f` |
 | Effective default ACL | `4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945` |
+
+### Current 0031 fingerprints after the logical restore check
+
+Plan 30-04 showed that PostgreSQL rewrote the nested `BETWEEN` expressions
+in `ck_bond_contract_reviews_source` during logical restore. The same six
+bounds now use explicit comparisons in one conjunction. The current schema
+has the same catalogue fingerprint when migrated from scratch, upgraded
+from populated 0030, or restored into a separate test database. Field
+bounds, routine bodies, predecessor fingerprints and ACL values are
+preserved. See [Plan 30-04](30-04-SUMMARY.md).
+
+| Evidence | Current SHA-256 |
+| --- | --- |
+| Revision source | `e990ff6d8b022af693e984aa1a0596bee4ffcde350f71316c11e5899990321cb` |
+| Migration SQL | `bb751b4c516aac23683ed9cecefe9953470ab75c5c914527d9f772262ea8fc9d` |
+| 0031 catalogue | `fa810f30547da86f6c1aea81f058644cb47cd7c7310411cc5191b3bff9849b5c` |
 
 ## Verification
 
