@@ -3,15 +3,15 @@ gsd_state_version: 1.0
 milestone: v1.7
 milestone_name: U.S. Bond Trading
 status: executing
-stopped_at: Phase 30 planning verified — ready to execute 10 plans
-last_updated: "2026-12-07T07:02:20.724Z"
-last_activity: 2026-12-07 -- Phase 30 planning complete
+stopped_at: Phase 30 plans 01–06 passed scoped PostgreSQL verification. Frontend integration is next.
+last_updated: "2026-12-07T09:16:36Z"
+last_activity: 2026-12-07 -- Phase 30 plans 01–06 verified
 progress:
   total_phases: 4
   completed_phases: 2
   total_plans: 20
-  completed_plans: 10
-  percent: 50
+  completed_plans: 16
+  percent: 80
 ---
 
 # Project State
@@ -27,10 +27,10 @@ History using the verified Phase 29 shared ledger and retained fill facts.
 
 ## Current Position
 
-Phase: 30 — Settle coupons and redemption
-Plan: 0 of 10 complete. Start with 30-01.
-Status: Ready to execute
-Last activity: 2026-12-07 -- Phase 30 planning complete
+Phase: 30 (Settle coupons and redemption) — EXECUTING
+Plan: 7 of 10 (6 plans verified)
+Status: Executing Phase 30
+Last activity: 2026-12-07 -- Phase 30 plans 01–06 verified
 
 Progress: 2 of 4 phases complete.
 
@@ -124,5 +124,5 @@ December 5. That test used the previous release. [Renewal recheck](phases/26-res
 ## Session
 
 Last Date: 2026-12-07
-Stopped at: Phase 30 plans passed independent review and are ready to execute.
-Resume file: phases/30-settle-coupons-and-redemption/30-01-PLAN.md
+Stopped at: Phase 30 plans 01–06 passed scoped PostgreSQL verification. Frontend integration is next.
+Resume file: phases/30-settle-coupons-and-redemption/30-07-PLAN.md

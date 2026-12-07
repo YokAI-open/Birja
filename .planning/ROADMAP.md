@@ -122,18 +122,18 @@ check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
 
 **Wave 1**
 
-- [ ] [30-01-PLAN.md](phases/30-settle-coupons-and-redemption/30-01-PLAN.md) — Add schema 0031 and restricted coupon and principal posting.
+- [x] [30-01-PLAN.md](phases/30-settle-coupons-and-redemption/30-01-PLAN.md) — Add schema 0031 and restricted coupon and principal posting.
 
 **Wave 2** *(after Wave 1)*
 
-- [ ] [30-02-PLAN.md](phases/30-settle-coupons-and-redemption/30-02-PLAN.md) — Keep existing operations and tests working on 0031.
-- [ ] [30-03-PLAN.md](phases/30-settle-coupons-and-redemption/30-03-PLAN.md) — Publish reviewed contract terms separately from prices and retain unresolved holds.
+- [x] [30-02-PLAN.md](phases/30-settle-coupons-and-redemption/30-02-PLAN.md) — Keep existing operations and tests working on 0031.
+- [x] [30-03-PLAN.md](phases/30-settle-coupons-and-redemption/30-03-PLAN.md) — Publish reviewed contract terms separately from prices and retain unresolved holds.
 
 **Wave 3** *(after the reviewed terms plan)*
 
-- [ ] [30-04-PLAN.md](phases/30-settle-coupons-and-redemption/30-04-PLAN.md) — Schedule due payments and prove durable replay.
-- [ ] [30-05-PLAN.md](phases/30-settle-coupons-and-redemption/30-05-PLAN.md) — Calculate owned bond values, unpaid cash and new daily observations.
-- [ ] [30-06-PLAN.md](phases/30-settle-coupons-and-redemption/30-06-PLAN.md) — Add scoped bond activity to v2 History and preserve paging.
+- [x] [30-04-PLAN.md](phases/30-settle-coupons-and-redemption/30-04-PLAN.md) — Schedule due payments and prove durable replay.
+- [x] [30-05-PLAN.md](phases/30-settle-coupons-and-redemption/30-05-PLAN.md) — Calculate owned bond values, unpaid cash and new daily observations.
+- [x] [30-06-PLAN.md](phases/30-settle-coupons-and-redemption/30-06-PLAN.md) — Add scoped bond activity to v2 History and preserve paging.
 
 **Wave 4** *(after the corresponding Wave 3 plans)*
 
@@ -175,7 +175,7 @@ check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
 |---|---|---|---|
 | 28. Qualify bond sources and prices | 2/2 | Complete    | 2026-12-06 |
 | 29. Trade bonds in existing portfolios | 8/8 | Complete    | 2026-12-07 |
-| 30. Settle coupons and redemption | 0/10 | Ready to execute | — |
+| 30. Settle coupons and redemption | 6/10 | In progress | — |
 | 31. Verify recovery and production trading | 0/TBD | Not started | — |
 
 The roadmap is approved. All 20 v1.7 requirements map once
