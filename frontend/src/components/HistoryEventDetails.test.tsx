@@ -2,7 +2,12 @@ import { expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderWithClient } from "@/test/render";
-import type { EventDividend, EventDividendCorrection } from "@/api/eventHistory";
+import type {
+  EventBondCoupon,
+  EventBondTrade,
+  EventDividend,
+  EventDividendCorrection,
+} from "@/api/eventHistory";
 import { HistoryEventCash, HistoryEventDetails, HistoryEventTitle } from "./HistoryEventDetails";
 import type { PortfolioTarget } from "@/hooks/usePortfolioTarget";
 
@@ -51,6 +56,52 @@ const held: EventDividendCorrection = {
   terms: null,
   original,
 };
+it("shows bond nominal and only the applicable settlement or locked price details", () => {
+  const facts = {
+    asset_type: "bond",
+    issue_key: "corporate-us665859ay02",
+    name: "Northern Trust",
+    symbol: "US665859AY02",
+    face: "2000",
+    recorded_at: "2030-11-19T15:00:00.000000Z",
+    effective_on: "2030-11-19",
+  } as const;
+  const coupon: EventBondCoupon = {
+    ...facts,
+    kind: "coupon",
+    id: "coupon:2",
+    cash_delta: "41.50",
+    coupon_percent: "4.150",
+  };
+  const trade: EventBondTrade = {
+    ...facts,
+    kind: "bond_trade",
+    id: "bond_trade:3",
+    side: "sell",
+    cash_delta: "1918.15",
+    filled_at: facts.recorded_at,
+    price: {
+      price_kind: "modeled",
+      model_version: "corporate_hqm_spot_v1",
+      clean_per_100: "94.9075",
+      accrued_per_100: "1",
+      dirty_per_100: "95.9075",
+      source_id: "treasury_hqm_eom",
+      source_version: "curve-2030-10",
+      observed_on: "2030-10-31",
+    },
+  };
+  const { rerender } = render(<HistoryEventDetails item={coupon} target={target} />);
+  expect(screen.getByText("$2,000.00")).toBeVisible();
+  expect(screen.getByText("4.15%")).toBeVisible();
+  expect(screen.queryByText("Model price per $100 face")).not.toBeInTheDocument();
+  rerender(<HistoryEventDetails item={trade} target={target} />);
+  expect(screen.getByText("$95.91")).toBeVisible();
+  expect(screen.getByText("Model price per $100 face")).toBeVisible();
+  expect(screen.getByText("$95.91")).toHaveAttribute("title", "95.9075 USD per $100 face");
+  expect(screen.queryByText("4.15%")).not.toBeInTheDocument();
+});
+
 it("shows an uncertain correction without inventing a cash credit or revised terms", () => {
   renderWithClient(<HistoryEventDetails item={held} target={target} />);
   expect(
