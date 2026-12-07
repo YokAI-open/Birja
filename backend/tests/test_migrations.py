@@ -25,7 +25,7 @@ from app.db.base import Base
 from tests.helpers import unique_email
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
-EXPECTED_HEAD = "0030"
+EXPECTED_HEAD = "0031"
 
 # Fixed application inventory: never REASSIGN OWNED or transfer arbitrary objects.
 MIGRATION_TABLES = frozenset(
@@ -438,6 +438,7 @@ async def install_runtime_grants_for_revision(conn, revision: str) -> None:
         GRANTS_0028_SQL,
         GRANTS_0029_SQL,
         GRANTS_0030_SQL,
+        GRANTS_0031_SQL,
         PORTFOLIO_PREFLIGHT_SQL,
     )
 
@@ -450,6 +451,7 @@ async def install_runtime_grants_for_revision(conn, revision: str) -> None:
         "0028": GRANTS_0028_SQL,
         "0029": GRANTS_0029_SQL,
         "0030": GRANTS_0030_SQL,
+        "0031": GRANTS_0031_SQL,
     }[revision]
     await conn.execute(text(PORTFOLIO_PREFLIGHT_SQL[revision]))
     # The grant contract includes a dollar-quoted block.
@@ -565,12 +567,12 @@ async def test_catalog_upgrade_preserves_0024_and_guards_retained_evidence(
 
 
 async def test_current_fixture_installs_exact_restricted_authority(engine, migrated) -> None:
-    from app.db.portfolio_bootstrap import ACL_0030_SHA256, ACL_SQL
+    from app.db.portfolio_bootstrap import ACL_0031_SHA256, ACL_SQL
     from app.db.schema_contract import require_schema
 
     async with engine.connect() as conn:
         assert await require_schema(conn) == EXPECTED_HEAD
-        assert (await conn.execute(text(ACL_SQL))).scalar_one() == ACL_0030_SHA256
+        assert (await conn.execute(text(ACL_SQL))).scalar_one() == ACL_0031_SHA256
         roles = (
             await conn.execute(
                 text("""SELECT rolname,rolcanlogin,rolinherit,rolsuper,

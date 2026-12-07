@@ -116,7 +116,8 @@ class BondObligation(Base):
         ),
         CheckConstraint(
             "isfinite(nominal_on) AND isfinite(due_on) AND due_on >= nominal_on "
-            "AND isfinite(cutoff_at) AND isfinite(payable_at) AND cutoff_at <= payable_at",
+            "AND isfinite(cutoff_at) AND isfinite(payable_at) AND cutoff_at <= payable_at "
+            "AND (payable_at AT TIME ZONE 'America/New_York')::date = due_on",
             name="dates",
         ),
         CheckConstraint(

@@ -2,12 +2,24 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import insert, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
+from app.db.portfolio_bootstrap import (
+    ACL_0029_SHA256,
+    ACL_0030_SHA256,
+    ACL_0031_FROM_0030_SHA256,
+    ACL_0031_SHA256,
+    ACL_SQL,
+    CATALOGUE_0023_SQL,
+    CATALOGUE_0031_SHA256,
+)
+from app.db.portfolio_migrate import require_migrator
+from app.db.schema_contract import SchemaAdmissionError, require_schema
 from app.models.bond import BondFillFacts, BondInputVersion
 from app.models.bond_payment import BondContractHead, BondContractReview, BondObligation
 from app.models.trade import Holding, Trade
@@ -18,8 +30,12 @@ from tests.portfolio_fixtures import (
     seed_portfolio_world,
 )
 from tests.test_bond_schema import _seed_input
+from tests.test_migrations import (
+    install_runtime_grants_for_revision,
+    run_test_migration,
+    test_migration_url,
+)
 from tests.test_migrations import retained_migration_db as retained_migration_db
-from tests.test_migrations import run_test_migration, test_migration_url
 
 
 async def _review(conn: AsyncConnection, issue_id: int, now: datetime) -> int:
@@ -51,8 +67,8 @@ async def _obligation(
         issue_id=issue_id,
         review_id=review_id,
         kind="coupon",
-        nominal_on=payable_at.date(),
-        due_on=payable_at.date(),
+        nominal_on=payable_at.astimezone(ZoneInfo("America/New_York")).date(),
+        due_on=payable_at.astimezone(ZoneInfo("America/New_York")).date(),
         cutoff_at=payable_at - timedelta(days=1),
         payable_at=payable_at,
         coupon_percent=Decimal("4.25"),
@@ -430,12 +446,138 @@ async def test_apply_co_due_atomic_and_concurrent_prior_receipts(
             assert (
                 await conn.execute(
                     text(
-                        "SELECT status FROM public.bond_payment_entitlements(ARRAY[:portfolio]::bigint[],"
+                        "SELECT status FROM public.bond_payment_entitlements("
+                        "ARRAY[:portfolio]::bigint[],"
                         "statement_timestamp())"
                     ),
                     {"portfolio": world.first},
                 )
             ).all() == []
         assert await apply() == [("replayed", *row[1:]) for row in results[0]]
+    finally:
+        await migrator.dispose()
+
+
+async def test_payment_runtime_roles_and_schema_refusals(
+    retained_migration_db: AsyncEngine,
+) -> None:
+    db = retained_migration_db
+    await asyncio.to_thread(run_test_migration, "0029")
+    async with db.begin() as conn:
+        await conn.execute(text("ALTER SCHEMA public OWNER TO pg_database_owner"))
+        await install_runtime_grants_for_revision(conn, "0029")
+        assert await conn.scalar(text(ACL_SQL)) == ACL_0029_SHA256
+        with pytest.raises(SchemaAdmissionError, match="incompatible_schema"):
+            await require_schema(conn, consumer="bond_payment")
+    await asyncio.to_thread(run_test_migration, "0030")
+    async with db.begin() as conn:
+        await install_runtime_grants_for_revision(conn, "0030")
+        assert await require_schema(conn, consumer="bond") == "0030"
+        assert await conn.scalar(text(ACL_SQL)) == ACL_0030_SHA256
+        with pytest.raises(SchemaAdmissionError, match="incompatible_schema"):
+            await require_schema(conn, consumer="bond_payment")
+    await asyncio.to_thread(run_test_migration, "0031")
+    async with db.begin() as conn:
+        assert await conn.scalar(text(ACL_SQL)) == ACL_0031_FROM_0030_SHA256
+        assert await conn.scalar(text(CATALOGUE_0023_SQL)) == CATALOGUE_0031_SHA256
+        await install_runtime_grants_for_revision(conn, "0031")
+        assert await conn.scalar(text(ACL_SQL)) == ACL_0031_SHA256
+
+    migrator = create_async_engine(test_migration_url())
+    try:
+        async with migrator.begin() as conn:
+            assert await require_migrator(conn) == "0031"
+            now = (await conn.execute(text("SELECT clock_timestamp()"))).scalar_one()
+            world = await seed_portfolio_world(conn)
+            identity = await _seed_input(conn, suffix="1", now=now)
+            _, issue, _ = identity
+            review = await _review(conn, issue, now)
+            await conn.execute(
+                insert(BondContractHead).values(
+                    issue_id=issue,
+                    review_id=review,
+                    changed_at=now,
+                )
+            )
+            due = now - timedelta(hours=1)
+            await _obligation(conn, issue, review, due, kind="principal", coupon_percent=None)
+            await _book_fixture_fill(
+                conn,
+                identity=identity,
+                owner=world.owner,
+                portfolio=world.first,
+                before=0,
+                after=100,
+                cash_before=Decimal("1234.56"),
+                at=due - timedelta(days=2),
+            )
+        async with db.begin() as conn:
+            await conn.execute(text("SET LOCAL ROLE birja_app"))
+            assert await require_schema(conn, consumer="bond_payment") == "0031"
+            assert (
+                await conn.execute(
+                    text("""
+                SELECT current_user,
+                 has_function_privilege('public.bond_payment_entitlements(bigint[],timestamptz)',
+                                        'EXECUTE'),
+                 has_function_privilege('public.apply_bond_payments(bigint,bigint)','EXECUTE'),
+                 has_table_privilege('public.bond_payment_receipts','INSERT')
+            """)
+                )
+            ).one() == ("birja_app", True, False, False)
+            assert (
+                await conn.scalar(
+                    text(
+                        "SELECT amount FROM public.bond_payment_entitlements("
+                        "ARRAY[:portfolio]::bigint[],statement_timestamp())",
+                    ),
+                    {"portfolio": world.first},
+                )
+                == 100
+            )
+        async with db.begin() as conn:
+            await conn.execute(text("SET LOCAL ROLE birja_scheduler"))
+            assert await require_schema(conn, consumer="bond_payment") == "0031"
+            assert (
+                await conn.execute(
+                    text("""
+                SELECT current_user,
+                 has_column_privilege('public.accounts','cash','UPDATE'),
+                 has_column_privilege('public.holdings','cost_basis','UPDATE'),
+                 has_table_privilege('public.bond_payment_receipts','INSERT'),
+                 has_function_privilege(
+                     'public.bond_payment_read(bigint[],bigint,timestamptz,boolean)','EXECUTE')
+            """)
+                )
+            ).one() == ("birja_scheduler", False, False, False, False)
+            assert (
+                await conn.execute(
+                    text(
+                        "SELECT issue_id,portfolio_id "
+                        "FROM public.bond_payment_candidates(NULL,NULL,NULL,1)"
+                    )
+                )
+            ).one() == (issue, world.first)
+            assert (
+                await conn.execute(
+                    text(
+                        "SELECT disposition,amount "
+                        "FROM public.apply_bond_payments(:issue,:portfolio)",
+                    ),
+                    {"issue": issue, "portfolio": world.first},
+                )
+            ).one() == ("posted", Decimal("100.00"))
+
+        for change in (
+            "DROP FUNCTION public.bond_payment_candidates(date,bigint,bigint,integer)",
+            "ALTER FUNCTION public.bond_payment_candidates(date,bigint,bigint,integer)"
+            " OWNER TO birja_scheduler",
+            "GRANT EXECUTE ON FUNCTION public.apply_bond_payments(bigint,bigint) TO birja_app",
+            "ALTER DEFAULT PRIVILEGES FOR ROLE birja_migrator GRANT SELECT ON TABLES TO birja_app",
+        ):
+            with pytest.raises(SchemaAdmissionError, match="incompatible_authority"):
+                async with db.begin() as conn:
+                    await conn.execute(text(change))
+                    await require_schema(conn, consumer="bond_payment")
     finally:
         await migrator.dispose()

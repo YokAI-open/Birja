@@ -65,7 +65,8 @@ CREATE TABLE public.bond_obligations (
        REFERENCES public.bond_contract_reviews (id, issue_id),
     CONSTRAINT ck_bond_obligations_dates CHECK (
        isfinite(nominal_on) AND isfinite(due_on) AND due_on >= nominal_on
-       AND isfinite(cutoff_at) AND isfinite(payable_at) AND cutoff_at <= payable_at),
+       AND isfinite(cutoff_at) AND isfinite(payable_at) AND cutoff_at <= payable_at
+       AND (payable_at AT TIME ZONE 'America/New_York')::date = due_on),
     CONSTRAINT ck_bond_obligations_rate CHECK (
        (kind = 'coupon' AND coupon_percent IS NOT NULL AND coupon_percent > 0 AND coupon_percent < 100)
        OR (kind = 'principal' AND coupon_percent IS NULL))
@@ -283,6 +284,9 @@ DECLARE
     remaining_basis NUMERIC;
     outcome TEXT := 'no_effect';
 BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'bond payment requires read committed' USING ERRCODE='22023';
+    END IF;
     SELECT b.* INTO issue_row FROM public.bond_issues b WHERE b.id=$1;
     IF issue_row.id IS NOT NULL THEN
         -- Same namespace and signed SHA-256 prefix as lock_bond_issue.
