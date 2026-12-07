@@ -26,7 +26,9 @@ function Value({ row }: { row: PortfolioOverview }) {
       {!row.valuation_complete && (
         <p className="text-sm">
           {(row.unvalued_bond_count ?? 0) > 0
-            ? "Valuation excludes bond holdings."
+            ? row.pending_bond_cash === undefined
+              ? "Valuation excludes bond holdings."
+              : "A bond price or payment needs verification."
             : `${row.unvalued_holding_count} ${row.unvalued_holding_count === 1 ? "holding" : "holdings"} cannot be valued.`}
         </p>
       )}
