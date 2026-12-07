@@ -32,17 +32,27 @@ from app.db.portfolio_bootstrap import (
 )
 from app.db.schema_contract import require_schema
 from app.models.bond import BondIssue
-from app.models.bond_payment import BondPaymentReceipt
+from app.models.bond_payment import BondContractHead, BondContractReview, BondPaymentReceipt
 from app.models.trade import Holding
 from app.models.user import Account
+from app.schemas.bond_trades import BondTradeRequest
+from app.services import bond_trading
 from app.services.bond_authority import NEW_YORK
 from app.services.bond_markets import load_bond_market_state
+from app.services.bond_qualification import BondRefused
 from app.services.portfolios import OwnedActivePortfolio
+from app.services.trade_math import TradeRefused
 from app.tasks import bond_payments as payments
 from app.tasks import portfolio_daily_values as daily
 from app.tasks import scheduler, stock_scheduler
 from app.tasks.bond_publish import publish_bond_contract, publish_bond_input
-from tests.bond_payment_fixtures import controlled_bond, controlled_quote, fill_bond, renew_contract
+from tests.bond_payment_fixtures import (
+    controlled_bond,
+    controlled_quote,
+    fill_bond,
+    renew_contract,
+    reviewed_packet,
+)
 from tests.guard import dividend_replay_stack, ensure_test_stack
 from tests.portfolio_fixtures import PortfolioWorld, seed_portfolio_world
 from tests.test_portfolio_daily_schema import authorize_dev, run_migration
@@ -389,6 +399,65 @@ async def test_exact_payments_rollback_two_workers_and_restore(bond_book, restor
         assert await _snapshot(clone) == final
     finally:
         await clone_role.dispose()
+
+
+async def test_verified_early_termination_holds_trade_and_due_coupon(
+    bond_book, scratch_database, settings, monkeypatch
+):
+    book = bond_book
+    _, migrator = scratch_database
+    writer = async_sessionmaker(migrator, expire_on_commit=False)
+    async with writer() as db:
+        head = await db.get(BondContractHead, book.treasury.issue_id)
+        assert head is not None and head.hold_review_id is None
+        original_review_id = head.review_id
+        original = await db.get(BondContractReview, original_review_id)
+        issue = await db.get(BondIssue, book.treasury.issue_id)
+        assert original is not None and issue is not None
+        now = await db.scalar(text("SELECT clock_timestamp()"))
+        issue_key = issue.issue_key
+        payload = original.payload
+    payload["terms"]["review"].update(outstanding=False, reviewed_at=now.isoformat())
+    checked = reviewed_packet(payload)
+    invalid = checked.model_dump(mode="json")
+    invalid["banking_calendar"]["kind"] = "new_york_banking"
+    async with writer.begin() as db:
+        with pytest.raises(BondRefused, match="payment_calendar_mismatch"):
+            await publish_bond_contract(db, reviewed_packet(invalid), clock=lambda: now)
+        head = await db.get(BondContractHead, book.treasury.issue_id)
+        assert head is not None and head.hold_review_id is None
+    before = await _snapshot(book.admin)
+    async with writer.begin() as db:
+        result = await publish_bond_contract(db, checked, clock=lambda: now)
+        assert result.changed and result.held
+    async with writer() as db:
+        held = await db.get(BondContractHead, book.treasury.issue_id)
+        evidence = await db.get(BondContractReview, result.review_id)
+        assert held is not None and evidence is not None
+        assert held.review_id == original_review_id and held.hold_review_id == evidence.id
+        assert held.hold_reason == "contract_not_outstanding"
+        assert evidence.payload == checked.model_dump(mode="json")
+    monkeypatch.setattr("app.services.bond_markets.bond_clock", lambda: now)
+    async with async_sessionmaker(book.admin).begin() as db:
+        await db.execute(text("SET LOCAL ROLE birja_app"))
+        with pytest.raises(TradeRefused) as refused:
+            await bond_trading.preview(
+                db,
+                portfolio=OwnedActivePortfolio(book.world.first, book.world.owner),
+                issue_key=issue_key,
+                order=BondTradeRequest.model_validate({"side": "buy", "face": "100"}),
+                settings=settings,
+            )
+        assert refused.value.code == "contract_review_hold"
+    assert await _commit_payment(book.scheduler, book.treasury) == [
+        ("no_effect", None, None, None, None, None)
+    ]
+    assert await _snapshot(book.admin) == before
+    paid = await _commit_payment(book.scheduler, book.corporate)
+    assert [(row[0], row[2], row[3]) for row in paid] == [
+        ("posted", "coupon", Decimal("41.50")),
+        ("posted", "principal", Decimal("2000.00")),
+    ]
 
 
 async def test_real_resisted_group_does_not_starve_next_and_restarts_from_pending(bond_book):

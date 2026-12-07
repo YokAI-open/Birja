@@ -69,6 +69,7 @@ class ContractObligation:
 class ContractSchedule:
     fingerprint: str
     obligations: tuple[ContractObligation, ...]
+    hold_reason: str | None
 
 
 def _clock(day: date, at: time) -> datetime:
@@ -170,5 +171,11 @@ def derive_contract_schedule(packet: ContractReviewPacket, *, as_of: datetime) -
                 "coupon", row.nominal_date, due, cutoff, _clock(due, time.min), terms.coupon_percent
             )
         )
-    obligations.append(replace(obligations[-1], kind="principal", coupon_percent=None))
-    return ContractSchedule(schedule_fingerprint(terms), tuple(obligations))
+    principal = replace(obligations[-1], kind="principal", coupon_percent=None)
+    obligations.append(principal)
+    hold_reason = None
+    # A review made after the scheduled payment can attest ordinary maturity.
+    # An earlier review of the same status needs reconciliation even if delivered later.
+    if not terms.review.outstanding and terms.review.reviewed_at < principal.payable_at:
+        hold_reason = "contract_not_outstanding"
+    return ContractSchedule(schedule_fingerprint(terms), tuple(obligations), hold_reason)

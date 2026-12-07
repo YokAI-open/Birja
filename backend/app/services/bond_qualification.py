@@ -333,9 +333,8 @@ def validate_terms(
         terms.terms_revision,
     ):
         raise BondRefused("terms_conflict")
-    mature_payment = for_payment and local_date >= terms.schedule[-1].payment_date
-    if (not mature_payment and not review.outstanding) or (
-        not for_payment and terms.cohort == "corporate" and not review.high_grade
+    if not for_payment and (
+        not review.outstanding or (terms.cohort == "corporate" and not review.high_grade)
     ):
         raise BondRefused("terms_unsupported")
     if not _utc(review.reviewed_at) or not _utc(review.valid_until):

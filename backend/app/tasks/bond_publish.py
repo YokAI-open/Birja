@@ -230,8 +230,10 @@ async def _publish_contract(
         if current is not None
         else await _retained_fingerprint(db, issue)
     )
-    conflict = original is not None and original != schedule.fingerprint
-    if not conflict:
+    hold_reason = schedule.hold_reason
+    if original is not None and original != schedule.fingerprint:
+        hold_reason = "contract_terms_conflict"
+    if hold_reason is None:
         if hold is not None and packet.resolves_review_id != hold.id:
             return ContractPublication(issue.issue_key, hold.id, False, True)
         if hold is None and packet.resolves_review_id is not None:
@@ -245,9 +247,9 @@ async def _publish_contract(
         head = BondContractHead(issue_id=issue.id)
         db.add(head)
     head.changed_at = as_of
-    if conflict:
+    if hold_reason is not None:
         head.hold_review_id = incoming.id
-        head.hold_reason = "contract_terms_conflict"
+        head.hold_reason = hold_reason
     else:
         head.review_id = incoming.id
         head.hold_review_id = None
@@ -257,7 +259,7 @@ async def _publish_contract(
                 BondObligation(issue_id=issue.id, review_id=incoming.id, **asdict(slot))
                 for slot in schedule.obligations
             )
-    return ContractPublication(issue.issue_key, incoming.id, True, conflict)
+    return ContractPublication(issue.issue_key, incoming.id, True, hold_reason is not None)
 
 
 async def publish_bond_contract(
@@ -410,6 +412,7 @@ def main(argv: list[str] | None = None) -> int:
                     "issue_key": contract.issue_key,
                     "schedule_fingerprint": schedule.fingerprint,
                     "obligations": len(schedule.obligations),
+                    "hold_reason": schedule.hold_reason,
                 }
             else:
                 result = asdict(asyncio.run(_publish(contract, None)))

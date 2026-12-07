@@ -67,6 +67,7 @@ def test_maturity_review_can_renew_without_curves_or_outstanding_trade_status(co
     after = derive_contract_schedule(renewed, as_of=now)
     assert after.obligations == before.obligations
     assert after.fingerprint == before.fingerprint
+    assert after.hold_reason is None
     assert renewed.terms.terms_revision != original.terms.terms_revision
     with pytest.raises(BondRefused, match="terms_matured"):
         validate_terms(renewed.terms, as_of=now)
@@ -127,3 +128,20 @@ def test_current_unchanged_corporate_payments_do_not_depend_on_price_rating():
     assert derive_contract_schedule(packet, as_of=REVIEW_CLOCK) == original
     with pytest.raises(BondRefused, match="terms_unsupported"):
         validate_terms(packet.terms, as_of=REVIEW_CLOCK)
+
+
+def test_early_loss_of_outstanding_status_stays_held_after_final_payment_date():
+    payload = archived_contract_payload(CORPORATE)
+    original = derive_contract_schedule(reviewed_packet(payload), as_of=REVIEW_CLOCK)
+    payable = original.obligations[-1].payable_at
+    payload["terms"]["review"].update(
+        outstanding=False,
+        reviewed_at=(payable - timedelta(seconds=1)).isoformat(),
+        valid_until=(payable + timedelta(days=1)).isoformat(),
+    )
+    early = derive_contract_schedule(reviewed_packet(payload), as_of=payable + timedelta(seconds=1))
+    assert early.hold_reason == "contract_not_outstanding"
+    assert early.obligations == original.obligations and early.fingerprint == original.fingerprint
+    payload["terms"]["review"]["reviewed_at"] = payable.isoformat()
+    mature = derive_contract_schedule(reviewed_packet(payload), as_of=payable)
+    assert mature.hold_reason is None

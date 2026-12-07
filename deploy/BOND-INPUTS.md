@@ -159,7 +159,9 @@ uv run --offline --locked --no-sync python -m app.tasks.bond_publish publish-con
 ```
 
 The terms-only command takes no quote, yield or trading-calendar evidence.
-`review-contract` reports the economic fingerprint and obligation count.
+`review-contract` reports the economic fingerprint, obligation count and any
+hold on the reviewed terms. A verified loss of outstanding status before the
+scheduled final payment holds that issue for reconciliation.
 `publish-contract` returns the recorded review ID, whether the head changed
 and whether the issue is held. A held contract or refused price exits with
 status 2 even when the restricted evidence was saved. An equivalent renewal preserves original
