@@ -521,6 +521,45 @@ class BondReceiptContracts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 stage.validate_live_pass(value, "a" * 40, "b" * 64)
 
+    def test_receipt_matches_exact_midpoint_prices_and_partial_basis_in_ledger(self):
+        stage = bond_stage()
+        value = self.evidence(stage)
+        buy, sell = value["fills"][:2]
+        buy.update({"clean_amount": "10.00", "accrued_interest": "0.01", "total": "10.01",
+                    "cash_delta": "-10.01", "cash_after": "989.99",
+                    "face_before": "100.00", "face_after": "200.00",
+                    "basis_before": "10.00", "basis_after": "20.01"})
+        sell.update({"clean_amount": "10.00", "accrued_interest": "0.01", "total": "10.01",
+                     "cash_delta": "10.01", "cash_before": "989.99",
+                     "face_before": "200.00", "face_after": "100.00",
+                     "basis_before": "20.01", "basis_after": "10.01"})
+        rows = []
+        for index, leg in enumerate(value["fills"]):
+            leg["history"]["cash_delta"] = leg["cash_delta"]
+            leg["history_sha256"] = stage.hash_json(leg["history"])
+            row = {key: data for key, data in leg.items() if key not in {"clean_amount", "accrued_interest", "total"}}
+            row.update(clean_per_100="10.005" if index < 2 else "98.00",
+                       dirty_per_100="10.005000000000000000000000000000001" if index < 2 else "99.00",
+                       fact_cash_after=row["cash_after"])
+            rows.append(row)
+        rows.extend([{"cash": "1000.00"}, {"issue_key": sell["issue_key"], "quantity": "100.00", "basis": "10.01"}])
+
+        def db_read(_args, *, data, lock):
+            self.assertIn(b"f.clean_per_100::text, f.dirty_per_100::text", data)
+            self.assertNotIn(b"round(", data)
+            return b"\n".join(stage.encode(row) for row in rows)
+
+        with mock.patch.object(stage.socket, "gethostname", return_value="test-host"):
+            self.assertEqual(stage.validate_live_pass(value, "a" * 40, "b" * 64), value["fills"])
+        with mock.patch.multiple(stage, inspect_service=lambda _: {"Id": "fixture-pg"}, command=db_read):
+            stage.reconcile_database(value, None)
+            for alteration in ({"cash_delta": "10.00"}, {"dirty_per_100": "10.005"}, {"fact_cash_after": "999.99"}):
+                original = rows[1].copy()
+                rows[1].update(alteration)
+                with self.subTest(alteration=alteration), self.assertRaises(ValueError):
+                    stage.reconcile_database(value, None)
+                rows[1] = original
+
 
 class Contracts(unittest.TestCase):
     def test_retained_cutover_reads_its_authenticated_release_control(self):

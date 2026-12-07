@@ -3,7 +3,7 @@
 
 import argparse
 from datetime import datetime, timezone
-from decimal import Decimal, ROUND_HALF_UP, localcontext
+from decimal import Decimal, ROUND_HALF_EVEN, localcontext
 import hashlib
 import importlib.util
 import json
@@ -1209,8 +1209,8 @@ MONEY_FIELDS = ("face", "clean_amount", "accrued_interest", "total", "cash_befor
 CENT = Decimal("0.01")
 
 
-def decimal_value(value):
-    require(isinstance(value, str) and re.fullmatch(r"-?\d{1,12}(?:\.\d{1,64})?", value))
+def decimal_value(value, *, integer_digits=12):
+    require(isinstance(value, str) and re.fullmatch(rf"-?\d{{1,{integer_digits}}}(?:\.\d{{1,64}})?", value))
     return Decimal(value)
 
 
@@ -1263,11 +1263,14 @@ def validate_live_pass(value, source, archive):
             require(numbers["basis_after"] == numbers["basis_before"] - delta)
         else:
             require(delta == numbers["total"] and numbers["face_after"] == numbers["face_before"] - face >= 0)
-            with localcontext() as context:
-                context.prec = 50
-                removed = (numbers["basis_before"] * face / numbers["face_before"]
-                           ).quantize(CENT, rounding=ROUND_HALF_UP)
-            require(numbers["basis_before"] - removed == numbers["basis_after"])
+            if face == numbers["face_before"]:
+                require(numbers["basis_after"] == 0)
+            else:
+                # The shared ledger's cost_basis_after uses precision 50 for partial sales.
+                with localcontext(prec=50):
+                    removed = (numbers["basis_before"] * face / numbers["face_before"]
+                               ).quantize(CENT, rounding=ROUND_HALF_EVEN)
+                    require(numbers["basis_before"] - removed == numbers["basis_after"])
         prior = prior_by_issue.get(leg["issue_key"])
         if prior is not None:
             require(prior["side"] == "buy" and leg["side"] == "sell")
@@ -1304,9 +1307,8 @@ SET LOCAL statement_timeout = '10s';
 SET LOCAL TIME ZONE 'UTC';
 SELECT to_jsonb(e) FROM (
  SELECT t.id AS trade_id, t.idempotency_key::text, t.side, i.issue_key,
-        t.quantity::text AS face, (round(f.clean_per_100 * t.quantity / 100, 2))::text AS clean_amount,
-        (abs(t.cash_delta) - round(f.clean_per_100 * t.quantity / 100, 2))::text AS accrued_interest,
-        abs(t.cash_delta)::text AS total, t.cash_delta::text, f.cash_before::text, t.cash_after::text,
+        t.quantity::text AS face, f.clean_per_100::text, f.dirty_per_100::text,
+        t.cash_delta::text, f.cash_before::text, t.cash_after::text, f.cash_after::text AS fact_cash_after,
         f.face_before::text, f.face_after::text, f.basis_before::text, f.basis_after::text,
         f.confirmation_digest, f.executed_at::text, v.digest AS input_digest, v.source_id, v.model_version
  FROM public.trades t JOIN public.bond_fill_facts f ON f.trade_id = t.id
@@ -1330,7 +1332,20 @@ ROLLBACK;"""
     latest = {}
     for leg in record["fills"]:
         row = db_fills[leg["trade_id"]]
-        require(all(money_value(leg[key]) == money_value(row[key]) for key in MONEY_FIELDS))
+        face = money_value(row["face"])
+        clean_per_100 = decimal_value(row["clean_per_100"], integer_digits=14)
+        dirty_per_100 = decimal_value(row["dirty_per_100"], integer_digits=14)
+        require(0 < clean_per_100 <= dirty_per_100)
+        # Match bond_amounts: project the full-precision stored prices and round once at cents.
+        with localcontext(prec=100):
+            clean = (clean_per_100 * face / 100).quantize(CENT, rounding=ROUND_HALF_EVEN)
+            total = (dirty_per_100 * face / 100).quantize(CENT, rounding=ROUND_HALF_EVEN)
+        projected = {"clean_amount": clean, "accrued_interest": total - clean, "total": total}
+        require(money_value(row["cash_delta"]) == (-total if row["side"] == "buy" else total))
+        require(money_value(row["cash_after"]) == money_value(row["fact_cash_after"]))
+        for key in MONEY_FIELDS:
+            amount = projected[key] if key in projected else money_value(row[key])
+            require(money_value(leg[key]) == amount)
         require(offset_datetime(leg["executed_at"]) == offset_datetime(row["executed_at"]))
         require(all(leg[key] == row[key] for key in ("issue_key", "side", "idempotency_key", "input_digest",
                                                     "confirmation_digest", "source_id", "model_version")))
