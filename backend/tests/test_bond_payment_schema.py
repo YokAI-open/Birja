@@ -1,6 +1,10 @@
 import asyncio
+import hashlib
+import json
+import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -30,12 +34,191 @@ from tests.portfolio_fixtures import (
     seed_portfolio_world,
 )
 from tests.test_bond_schema import _seed_input
+from tests.test_dividend_launch_recovery import recovery_module
+from tests.test_dividend_launch_recovery import recovery_stack as recovery_stack
 from tests.test_migrations import (
     install_runtime_grants_for_revision,
     run_test_migration,
     test_migration_url,
 )
 from tests.test_migrations import retained_migration_db as retained_migration_db
+
+
+def _capture_recovery_evidence(recovery_stack, output: Path):
+    """Measure the producer and one isolated logical clone with no runtime grants."""
+    docker, source, project = recovery_stack
+    test_migration_url()
+    backup = recovery_module("backup-snapshot")
+    restore = recovery_module("verify-restore")
+    pg = docker + ["exec", "-T", "postgres"]
+
+    def sql(database, statement):
+        return restore.call(
+            pg + ["psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "birja_test", "-d", database],
+            statement.encode(),
+        )
+
+    assert (
+        sql("birja_test", "SELECT current_database(), session_user;") == b"birja_test|birja_test\n"
+    )
+    job = backup.Job(
+        {
+            "_synthetic": True,
+            "state_dir": str(output),
+            "source_project": project,
+            "source_compose": str(source),
+            "password_file": str(output / "unused"),
+            "repository": str(output / "local"),
+            "docker_binary": docker[0],
+            "db_user": "birja_test",
+            "db_name": "birja_test",
+            "release": "synthetic-0031",
+            "timeout_seconds": 60,
+            "max_stage_bytes": 32 * 1024 * 1024,
+        }
+    )
+    job.bundle = output / "snapshot"
+    job.bundle.mkdir()
+    job.start_utc = backup.utc()
+    job.data_epoch = int(time.time())
+    job.snapshot()
+    manifest = json.loads((job.bundle / "manifest.json").read_text())
+    dump = (job.bundle / "database.dump").read_bytes()
+    assert manifest["archive_sha256"] == hashlib.sha256(dump).hexdigest()
+
+    # A generated identifier inside the verified disposable stack is the only
+    # target. Match the retained restore's owner and no-ACL normalization.
+    clone = f"bond_manifest_{uuid4().hex}_test"
+    sql("birja_test", f"CREATE DATABASE {clone} OWNER birja_migrator TEMPLATE template0;")
+    try:
+        sql("birja_test", f"REVOKE CONNECT ON DATABASE {clone} FROM PUBLIC;")
+        restore.call(
+            pg
+            + [
+                "pg_restore",
+                "-U",
+                "birja_test",
+                "-d",
+                clone,
+                "--no-owner",
+                "--no-acl",
+                "--role=birja_migrator",
+                "--exit-on-error",
+                "--single-transaction",
+            ],
+            dump,
+        )
+        sql("birja_test", f"ALTER DATABASE {clone} OWNER TO birja_test;")
+        sql(
+            clone,
+            """
+            ALTER SCHEMA public OWNER TO pg_database_owner;
+            REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+            GRANT USAGE,CREATE ON SCHEMA public TO birja_migrator;
+            REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
+            ALTER DEFAULT PRIVILEGES FOR ROLE birja_migrator
+                REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+        """,
+        )
+        cloned = json.loads(
+            sql(
+                clone,
+                "SET TIME ZONE 'UTC';\n"
+                + backup.schema_guard_sql("0031")
+                + backup.manifest_sql("0031"),
+            )
+        )
+        backup.validate_manifest(cloned, quarantined=True)
+    finally:
+        sql("birja_test", f"DROP DATABASE {clone} WITH (FORCE);")
+    return manifest, cloned
+
+
+async def test_populated_0031_snapshot_retains_launch_bond_and_quarantine_facts(
+    retained_migration_db: AsyncEngine,
+    recovery_stack,
+    tmp_path: Path,
+) -> None:
+    db = retained_migration_db
+    await asyncio.to_thread(run_test_migration, "0029")
+    async with db.begin() as conn:
+        await conn.execute(text("ALTER SCHEMA public OWNER TO pg_database_owner"))
+        await install_runtime_grants_for_revision(conn, "0029")
+
+    migrator = create_async_engine(test_migration_url())
+    try:
+        async with migrator.begin() as conn:
+            world = await seed_portfolio_world(conn)
+            await seed_owned_crypto_trade(conn, world, world.first)
+            launch = (
+                await conn.execute(
+                    text("""
+                SELECT public.bind_stock_dividend_launch(
+                    (clock_timestamp() AT TIME ZONE 'America/New_York')::date)
+            """)
+                )
+            ).scalar_one()
+            before_upgrade = await economic_snapshot(conn)
+        await asyncio.to_thread(run_test_migration, "0031")
+        async with db.begin() as conn:
+            await install_runtime_grants_for_revision(conn, "0031")
+        async with migrator.begin() as conn:
+            assert await economic_snapshot(conn) == before_upgrade
+            now = (await conn.execute(text("SELECT clock_timestamp()"))).scalar_one()
+            identity = await _seed_input(conn, suffix="1", now=now)
+            _, issue, _ = identity
+            review = await _review(conn, issue, now)
+            await conn.execute(
+                insert(BondContractHead).values(
+                    issue_id=issue,
+                    review_id=review,
+                    changed_at=now,
+                )
+            )
+            due = now - timedelta(days=1)
+            await _obligation(conn, issue, review, due, kind="principal", coupon_percent=None)
+            await _book_fixture_fill(
+                conn,
+                identity=identity,
+                owner=world.owner,
+                portfolio=world.first,
+                before=0,
+                after=100,
+                cash_before=Decimal("9500.00"),
+                at=due - timedelta(days=2),
+            )
+        async with db.begin() as conn:
+            await conn.execute(text("SET LOCAL ROLE birja_scheduler"))
+            assert await require_schema(conn, consumer="bond_payment") == "0031"
+            assert (
+                await conn.execute(
+                    text(
+                        "SELECT disposition, amount "
+                        "FROM public.apply_bond_payments(:issue,:portfolio)"
+                    ),
+                    {"issue": issue, "portfolio": world.first},
+                )
+            ).one() == ("posted", Decimal("100.00"))
+
+        manifest, cloned = await asyncio.to_thread(
+            _capture_recovery_evidence, recovery_stack, tmp_path
+        )
+        assert manifest["revision"] == "0031"
+        assert manifest["dividend_launch_policy"]["launch_date"] == launch.isoformat()
+        assert manifest["tables"]["stock_dividend_launch_policy"]["count"] == 1
+        assert manifest["tables"]["trades"]["count"] == 2
+        assert all(
+            manifest["tables"][table]["count"] == 1
+            for table in manifest["tables"]
+            if table.startswith("bond_")
+        )
+        assert manifest["closure_contract"]["catalogue"] == CATALOGUE_0031_SHA256
+        assert manifest["closure_contract"]["acl"] == ACL_0031_SHA256
+        assert cloned["closure_contract"]["acl"] == cloned["closure_contract"]["defaults"]
+        for key in ("schema", "identity_state", "tables", "financial", "dividend_launch_policy"):
+            assert manifest[key] == cloned[key]
+    finally:
+        await migrator.dispose()
 
 
 async def _review(conn: AsyncConnection, issue_id: int, now: datetime) -> int:

@@ -3,12 +3,15 @@
 
 import importlib.util
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
 DDL = tuple(ROOT.glob("backend/alembic/sql/003[01]_bond_*.sql"))
+RETAINED_0029 = "c558d7d4deb2e13d005013033c6ae74d3ddffe4e"
 
 
 def load_module(name, path):
@@ -46,6 +49,29 @@ def dump_sequence_rows(tables):
 
 
 class BondSnapshotContract(unittest.TestCase):
+    def test_exact_sources_keep_the_0029_manifest_projection(self):
+        backup.require_closure_source(ROOT, revision="0031", allow_successor=False)
+        with self.assertRaises(ValueError):
+            backup.require_closure_source(ROOT, revision="0029", allow_successor=False)
+        with tempfile.TemporaryDirectory() as directory:
+            retained = Path(directory)
+            for name in (
+                *backup.DIVIDEND_LAUNCH_SOURCE_SHA256,
+                "deploy/backup-snapshot.py",
+                "deploy/backup-manifest.sql",
+            ):
+                path = retained / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(subprocess.check_output(
+                    ["git", "show", f"{RETAINED_0029}:{name}"], cwd=ROOT, timeout=10,
+                ))
+            previous = load_module("retained_snapshot", retained / "deploy/backup-snapshot.py")
+            backup.require_closure_source(retained, revision="0029", allow_successor=False)
+            with self.assertRaises(ValueError):
+                backup.require_closure_source(retained, revision="0031", allow_successor=False)
+            self.assertEqual(backup.manifest_sql("0029"), previous.manifest_sql("0029"))
+            self.assertEqual(backup.schema_guard_sql("0029"), previous.schema_guard_sql("0029"))
+
     def test_exact_tables_columns_and_identity_scope(self):
         bond_columns, bond_identities = bond_ddl()
         self.assertEqual(len(bond_columns), 7)
