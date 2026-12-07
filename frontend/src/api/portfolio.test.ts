@@ -126,6 +126,48 @@ it("accepts 0031 par, a modeled price at full precision, and a sold-out seller's
   expect(isPortfolio(sold)).toBe(true);
 });
 
+it("keeps the cent carried by an exact bond model mark just above a half cent", () => {
+  const portfolio = bondPortfolio();
+  const priceTail = "0".repeat(56) + "1";
+  const modeled = {
+    ...portfolio,
+    known_value: "9980.01",
+    total_value: "9980.01",
+    total_pl: "-19.99",
+    total_pl_percent: "-0.20",
+    cash_allocation_percent: "80.16",
+    class_values: { ...portfolio.class_values, bonds: "1980.01" },
+    class_allocation_percent: {
+      ...portfolio.class_allocation_percent,
+      cash: "80.16",
+      bonds: "19.84",
+    },
+    pending_bond_cash: [],
+    holdings: [
+      {
+        ...portfolio.holdings[0],
+        mid: "0.9900025" + priceTail,
+        current_value: "1980.01",
+        unrealized_pl: "-19.99",
+        unrealized_pl_percent: "-1.00",
+        allocation_percent: "19.84",
+        bond_mark: {
+          ...portfolio.holdings[0].bond_mark,
+          state: "modeled",
+          source_id: "treasury_hqm_eom",
+          clean_per_100: "98.00025" + priceTail,
+          accrued_per_100: "1",
+          dirty_per_100: "99.00025" + priceTail,
+        },
+      },
+    ],
+  };
+  expect(isPortfolio(modeled)).toBe(true);
+  expect(
+    isPortfolio({ ...modeled, class_values: { ...modeled.class_values, bonds: "1980.00" } }),
+  ).toBe(false);
+});
+
 it("counts a missing bond mark once and keeps separately known coupon cash", () => {
   const due = bondPortfolio();
   const unavailable = {

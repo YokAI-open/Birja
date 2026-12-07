@@ -94,8 +94,9 @@ def calculate_portfolio(
     Missing prices invalidate totals and every allocation, while known positions
     retain their independent value. Zero denominators have no defined percentage.
     """
-    with localcontext() as ctx:
-        ctx.prec = 64
+    # A model mark carries up to 64 significant digits before multiplying by
+    # a NUMERIC(20, 8) quantity. Keep guard digits through portfolio totals.
+    with localcontext(prec=100):
         held = sorted(
             (
                 p if p.units_safe else replace(p, mid=None, as_of=None)

@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal as D
 from decimal import localcontext
@@ -78,6 +79,15 @@ def test_allocation_denominator_includes_cash():
     p = calculate_portfolio(D("9000"), D("10000"), [position("1", "1000", "1000")])
     assert p.cash_allocation_percent == D("90.00")
     assert p.holdings[0].allocation_percent == D("10.00")
+
+
+def test_full_bond_precision_survives_multiplication_and_portfolio_rounding():
+    mid = "0.9900025" + "0" * 56 + "1"
+    for price, expected in (("0.9900025", D("1980.00")), (mid, D("1980.01"))):
+        holding = replace(position("2000", "2000", price, "NTRS"), asset_class="bond")
+        valued = calculate_portfolio(D("8000"), D("10000"), [holding])
+        assert valued.holdings[0].current_value == valued.class_values.bonds == expected
+        assert valued.total_value == valued.known_value == D("8000") + expected
 
 
 def test_raw_values_drive_total_returns_and_allocation_not_rounded_rows():
