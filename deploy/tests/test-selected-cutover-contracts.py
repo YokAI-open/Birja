@@ -156,6 +156,61 @@ class BondSupervisorContracts(unittest.TestCase):
                 self.assertEqual(copy_data.call_count, 2)
 
 
+class BondHostContracts(unittest.TestCase):
+    def test_partial_binding_selection_replays_to_renderable_compose_overlay(self):
+        stage = bond_stage()
+        request = BondPreflightContracts().request()
+        new = {"format": 1, "project": "birja-prod", "volumes": request["volumes"]}
+        old = copy.deepcopy(new)
+        for pair in old["volumes"].values():
+            pair["candidate"] = pair["original"]
+        record = {"steps": {"prepare": {"original_binding": old}}}
+        driver = stage.ProductionCutover.__new__(stage.ProductionCutover)
+        driver.original_ops = HERE.parent.parent
+        driver.binding = new
+        driver.assert_lock = mock.Mock()
+        driver.mounted_datastores = mock.Mock(return_value={})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binding, overlay, journal = (root / name for name in ("binding.json", "volumes.json", "journal.json"))
+            binding.write_bytes(stage.encode(old))
+            overlay.write_bytes(stage.encode({"volumes": stage.binding_overlay(old)}))
+
+            def put(path, value):
+                if path == overlay:
+                    self.assertEqual(stage.decode(journal.read_bytes())["routing"]["binding"], new)
+                    raise OSError("interrupted between routing files")
+                path.write_bytes(stage.encode(value))
+
+            driver.backup = SimpleNamespace(atomic=put)
+            driver.save = lambda saved: journal.write_bytes(stage.encode(saved))
+            with mock.patch.multiple(stage, BINDINGS=binding, VOLUME_OVERLAY=overlay,
+                                     protected=lambda path, **_mode: path,
+                                     read_record=lambda path: stage.decode(path.read_bytes())):
+                with self.assertRaises(OSError):
+                    driver.select_binding(record, new)
+                self.assertEqual(stage.decode(binding.read_bytes()), new)
+                self.assertEqual(stage.decode(overlay.read_bytes())["volumes"], stage.binding_overlay(old))
+                driver.backup.atomic = lambda path, value: path.write_bytes(stage.encode(value))
+                driver.select_binding(stage.decode(journal.read_bytes()), new)
+                self.assertEqual(stage.decode(overlay.read_bytes())["volumes"], stage.binding_overlay(new))
+
+            if shutil.which("docker") is not None:
+                base = root / "compose.json"
+                base.write_bytes(stage.encode({
+                    "services": {"postgres": {"image": "fixture",
+                                              "volumes": ["pgdata:/var/lib/postgresql"]},
+                                 "redis": {"image": "fixture", "volumes": ["redisdata:/data"]}},
+                    "volumes": {"pgdata": {}, "redisdata": {}},
+                }))
+                rendered = subprocess.run(
+                    [stage.DOCKER, "compose", "--project-name", "birja-bond-review-fixture",
+                     "-f", base, "-f", overlay, "config", "--format", "json"],
+                    check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                )
+                self.assertEqual(stage.decode(rendered.stdout)["volumes"], stage.binding_overlay(new))
+
+
 class BondReceiptContracts(unittest.TestCase):
     def evidence(self, stage):
         value = {"format": 1, "scope": "production-bond-0031", "hostname": "test-host",

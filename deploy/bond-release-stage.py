@@ -326,7 +326,7 @@ def inspect_service(service, *, running=True):
     inspection = decode(command([DOCKER, "inspect", "--type", "container", ids[0]]))
     require(len(inspection) == 1)
     row = inspection[0]
-    require(row["Id"] == ids[0] and row["State"]["Running"] is running)
+    require(row["Id"] == ids[0] and (running is None or row["State"]["Running"] is running))
     require(not row["HostConfig"]["Privileged"])
     return row
 
@@ -794,7 +794,7 @@ class ProductionCutover:
         paths = selected_paths(self.request, volumes)
         copy = cold_copy_pair(paths, original.images()["postgres"])
         require(volumes == original.inspect_volumes(self.binding))
-        self.select_binding(self.binding)
+        self.select_binding(record, self.binding)
         successor = load_module("successor_bindings", self.ops / "deploy/datastore-bindings.py")
         successor.check_data(self.binding, volumes)
         self.dc(self.ops, "up", "-d", "--wait", "--no-build", "postgres", "redis", images=self.new_images)
@@ -803,10 +803,37 @@ class ProductionCutover:
                 record["steps"]["verify_original"]["canonical_sha256"])
         return {"volumes": self.request["volumes"], "contents": copy, "canonical_verified": True}
 
-    def select_binding(self, binding):
+    def mounted_datastores(self, record):
+        mounts = {}
+        original_binding = record["steps"]["prepare"]["original_binding"]
+        for logical, (service, destination) in DATASTORES.items():
+            if not container_ids(service):
+                continue
+            row = inspect_service(service, running=None)
+            labels = row["Config"]["Labels"]
+            require(labels["com.docker.compose.project"] == "birja-prod"
+                    and labels["com.docker.compose.service"] == service)
+            volume, = (mount for mount in row["Mounts"] if mount["Destination"] == destination)
+            approved = (binding["volumes"][logical]["candidate"]["name"]
+                        for binding in (original_binding, self.binding))
+            require(volume["Type"] == "volume" and volume["RW"] is True and volume["Name"] in approved)
+            mounts[logical] = (volume["Name"], row["Id"], row["State"]["Running"])
+        return mounts
+
+    def select_binding(self, record, binding):
         self.assert_lock()
-        self.backup.atomic(BINDINGS, binding)
-        self.backup.atomic(VOLUME_OVERLAY, binding_overlay(binding))
+        require(binding in (record["steps"]["prepare"]["original_binding"], self.binding))
+        self.mounted_datastores(record)
+        module = load_module("routing_bindings", self.original_ops / "deploy/datastore-bindings.py")
+        overlay = module.overlay_value(binding)
+        selection = {"binding": binding, "overlay": overlay}
+        if record.get("routing") != selection:
+            record["routing"] = selection
+            self.save(record)
+        for path, value in ((BINDINGS, binding), (VOLUME_OVERLAY, overlay)):
+            if read_record(path) != value:
+                self.backup.atomic(path, value)
+        require(read_record(BINDINGS) == binding and read_record(VOLUME_OVERLAY) == overlay)
 
     def migrate(self, record):
         self.writers_stopped()
@@ -824,6 +851,8 @@ class ProductionCutover:
         return "0031"
 
     def candidate_readback(self, record):
+        require(record["routing"]["binding"] == self.binding)
+        self.select_binding(record, self.binding)
         module = load_module("active_bindings", self.ops / "deploy/datastore-bindings.py")
         require(module.read_bindings() == self.binding)
         module.inspect_volumes(self.binding)
@@ -939,9 +968,11 @@ class ProductionCutover:
         require(record["writes_may_have_started"] is False and current_release(OPS) == self.original_ops)
         require(current_release(RECOVERY) == self.original_recovery)
         self.writers_stopped()
-        if read_record(BINDINGS) == self.binding:
-            self.dc(self.ops, "stop", "postgres", "redis", images=self.new_images)
-            self.select_binding(steps["prepare"]["original_binding"])
+        if "routing" in record:
+            for logical, (volume, container, running) in self.mounted_datastores(record).items():
+                if running and volume == self.binding["volumes"][logical]["candidate"]["name"]:
+                    command([DOCKER, "stop", container], lock=self.lock, timeout=120)
+            self.select_binding(record, steps["prepare"]["original_binding"])
         if "copy_original" in steps:
             module = load_module("frozen_bindings", self.original_ops / "deploy/datastore-bindings.py")
             paths = selected_paths(self.request, module.inspect_volumes(self.binding))
