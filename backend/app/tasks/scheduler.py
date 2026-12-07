@@ -494,12 +494,9 @@ async def amain(stop: asyncio.Event | None = None) -> None:
                 )
 
             background_checks.append((history_cycle, HISTORY_CHECK_INTERVAL_SECONDS))
-        from app.tasks.bond_payments import (
-            CHECK_INTERVAL_SECONDS,
-            BondPaymentCursor,
-            run_bond_payment_cycle,
-        )
+        from app.tasks.bond_payments import BondPaymentCursor, run_bond_payment_cycle
         from app.tasks.portfolio_daily_values import (
+            CHECK_INTERVAL_SECONDS,
             DailyValueCursor,
             daily_capture_schema_available,
             run_portfolio_daily_capture,

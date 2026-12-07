@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.db.schema_contract import SchemaAdmissionError, require_schema
 
 logger = logging.getLogger(__name__)
-CHECK_INTERVAL_SECONDS = 60
 TICK_TIMEOUT_SECONDS = 20
 GROUP_TIMEOUT_SECONDS = 2
 DEFAULT_PAGE_SIZE = 8
