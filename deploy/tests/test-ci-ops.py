@@ -1083,10 +1083,12 @@ class PortfolioValidation(unittest.TestCase):
         self.assertEqual(scan[0:4], ["python3", "deploy/scan-images.py", "--output", "image-reports"])
         self.assertEqual(scan[4::2], ["--runtime", "--builder", "--postgres", "--redis", "--node"])
         strict_coverage = backend[4][4].removeprefix("--include=").split(",")
-        self.assertEqual(len(strict_coverage), 67)
+        self.assertEqual(len(strict_coverage), 70)
         self.assertEqual(backend[4][-1], "--fail-under=100")
-        self.assertEqual(strict_coverage[-2:], [
+        self.assertEqual(strict_coverage[-5:], [
             "app/services/bond_trade_math.py", "app/services/bond_trading.py",
+            "app/services/bond_payment_rules.py", "app/tasks/bond_publish.py",
+            "app/tasks/bond_payments.py",
         ])
         recovery = json.loads(subprocess.check_output([sys.executable, str(ROOT / "deploy/tests/run-portfolio-validation.py"),
             "--suite", "recovery", "--dry-run"]))
