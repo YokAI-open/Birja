@@ -898,8 +898,9 @@ class CI(unittest.TestCase):
         payload = b"public recovery tooling fixture\n"
         receipt = b'{"phase":31,"revision":"0031","synthetic":true}\n'
         retained_receipt = b'{"phase":21,"revision":"0027","synthetic":true}\n'
+        historical_binding = "retained0017-refusal-image-binding.json"
         for case in ("matching", "modified", "missing", "retained-receipt", "unverified",
-                     "missing-witness", "missing-predecessor"):
+                     "missing-witness", "missing-predecessor", "invalid-binding-name"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 source, runner, tools = root / "source", root / "runner", root / "bin"
@@ -913,6 +914,9 @@ class CI(unittest.TestCase):
                 if case != "missing-witness":
                     (source / "bond-evidence.json").write_text("{}")
                 (source / "current0031-image-binding.json").write_text("{}")
+                (source / historical_binding).write_text("{}")
+                if case == "invalid-binding-name":
+                    (source / "unexpected binding-image-binding.json").write_text("{}")
                 if case != "missing-predecessor":
                     (source / "portfolio0029-image-binding.json").write_text("{}")
                 # The real snippet operates only on owned test files here.
@@ -944,6 +948,7 @@ class CI(unittest.TestCase):
                         payload,
                     )
                     self.assertEqual((runner / "birja-verified-recovery/status.json").read_bytes(), receipt)
+                    self.assertEqual((runner / "birja-verified-recovery" / historical_binding).read_text(), "{}")
                 else:
                     self.assertNotEqual(result.returncode, 0)
 

@@ -32,3 +32,19 @@ an image-load double. All 121 CI contracts passed, including 49 recovery
 runner contracts. Independent review confirmed the change is limited to
 the test runner and preserves the archive checks. The next hosted run
 exercises the actual image load and all seven recovery stages.
+
+### Historical image binding in artifact staging
+
+The next [ops job](https://github.com/YokAI-open/Birja/actions/runs/47911531702/job/146950276115)
+passed all seven serial stages on archive SHA-256
+`5561317b50fd3eb63c63f48302aaeb165ac842a7299d8dc8d4658fc75b7a6b8f`.
+It stopped in the subsequent artifact staging step. The filename pattern
+excluded the verified `retained0017-refusal-image-binding.json` record.
+
+The staging pattern now accepts dash-separated alphanumeric binding names.
+The regression executes the actual staging step with the historical
+record and verifies its copied bytes. It also checks that a filename
+containing a space is refused. Replaying the corrected staging step with
+the previously verified local archive and receipt preserved all eight
+binding records and passed both checksum checks. All 121 CI contracts
+passed. The hosted release still requires its own successful artifact upload.

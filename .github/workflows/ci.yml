@@ -412,7 +412,7 @@ jobs:
           done
           bindings=$(sudo -- find "$recovery_source" -maxdepth 1 -type f -name '*-image-binding.json' -printf '%f\n')
           while IFS= read -r name; do
-            [[ "$name" =~ ^[a-z0-9]+-image-binding\.json$ ]]
+            [[ "$name" =~ ^[a-z0-9]+(-[a-z0-9]+)*-image-binding\.json$ ]]
             sudo -- install -m 600 -o "$(id -u)" -g "$(id -g)" "$recovery_source/$name" "$recovery_stage/$name"
             sudo -- cmp -s "$recovery_source/$name" "$recovery_stage/$name"
           done <<< "$bindings"
