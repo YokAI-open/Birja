@@ -302,9 +302,7 @@ def test_due_principal_replaces_face_mark_and_detached_coupon_counts_once():
     )
     due = date(2030, 11, 19)
     coupon = PendingBondCash("northern-2030", "Northern Trust", "coupon", due, D("41.50"))
-    par = PendingBondCash(
-        "northern-2030", "Northern Trust", "principal", due, D("2000.00"), True
-    )
+    par = PendingBondCash("northern-2030", "Northern Trust", "principal", due, D("2000.00"), True)
 
     value = calculate_portfolio(D(8000), D(10000), [bond], pending_bond_cash=(coupon, par))
     assert value.total_value == value.known_value == D("10041.50")
