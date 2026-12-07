@@ -25,7 +25,7 @@ check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
 ## Phases
 
 - [x] **Phase 28: Qualify bond sources and prices** - Qualify real terms, affordable issues and reproducible prices for Treasuries and U.S. corporate bonds. (completed 2026-12-06)
-- [ ] **Phase 29: Trade bonds in existing portfolios** - Find supported issues and buy or sell with exact virtual USD previews and receipts.
+- [x] **Phase 29: Trade bonds in existing portfolios** - Find supported issues and buy or sell with exact virtual USD previews and receipts. (completed 2026-12-07)
 - [ ] **Phase 30: Settle coupons and redemption** - Credit contractual cash and show bond holdings and payments in Portfolio and History.
 - [ ] **Phase 31: Verify recovery and production trading** - Prove exact upgrade and recovery in release CI and reconcile both categories on the serving release.
 
@@ -73,32 +73,32 @@ check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
 4. Concurrent orders across bonds, stock and crypto share the selected portfolio's cash limit. Each authorized fill commits exactly one cash and position change within available cash and face. Invalid lot, insufficient funds or face, closed portfolio or wrong owner leaves those records unchanged.
 5. The receipt shows issue, face, cash change and resulting cash and bond position. After later source or terms updates, the retained execution evidence still reproduces the fill price from the exact terms, source observation and applicable model version. Retrying the same authorized payload returns the original receipt without changing cash or face again. Reusing an order key for a different payload or portfolio is refused.
 
-**Plans**: 8 plans
+**Plans**: 8 of 8 complete
 
 **Wave 1**
 
-- [ ] [29-01-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-01-PLAN.md) — Add the shared ledger schema and restricted migration to 0030.
+- [x] [29-01-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-01-PLAN.md) — Add the shared ledger schema and restricted migration to 0030.
 
 **Wave 2** *(after Wave 1)*
 
-- [ ] [29-02-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-02-PLAN.md) — Preserve stock, dividend and portfolio startup and behavior on 0030.
-- [ ] [29-03-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-03-PLAN.md) — Publish current pricing inputs and expose search and trading availability.
-- [ ] [29-04-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-04-PLAN.md) — Protect legacy Portfolio and History reads on the shared ledger.
+- [x] [29-02-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-02-PLAN.md) — Preserve stock, dividend and portfolio startup and behavior on 0030.
+- [x] [29-03-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-03-PLAN.md) — Publish current pricing inputs and expose search and trading availability.
+- [x] [29-04-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-04-PLAN.md) — Protect legacy Portfolio and History reads on the shared ledger.
 
 **Wave 3** *(after the corresponding Wave 2 plans)*
 
-- [ ] [29-05-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-05-PLAN.md) — Show accurate incomplete valuation in existing Portfolio views.
-- [ ] [29-06-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-06-PLAN.md) — Confirm exact trades atomically and recover immutable receipts.
+- [x] [29-05-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-05-PLAN.md) — Show accurate incomplete valuation in existing Portfolio views.
+- [x] [29-06-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-06-PLAN.md) — Confirm exact trades atomically and recover immutable receipts.
 
 **Wave 4** *(after Wave 3)*
 
-- [ ] [29-07-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-07-PLAN.md) — Connect Bonds in Markets to the owned portfolio ticket and receipt.
+- [x] [29-07-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-07-PLAN.md) — Connect Bonds in Markets to the owned portfolio ticket and receipt.
 
 **Wave 5** *(after Wave 4)*
 
-- [ ] [29-08-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-08-PLAN.md) — Verify both round trips on the built isolated candidate.
+- [x] [29-08-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-08-PLAN.md) — Verify both round trips on the built isolated candidate.
 
-[UI specification](phases/29-trade-bonds-in-existing-portfolios/29-UI-SPEC.md) · [Validation strategy](phases/29-trade-bonds-in-existing-portfolios/29-VALIDATION.md)
+[Phase 29 verification](phases/29-trade-bonds-in-existing-portfolios/29-VERIFICATION.md) · [Candidate evidence](phases/29-trade-bonds-in-existing-portfolios/29-CANDIDATE.md) · [UI specification](phases/29-trade-bonds-in-existing-portfolios/29-UI-SPEC.md)
 
 **UI hint**: yes
 
@@ -144,7 +144,7 @@ check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
 | Phase | Plans Complete | Status | Completed |
 |---|---|---|---|
 | 28. Qualify bond sources and prices | 2/2 | Complete    | 2026-12-06 |
-| 29. Trade bonds in existing portfolios | 0/8 | Ready to execute | — |
+| 29. Trade bonds in existing portfolios | 8/8 | Complete    | 2026-12-07 |
 | 30. Settle coupons and redemption | 0/TBD | Not started | — |
 | 31. Verify recovery and production trading | 0/TBD | Not started | — |
 

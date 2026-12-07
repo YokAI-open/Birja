@@ -88,6 +88,6 @@ Database and Redis tests used guarded, digest-pinned disposable fixtures. The 00
 
 ## Next plan handoff
 
-Plan 07 can wire the client to the scoped routes above. Plan 08 can use the same paths in browser integration and recover an interrupted confirmation by its original key. Phase 30 adds bond values to portfolio reads and Phase 31 adds eligible coupon and maturity cash flows.
+Plan 07 can wire the client to the scoped routes above. Plan 08 can use the same paths in browser integration and recover an interrupted confirmation by its original key. Phase 30 adds bond values to portfolio reads, eligible coupon and maturity cash flows, and bond History. Phase 31 verifies recovery and production trading.
 
 ## Self-Check: PASSED

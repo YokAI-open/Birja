@@ -24,17 +24,17 @@ the guarded fixture imports that clock. The replacement Treasury input has a
 synthetic 20-basis-point increase and comes through the same authenticated
 publication path. The corporate input remains unchanged during reprice.
 
-Reproduce the candidate from `a5f95f17634aeb60bb9117ce1dd53c11b99739d1` with
+Reproduce the candidate from `3a6f35c1382c109ee10d1404dedaa00d14f401b0` with
 `python3 deploy/tests/run-stock-browser.py --suite bonds`. The December 7 run
-completed the unfiltered journey in 16.3 seconds. Its manifest verifies 416
-source SHA-256 values against the Git tree. Docker reported these actual
-running image IDs.
+completed the unfiltered journey in 21.1 seconds after the review fixes.
+Its manifest verifies 416 source SHA-256 values against the Git tree.
+Docker reported these running image IDs.
 
 | Component | Image SHA-256 |
 | --- | --- |
-| Backend | `0278c07aee3364c1930754214b3b4517de557d28349d099eaeef71c18a03d0a0` |
-| Frontend | `b1e51fb8c177e2a7a52c09c35886e18ce1a1a55a79f9434dbeb658ab8b0cb30e` |
-| Scheduler | `352d71056c266f9f588948a2ea9c4213ad5c6112a299d7bfafc7c5d48883abca` |
+| Backend | `3e2bb7b1c03f3cc89611f2885d5bdfbc1f55b1e284983c96f8291130853cec8a` |
+| Frontend | `e567433b74a00a0984564e98f95e79c313d1eb7cde827c9c1a44484456e1c84a` |
+| Scheduler | `7218595d08c4bdcd7e26d92c35ebc24f18bde3ec5e9bb3921bb6ad8d41a38cdf` |
 | PostgreSQL | `cfa2e71288d77dfaae646f2e34b8f8a3a0bf081118208d3f276e566684f2b13b` |
 | Redis | `0e5c99f2ed80c2011fcfa9a8b46b423c8236af90c4466ca794f2d9add4498cdd` |
 
@@ -90,15 +90,15 @@ the available-width effect of 200% zoom. This run used headless viewport
 resizing at device pixel ratio 1. Native browser zoom remains unverified.
 
 The selected evidence files are in the private local directory
-`/tmp/birja-phase29-candidate-br77zcj_`. The receipt IDs and values in these
+`/tmp/birja-phase29-final-a2ahuyi1`. The receipt IDs and values in these
 files belong to the synthetic fixture. The harness removed its containers,
 networks and volumes after the run.
 
 | File | SHA-256 |
 | --- | --- |
-| `bond-candidate.json` | `d380bb3d1ba9b9c7002205e98c26454a700ebe640c894327922434a2463ba79d` |
-| `bond-browser-evidence.json` | `30adf848fc7d04fcca7d4fa5eee6f6aed169d5f92ca35e1ed8e9bb73b0d8a912` |
-| `browser-bonds.log` | `ec9574954e0d25112773a1b93ee3845a0653a5e751451a5dfe125c247a3e849c` |
+| `bond-candidate.json` | `7b32d167ae10b94c7cae6cc735c3e800508954a82df78724e858b721bf28b0d8` |
+| `bond-browser-evidence.json` | `0bb053a177913bb8c2a415622ddcc073a75da093ca1548b0d82254e8aa9bebe5` |
+| `browser-bonds.log` | `f6f4f5c83e3191bcc9c3a0d03e18953b76e4693fb8e9f5e9ea0f2b7c8f8323be` |
 | `bond-preview-1280.png` | `057985b37bbc3a84b2dbb6c79f4ddd621ab680562450498bbb56e75a12d47d28` |
 | `bond-preview-640.png` | `827fab62c74c78da2a0b151180cdea1f75810b88e2d779de70b996da8b4c0d05` |
 | `bond-preview-375.png` | `6d98ffb02e19c4ad04edb9246db5687e870715356ae2eb3847519113742a0d35` |
@@ -121,7 +121,7 @@ uv run --offline --locked --no-sync coverage report \
 uv run --offline --locked --no-sync pytest -q tests/test_critical_coverage_config.py
 ```
 
-- 99 focused tests passed. The two-module result was 100% across 196 statements
+- Before the review fixes, 99 focused tests passed. The two-module result was 100% across 196 statements
   and 42 branches. The 0030 schema, publication, market rules, lot sizing,
   exact cash movement, idempotency, and existing History/Portfolio checks all
   passed in that run.
@@ -131,6 +131,17 @@ uv run --offline --locked --no-sync pytest -q tests/test_critical_coverage_confi
 - The frontend type check, scoped TypeScript lint and formatting, and Vite
   build passed. Vite reported the existing chunk-size warning.
 - All 13 browser runner contracts passed.
+
+## Final source recheck
+
+After the two review fixes, 54 bond math, trading, Markets API and trade API
+cases passed on the guarded stack at `3a6f35c1`. The two critical modules
+again reached 100% across 196 statements and 42 branches. The final
+frontend run passed 1,479 tests in 70 files, TypeScript and ESLint. The
+full built Chromium journey was repeated at that same source, including
+both purchase and sale pairs. The schema, publication, legacy readers and
+financial transaction services retained their previously verified code.
+[Review fixes](29-REVIEW-FIX.md)
 
 ## Release boundary
 

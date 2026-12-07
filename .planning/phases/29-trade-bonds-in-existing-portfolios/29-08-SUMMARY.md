@@ -94,6 +94,14 @@ the original receipt after losing the server's confirmation response.
   maturity, bond valuation and bond History. Phase 31 owns successor encrypted
   recovery and production verification. This plan's receipts are local.
 
+## Recheck after code review
+
+The built Chromium run repeated all four fills on `3a6f35c1` after the two
+review fixes. The final image and receipt digests and width-equivalent
+reflow screenshots are in the [candidate record](29-CANDIDATE.md).
+The affected backend suite passed 54 tests with the 100% two-module gate.
+The full frontend suite passed 1,479 tests, TypeScript and ESLint.
+
 ## Self-Check: PASSED
 
 Verified the scoped task commits, the bound candidate and all seven selected

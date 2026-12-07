@@ -17,11 +17,11 @@ virtual USD balance. [Project](PROJECT.md#current-milestone-v17-us-bond-trading)
   collection, display, price derivation and retention as applicable. A
   bounded real-data check records accepted source versions, complete issue
   terms, observation dates and reachable inputs for each category.
-- [ ] **BOND-03** — Each executable price is reproducible from a permitted
+- [x] **BOND-03** — Each executable price is reproducible from a permitted
   issue quote or from verified dated market yields. Birja distinguishes
   observed and model prices and preserves the exact issue, terms, source,
   observation date and model version used in each execution.
-- [ ] **BOND-04** — A bond is tradable only within Birja's published bond
+- [x] **BOND-04** — A bond is tradable only within Birja's published bond
   availability rules and while the necessary terms and price inputs are
   current. Source-specific age limits use observation dates, publication
   cadence and a defined grace interval. Missing, stale or contradictory
@@ -29,29 +29,29 @@ virtual USD balance. [Project](PROJECT.md#current-milestone-v17-us-bond-trading)
 
 ## Discovery and shared USD trading
 
-- [ ] **BOND-05** — In Markets, users can search supported bonds by issuer or
+- [x] **BOND-05** — In Markets, users can search supported bonds by issuer or
   issue identifier and distinguish issues by category, coupon and maturity.
   The selected issue shows the verified next coupon date, applicable lot,
   clean price per $100 face and price source and date. A modeled price is
   labelled as such wherever it can authorize a trade.
-- [ ] **BOND-06** — A buy or sell preview accepts the issue's valid face amounts
+- [x] **BOND-06** — A buy or sell preview accepts the issue's valid face amounts
   and shows the clean amount, accrued interest, any applicable coupon
   adjustment and the exact virtual USD debit or credit before confirmation.
-- [ ] **BOND-07** — Users can buy and sell supported bonds in their selected
+- [x] **BOND-07** — Users can buy and sell supported bonds in their selected
   owned portfolio. Birja uses immediate virtual settlement and zero bond
   fees or added spread. Proceeds are available in that portfolio immediately.
-- [ ] **BOND-08** — If the applicable price, terms, portfolio target or order
+- [x] **BOND-08** — If the applicable price, terms, portfolio target or order
   eligibility changes before the fill, the order cannot execute from the
   prior preview. The user can review and separately confirm a fresh preview
   once the order is eligible.
-- [ ] **BOND-09** — Concurrent stock, crypto and bond orders share the same
+- [x] **BOND-09** — Concurrent stock, crypto and bond orders share the same
   cash constraint. A transaction checks owned cash, available face and
   portfolio activity and records one exact cash and position change or
   leaves the portfolio unchanged.
-- [ ] **BOND-10** — Retrying the same authorized order returns the original
+- [x] **BOND-10** — Retrying the same authorized order returns the original
   immutable receipt and price evidence. Reusing the order key with a different
   payload or portfolio is refused. No retry can spend cash or move face twice.
-- [ ] **BOND-11** — After a fill, the user sees the confirmed bond issue, face
+- [x] **BOND-11** — After a fill, the user sees the confirmed bond issue, face
   amount, cash change and resulting cash and bond position in the selected
   portfolio. Receipt data remains available after the source or terms change.
 
@@ -127,15 +127,15 @@ structured instruments, and automated call, default or restructuring payouts.
 |---|---|---|
 | BOND-01 | 28 | Complete |
 | BOND-02 | 28 | Complete |
-| BOND-03 | 29 | Pending |
-| BOND-04 | 29 | Pending |
-| BOND-05 | 29 | Pending |
-| BOND-06 | 29 | Pending |
-| BOND-07 | 29 | Pending |
-| BOND-08 | 29 | Pending |
-| BOND-09 | 29 | Pending |
-| BOND-10 | 29 | Pending |
-| BOND-11 | 29 | Pending |
+| BOND-03 | 29 | Complete |
+| BOND-04 | 29 | Complete |
+| BOND-05 | 29 | Complete |
+| BOND-06 | 29 | Complete |
+| BOND-07 | 29 | Complete |
+| BOND-08 | 29 | Complete |
+| BOND-09 | 29 | Complete |
+| BOND-10 | 29 | Complete |
+| BOND-11 | 29 | Complete |
 | BOND-12 | 30 | Pending |
 | BOND-13 | 30 | Pending |
 | BOND-14 | 30 | Pending |

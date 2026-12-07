@@ -93,10 +93,13 @@ Making a trade at a real, recent market price and then seeing what it's worth no
   public sources and independently reproducible modeled prices (BOND-01 and
   BOND-02). [Phase 28 verification](phases/28-qualify-bond-sources-and-prices/28-VERIFICATION.md)
 
+- [x] Discover qualified Treasury and corporate bonds, preview and settle
+  simulated trades against the existing portfolio USD, and recover the same
+  recorded receipt. Verified on the isolated 0030 candidate (BOND-03–11).
+  [Phase 29 verification](phases/29-trade-bonds-in-existing-portfolios/29-VERIFICATION.md)
+
 ### Active
 
-- [ ] Discover supported fixed-coupon U.S. Treasury and corporate bond issues.
-- [ ] Buy and sell supported bonds using the existing portfolio's virtual USD.
 - [ ] Receive eligible coupons and principal and reconcile them in private History.
 - [ ] Verify a production buy and sell for each supported bond category.
 
@@ -418,8 +421,9 @@ with clear source and date labels on 2026-12-06. Numbering starts at Phase
 28. [Dividend handoff](milestones/v1.6-OPEN-HANDOFF.md)
 
 Phase 28 completed the source and pricing checks for Treasury `91282CRQ6`
-and Northern Trust `US665859AY02`. Phase 29 adds simulated orders for
-qualified issues in existing portfolios.
+and Northern Trust `US665859AY02`. Phase 29 verified simulated buy and sell
+orders in existing portfolios on an isolated candidate. Phase 30 adds coupon
+and maturity credits, bond portfolio marks, and History.
 [Phase 28 qualification](phases/28-qualify-bond-sources-and-prices/28-QUALIFICATION.md)
 
 ## Constraints
@@ -475,4 +479,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-06 after Phase 28 verification.*
+*Last updated: 2026-12-07 after Phase 29 verification.*

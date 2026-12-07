@@ -1,9 +1,9 @@
 ---
 phase: 29
 slug: trade-bonds-in-existing-portfolios
-status: draft
-nyquist_compliant: false
-wave_0_complete: false
+status: complete
+nyquist_compliant: true
+wave_0_complete: true
 created: 2026-12-06
 ---
 
@@ -42,8 +42,8 @@ reproduction evidence and the candidate obtains its own admitted inputs.
 
 ## Task map
 
-Each plan contains the exact automated command for its tasks. Run it after
-the task's test fixtures are in place and use the guarded resources above.
+Each plan contains the exact automated command for its tasks. Its matching
+summary records task results and any tested fixture corrections.
 
 | Task | Wave | Check |
 |---|---:|---|
@@ -68,10 +68,27 @@ the task's test fixtures are in place and use the guarded resources above.
 | 29-08-01 | 5 | Isolated runner contract and built browser journeys |
 | 29-08-02 | 5 | Critical coverage selector, guarded finance and candidate responsive evidence |
 
+## Execution evidence
+
+All eight plan summaries record the results against their scoped files and
+locked test settings. The populated and fresh 0030 proofs exercised the
+existing restricted roles. The final candidate at `3a6f35c1` repeated both
+browser round trips, exact receipt recovery, repayment of simulated sale
+proceeds to the portfolio, and current-price refusals. The final focused
+backend rerun passed 54 cases and both critical modules reached 100%.
+Earlier integration passed 99 bond cases, including the Phase 28 suite.
+The final frontend run passed 1,479 tests, TypeScript and ESLint.
+[Candidate proof](29-CANDIDATE.md) · [Code review](29-REVIEW.md)
+
+The candidate applied the plan's documented width-equivalent 200% reflow
+check at 1280→640px alongside mobile and keyboard checks. Native browser
+zoom remains unverified. Qualification running on the serving host and
+the successor recovery gate are Phase 31 outcomes.
+
 ## Validation sign-off
 
-- [ ] Every task has an executable check with its prerequisite fixtures.
-- [ ] Mixed-asset concurrency and migrations pass on guarded real Postgres.
-- [ ] Exact preview, immutable receipt and expiry/refusal pass for both categories.
-- [ ] Candidate browser reaches actual server and confirms both round trips.
-- [ ] Keyboard, mobile, 200% zoom and interruption checks pass on the ticket.
+- [x] Every task has an executable check with its prerequisite fixtures.
+- [x] Mixed-asset concurrency and migrations pass on guarded real Postgres.
+- [x] Exact preview, immutable receipt and expiry/refusal pass for both categories.
+- [x] Candidate browser reaches actual server and confirms both round trips.
+- [x] Keyboard, mobile, 200%-width reflow and interruption checks pass on the ticket.
