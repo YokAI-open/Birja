@@ -91,6 +91,12 @@ def install(source, args):
         lock = os.fstat(fd)
         require(stat.S_ISREG(lock.st_mode) and lock.st_uid == 0 and not lock.st_mode & 0o022)
         fcntl.flock(fd, fcntl.LOCK_EX|fcntl.LOCK_NB)
+    release = stage_ops(source.parent.parent, tested)
+    activate_ops(release, install_launcher=True)
+    print('retained_deploy_installed=true tested_source_attested=true')
+
+
+def stage_ops(source, tested, *, bond=False):
     base = Path('/var/lib/birja/ops')
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
     private(base, True)
@@ -105,12 +111,14 @@ def install(source, args):
              'deploy/backup-snapshot.py','deploy/db/bootstrap-roles.sql',
              'frontend/Dockerfile','deploy/datastore-bindings.py',
              'deploy/datastores/Dockerfile','deploy/datastores/build.sh']
-    names += call(['git','-C','/srv/birja','ls-files','deploy/nginx']).splitlines()
-    names += call(['git','-C','/srv/birja','ls-files','backend']).splitlines()
+    if bond:
+        names.append('deploy/bond-release-stage.py')
+    names += call(['git','-C',str(source),'ls-files','deploy/nginx']).splitlines()
+    names += call(['git','-C',str(source),'ls-files','backend']).splitlines()
     with tempfile.TemporaryDirectory(prefix='stage-', dir=base) as tmp:
         stage = Path(tmp)
         for name in names:
-            original = Path('/srv/birja')/name
+            original = source/name
             private(original)
             dest = stage/name
             dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -127,6 +135,26 @@ def install(source, args):
         release = releases/sha
         if not release.exists(): shutil.copytree(stage, release)
         verify(release)
+    return release
+
+
+def activate_ops(release, *, install_launcher=False):
+    verify(release)
+    base = release.parent.parent
+    if install_launcher:
+        configure_launcher()
+    switch = base/'current.tmp'
+    require(not switch.exists() and not switch.is_symlink())
+    switch.symlink_to(release)
+    os.replace(switch, base/'current')
+    fd = os.open(base, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def configure_launcher():
     # Own only source selection, leaving the supported legacy launcher present
     # across checkout of a tag that contains an obsolete privileged deploy.sh.
     call(['git','-C','/srv/birja','sparse-checkout','set','--no-cone','/*','!/deploy/'])
@@ -146,11 +174,14 @@ def install(source, args):
     temp.write_text('#!/bin/bash\nexec /var/lib/birja/ops/current/deploy/deploy-entrypoint.sh "$@"\n')
     temp.chmod(0o500)
     os.replace(temp, launcher)
-    switch = base/'current.tmp'
-    require(not switch.exists() and not switch.is_symlink())
-    switch.symlink_to(release)
-    os.replace(switch, base/'current')
-    print('retained_deploy_installed=true tested_source_attested=true')
+
+
+def bond_stage(source):
+    private(source)
+    spec = importlib.util.spec_from_file_location('bond_release_stage', source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def main():
@@ -160,11 +191,22 @@ def main():
     if args and args[0] == '--install':
         install(source, args)
         return
-    require(args in [[], ['--rollback'], ['--start-selected-datastores'], ['--dividend-status'], ['--help'], ['-h']])
+    if args and args[0] == '--bond-cutover':
+        require(len(args) == 5 and args[1:4] ==
+                ['--approved-operation', 'bond-0031-cutover', '--tested-source'])
+        require(os.environ.get('BIRJA_BACKUP_LOCK_FD') is None)
+        bond_stage(source.parent/'bond-release-stage.py').cutover(args[4], stage_ops, activate_ops)
+        return
+    require(args in [[], ['--rollback'], ['--start-selected-datastores'], ['--dividend-status'],
+                     ['--bond-status'], ['--help'], ['-h']])
     release = source.parent.parent
     require(release.parent == Path('/var/lib/birja/ops/releases'))
-    verify(release)
+    manifest = verify(release)
     require(Path('/var/lib/birja/ops/current').resolve() == release)
+    if args == ['--bond-status']:
+        require('deploy/bond-release-stage.py' in manifest['files'])
+        bond_stage(release/'deploy/bond-release-stage.py').status()
+        return
     require(os.environ.get('DEPLOY_REF','main') in {'main','v0.3.1',verify(release)['tested_source']})
     # No caller-controlled bundle/Compose/service routing. Only the supported
     # ref is retained from the environment; deploy.sh applies its allowlist.
