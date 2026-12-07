@@ -1021,6 +1021,7 @@ describe("Markets bonds", () => {
     market_session: "open",
     next_open_at: null,
     as_of: "2026-12-07T16:00:00Z",
+    valid_until: "2026-12-07T21:00:00Z",
   };
   const corporate = {
     ...treasury,
@@ -1090,6 +1091,7 @@ describe("Markets bonds", () => {
       state: "market_closed",
       market_session: "market_closed",
       next_open_at: new Date(Date.now() + 90 * 60_000).toISOString(),
+      valid_until: null,
     };
     vi.stubGlobal(
       "fetch",
@@ -1109,5 +1111,50 @@ describe("Markets bonds", () => {
     expect(screen.getByText("Opens in 1 hr 30 min")).toBeVisible();
     expect(screen.getByText(/Treasury HQM/)).toBeVisible();
     expect(screen.queryByRole("link", { name: /^Trade / })).not.toBeInTheDocument();
+  });
+
+  it("withdraws Trade at the server cutoff and refreshes the verified closing mark", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date("2031-02-01T04:00:00Z"));
+    const open = { ...treasury, valid_until: "2026-12-07T16:00:06Z" };
+    const closed = {
+      ...open,
+      state: "market_closed",
+      market_session: "market_closed",
+      as_of: open.valid_until,
+      valid_until: null,
+    };
+    let finishRefresh!: (response: Response) => void;
+    const detail = vi
+      .fn<() => Promise<Response>>()
+      .mockImplementationOnce(() => ok(open))
+      .mockImplementationOnce(() => new Promise((resolve) => (finishRefresh = resolve)));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) => {
+        if (path === "/api/v2/bonds") return ok({ items: [open] });
+        if (path === "/api/v2/bonds/treasury-note") return detail();
+        return ok(payload());
+      }),
+    );
+    renderWithClient(
+      <SignedIn>
+        <MarketsPage portfolioId="2" />
+      </SignedIn>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Bonds" }));
+    expect(await screen.findByRole("link", { name: "Trade U.S. Treasury" })).toBeVisible();
+    expect(detail).toHaveBeenCalledTimes(1);
+
+    await act(async () => vi.advanceTimersByTimeAsync(6_050));
+    expect(screen.queryByRole("link", { name: "Trade U.S. Treasury" })).not.toBeInTheDocument();
+    expect(screen.getByText("Checking trading availability…")).toBeVisible();
+    expect(detail).toHaveBeenCalledTimes(2);
+
+    await act(async () => finishRefresh(await ok(closed)));
+    expect(await screen.findByText("Market closed.")).toBeVisible();
+    expect(screen.getByText(/Treasury CMT/)).toBeVisible();
+    expect(screen.queryByRole("link", { name: "Trade U.S. Treasury" })).not.toBeInTheDocument();
+    expect(detail).toHaveBeenCalledTimes(2);
   });
 });

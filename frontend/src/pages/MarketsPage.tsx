@@ -113,6 +113,7 @@ function BondMarkets({
   const [composing, setComposing] = useState(false);
   const input = search.trim();
   const [submitted, setSubmitted] = useState(input);
+  const [expiredCutoff, setExpiredCutoff] = useState<string | null>(null);
   const searchField = useRef<HTMLInputElement>(null);
   const selectedRow = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -135,15 +136,43 @@ function BondMarkets({
   const issueKey = selected?.issue_key;
   const detail = useQuery({
     queryKey: ["bonds", email, epoch, "detail", issueKey],
-    queryFn: ({ signal }) => fetchBondIssue(issueKey!, signal),
+    queryFn: async ({ signal }) => {
+      const started = performance.now();
+      const bond = await fetchBondIssue(issueKey!, signal);
+      // Anchor server time to the start of the request. This includes the
+      // entire round trip in elapsed time and keeps a skewed device clock out.
+      const tradeUntil =
+        bond.valid_until === null
+          ? null
+          : started + (Date.parse(bond.valid_until) - Date.parse(bond.as_of));
+      const expiredOnArrival = tradeUntil !== null && performance.now() >= tradeUntil;
+      return { bond, tradeUntil, expiredOnArrival };
+    },
     enabled: ready && issueKey !== undefined,
     retry: false,
     gcTime: 0,
     refetchInterval: 30_000,
   });
-  const bond = !detail.isError ? detail.data : undefined;
+  const timedDetail = !detail.isError ? detail.data : undefined;
+  const bond = timedDetail?.bond;
+  const tradeUntil = timedDetail?.tradeUntil ?? null;
+  const cutoff = bond?.valid_until ? bond.issue_key + "/" + bond.valid_until : null;
+  const expired =
+    cutoff !== null && (cutoff === expiredCutoff || timedDetail?.expiredOnArrival === true);
+  const { refetch: refetchDetail } = detail;
+  useEffect(() => {
+    if (cutoff === null || tradeUntil === null || cutoff === expiredCutoff) return;
+    const timer = window.setTimeout(
+      () => {
+        setExpiredCutoff(cutoff);
+        void refetchDetail({ cancelRefetch: false });
+      },
+      Math.max(0, Math.ceil(tradeUntil - performance.now())),
+    );
+    return () => window.clearTimeout(timer);
+  }, [cutoff, expiredCutoff, refetchDetail, tradeUntil]);
   const closed = bond?.market_session === "market_closed";
-  const reason = bond && bondStateMessage(bond.state);
+  const reason = expired ? "Checking trading availability…" : bond && bondStateMessage(bond.state);
   const category = selected?.category === "treasury" ? "Treasury" : "Corporate";
   const restoreFocus = useCallback((panel: HTMLElement | null) => {
     if (!panel) return;
@@ -327,7 +356,7 @@ function BondMarkets({
                   {formatBondFace(bond.face_increment)} increments
                 </p>
               )}
-              {bond.state === "open" && bond.price && (
+              {bond.state === "open" && bond.price && !expired && (
                 <div className="market-action-row">
                   {portfolioBlock === "pending" ? (
                     <p role="status" className="text-muted-foreground">

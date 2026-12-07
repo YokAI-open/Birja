@@ -34,6 +34,7 @@ const bond = {
   market_session: "open",
   next_open_at: null,
   as_of: asOf,
+  valid_until: deadline,
 } as const;
 
 function context(portfolioId: string): BondTradeContext {
@@ -242,7 +243,7 @@ it("shows a verified closed price and preserves the issue when switching portfol
     (id) => ({
       ...context(id),
       valid_until: null,
-      bond: { ...bond, state: "market_closed", market_session: "market_closed" },
+      bond: { ...bond, state: "market_closed", market_session: "market_closed", valid_until: null },
     }),
   );
   expect(await screen.findByText("Market closed.")).toBeVisible();

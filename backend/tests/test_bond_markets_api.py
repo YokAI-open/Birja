@@ -83,6 +83,7 @@ async def test_bond_discovery_is_signed_in_scoped_and_exposes_modeled_terms(
         assert detail.status_code == 200
         row = detail.json()
         assert row["category"] == category and row["state"] == "open"
+        assert datetime.fromisoformat(row["valid_until"]) == datetime(2026, 12, 7, 21, tzinfo=UTC)
         assert Decimal(row["coupon_percent"]) == Decimal(coupon)
         assert Decimal(row["minimum_face"]) == Decimal(lot)
         assert date.fromisoformat(row["next_coupon_date"]) < date.fromisoformat(
@@ -96,6 +97,12 @@ async def test_bond_discovery_is_signed_in_scoped_and_exposes_modeled_terms(
         assert "91282CRQ6" not in detail.text and "US665859AY02" not in detail.text
     assert (await auth_client.get("/api/v2/bonds/other-issue")).status_code == 404
     assert (await auth_client.get("/api/v2/bonds", params={"q": "x" * 81})).status_code == 422
+
+    closes_at = datetime(2026, 12, 7, 21, tzinfo=UTC)
+    monkeypatch.setattr(bond_markets, "bond_clock", lambda: closes_at)
+    closed = (await auth_client.get(f"/api/v2/bonds/{TREASURY_KEY}")).json()
+    assert closed["state"] == "market_closed" and closed["valid_until"] is None
+    assert closed["price"]["price_kind"] == "modeled"
 
 
 async def test_bond_display_and_executable_authority_expire_independently(

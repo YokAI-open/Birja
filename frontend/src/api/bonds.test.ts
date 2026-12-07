@@ -22,6 +22,7 @@ const market = {
   market_session: "open",
   next_open_at: null,
   as_of: "2026-12-07T16:00:00Z",
+  valid_until: "2026-12-07T21:00:00Z",
 };
 
 const response = (value: unknown, status = 200) =>
@@ -48,6 +49,9 @@ it.each([
   { price: { ...market.price, observed_on: "2026-02-31" } },
   { price: { ...market.price, model_version: "corporate_hqm_spot_v1" } },
   { market_session: "market_closed" },
+  { valid_until: null },
+  { valid_until: "2026-12-07T15:00:00Z" },
+  { state: "market_closed", market_session: "market_closed" },
 ])("rejects malformed or mismatched bond details %#", async (changes) => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...market, ...changes })));
   await expect(fetchBondIssue("treasury-note")).rejects.toThrow("Unexpected bond response");

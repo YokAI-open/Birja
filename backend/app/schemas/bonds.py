@@ -36,6 +36,7 @@ class BondMarketOut(BaseModel):
     market_session: SessionState
     next_open_at: datetime | None
     as_of: datetime
+    valid_until: datetime | None
 
     @classmethod
     def from_state(cls, state: BondMarketState) -> BondMarketOut:
@@ -68,6 +69,7 @@ class BondMarketOut(BaseModel):
             market_session=state.session.state,
             next_open_at=state.session.next_open_at,
             as_of=state.as_of,
+            valid_until=state.valid_until,
         )
 
 

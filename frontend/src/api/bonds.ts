@@ -30,6 +30,7 @@ export type BondMarket = Readonly<{
   market_session: BondSession;
   next_open_at: string | null;
   as_of: string;
+  valid_until: string | null;
 }>;
 
 export type BondTradeContext = Readonly<{
@@ -141,6 +142,7 @@ function parseMark(value: unknown, category?: BondCategory): BondMark {
 function parseMarket(value: unknown, issueKey?: string): BondMarket {
   const market = record(value);
   const category = market.category;
+  const cutoff = market.valid_until;
   if (
     !isBondIssueKey(market.issue_key) ||
     (issueKey !== undefined && market.issue_key !== issueKey) ||
@@ -151,6 +153,8 @@ function parseMarket(value: unknown, issueKey?: string): BondMarket {
       market.market_session as string,
     ) ||
     !instant(market.as_of) ||
+    (cutoff !== null && (!instant(cutoff) || Date.parse(cutoff) < Date.parse(market.as_of))) ||
+    (market.state === "open") !== (cutoff !== null) ||
     (market.next_open_at !== null && !instant(market.next_open_at)) ||
     (market.coupon_percent !== null && !matches(market.coupon_percent, unsigned)) ||
     (market.maturity_date !== null && !calendarDate(market.maturity_date)) ||
@@ -255,7 +259,7 @@ export async function fetchBondTradeContext(
   )
     throw unexpected();
   const market = parseMarket(body.bond, issueKey);
-  if (market.state === "open" && body.valid_until === null) throw unexpected();
+  if (market.valid_until !== body.valid_until) throw unexpected();
   return body as BondTradeContext;
 }
 

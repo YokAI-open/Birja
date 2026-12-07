@@ -40,6 +40,7 @@ const bond = {
   market_session: "open",
   next_open_at: null,
   price: mark,
+  valid_until: deadline,
 } as const;
 const details = {
   portfolio_id: "1",
