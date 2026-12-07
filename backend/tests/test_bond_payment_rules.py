@@ -1,60 +1,15 @@
 import json
 from datetime import UTC, date, datetime, timedelta
-from pathlib import Path
 
 import pytest
 
 from app.services.bond_payment_rules import ContractReviewPacket, derive_contract_schedule
-from app.services.bond_qualification import BondRefused, terms_revision, validate_terms
+from app.services.bond_qualification import BondRefused, validate_terms
+from tests.bond_payment_fixtures import archived_contract_payload, reviewed_packet
 
-ARCHIVE = Path(__file__).resolve().parents[2] / (
-    ".planning/phases/28-qualify-bond-sources-and-prices/28-QUALIFICATION-INPUTS.json"
-)
 REVIEW_CLOCK = datetime(2026, 12, 7, 16, tzinfo=UTC)
 TREASURY = "treasury"
 CORPORATE = "corporate"
-
-
-def archived_contract_payload(cohort):
-    row = next(
-        row
-        for row in json.loads(ARCHIVE.read_bytes())["issues"]
-        if row["terms"]["cohort"] == cohort
-    )
-    return {
-        "schema_version": 1,
-        "terms": row["terms"],
-        "terms_sources": row["terms_sources"],
-        "review_scope": "terms_payments_and_retention",
-        "banking_calendar": {
-            "kind": "federal_reserve" if cohort == TREASURY else "new_york_banking",
-            "source": {
-                "publisher": "Reviewed fixture calendar",
-                "source_url": (
-                    "https://www.frbservices.org/about/holiday-schedules/"
-                    if cohort == TREASURY
-                    else "https://www.nysenate.gov/legislation/laws/GCN/24"
-                ),
-                "source_version": "phase-28-fixture",
-                "sha256": "a" * 64,
-                "locator": "Verified closure days affecting the fixture",
-                "scope_reference": row["terms_sources"][0]["scope_reference"],
-            },
-            "coverage_start": "2026-04-30",
-            "coverage_end": "2030-11-20",
-            "closed_dates": ["2027-10-11", "2028-10-09", "2029-10-08"]
-            if cohort == TREASURY
-            else [],
-        },
-    }
-
-
-def reviewed_packet(payload):
-    packet = ContractReviewPacket.model_validate_json(json.dumps(payload))
-    revision = terms_revision(packet)
-    payload["terms"]["terms_revision"] = revision
-    payload["terms"]["review"]["terms_revision"] = revision
-    return ContractReviewPacket.model_validate_json(json.dumps(payload))
 
 
 @pytest.mark.parametrize(
@@ -123,6 +78,7 @@ def test_maturity_review_can_renew_without_curves_or_outstanding_trade_status(co
         ("bad_digest", "terms_revision_mismatch"),
         ("coverage", "payment_calendar_out_of_range"),
         ("wrong_calendar", "payment_calendar_mismatch"),
+        ("bad_calendar", "invalid_payment_calendar"),
         ("removed_holiday", "payment_schedule_conflict"),
         ("wrong_cutoff", "payment_schedule_conflict"),
         ("expired", "terms_review_expired"),
@@ -137,6 +93,8 @@ def test_incomplete_or_conflicting_proof_is_refused(case, reason):
         payload["banking_calendar"]["coverage_end"] = "2029-10-14"
     elif case == "wrong_calendar":
         payload["banking_calendar"]["kind"] = "new_york_banking"
+    elif case == "bad_calendar":
+        payload["banking_calendar"]["closed_dates"].append("2029-10-08")
     elif case == "removed_holiday":
         payload["banking_calendar"]["closed_dates"] = []
     elif case == "wrong_cutoff":
@@ -152,3 +110,20 @@ def test_incomplete_or_conflicting_proof_is_refused(case, reason):
     )
     with pytest.raises(BondRefused, match=reason):
         derive_contract_schedule(packet, as_of=REVIEW_CLOCK)
+
+
+def test_corporate_calendar_must_cover_the_record_date():
+    payload = archived_contract_payload(CORPORATE)
+    payload["banking_calendar"]["coverage_start"] = "2026-05-05"
+    with pytest.raises(BondRefused, match="payment_calendar_out_of_range"):
+        derive_contract_schedule(reviewed_packet(payload), as_of=REVIEW_CLOCK)
+
+
+def test_current_unchanged_corporate_payments_do_not_depend_on_price_rating():
+    payload = archived_contract_payload(CORPORATE)
+    original = derive_contract_schedule(reviewed_packet(payload), as_of=REVIEW_CLOCK)
+    payload["terms"]["review"]["high_grade"] = False
+    packet = reviewed_packet(payload)
+    assert derive_contract_schedule(packet, as_of=REVIEW_CLOCK) == original
+    with pytest.raises(BondRefused, match="terms_unsupported"):
+        validate_terms(packet.terms, as_of=REVIEW_CLOCK)

@@ -1,4 +1,4 @@
-# Review and publish bond price inputs
+# Review and publish bond inputs
 
 The simulator uses reviewed Treasury CMT and Treasury HQM observations for
 its two registered bonds. Phase 28 preserved the approved terms, references
@@ -83,7 +83,7 @@ closure on January 1, 2027 when those dates are reviewed and covered.
 
 ## Review, publish and read back
 
-Run the publisher on an admitted schema 0030 target via the existing
+Run the publisher on an admitted schema 0031 target via the existing
 authenticated `birja_migrator` identity. Set `BIRJA_BOND_DATABASE_URL`
 through the protected operator environment and use the trusted
 `DATABASE_SSL_CA_FILE`. Keep connection credentials out of commands,
@@ -94,12 +94,16 @@ check at the current clock independently of the database.
 uv run --offline --locked --no-sync python -m app.tasks.bond_publish review \
   /secure/bond-inputs/current-issue.json
 uv run --offline --locked --no-sync python -m app.tasks.bond_publish publish \
-  /secure/bond-inputs/current-issue.json
+  /secure/bond-inputs/current-issue.json \
+  --contract /secure/bond-inputs/current-contract.json
 ```
 
 Keep the issue key, input digest and version ID from the receipt. An identical
-current packet returns `changed: false` and the existing version ID. Earlier
-observations, conflicting revisions and expired scope are refused. Publish a
+current packet returns `changed: false` and the existing version ID. Check
+`version_id` and `refusal` after combined publication. An independently
+reviewed contract may commit even if the price is refused. When the contract
+is already admitted, publish a matching current quote without `--contract`.
+Earlier observations, conflicting revisions and expired scope are refused. Publish a
 reviewed correction for the same observation with its new acquisition or
 review. The application reads the new active pointer per request and keeps prior
 versions available for receipt replay. Verify the signed-in readback at
@@ -115,10 +119,63 @@ its valid display scope. Release preflight must establish readiness for each
 issue at its actual clock and report any expired or withdrawn authority as
 unavailable. The Phase 28 archive is for reproduction at its recorded clock.
 
+## Review contractual payments
+
+Prepare a separate contract packet for each issue. Use the same reviewed
+`terms` and `terms_sources` structure as the quote packet. Verify scope for
+use in virtual payments and retention, exact issue identity, terms and
+standing, the full semiannual schedule, and coverage through adjusted
+redemption. Renew the review before its exclusive expiry, with at most
+31 days between `terms.review.reviewed_at` and `terms.review.valid_until`.
+Use an affirmative review of the unchanged contractual amounts or document
+any conflicting evidence. Where the final due date has passed, review the
+same maturity and payment terms for catch-up.
+
+| Packet field | Value |
+|---|---|
+| `schema_version` | `1` |
+| `terms`, `terms_sources` | Normalized issue terms, current issue review and exact scoped source references |
+| `review_scope` | `terms_payments_and_retention` |
+| `banking_calendar.kind` | `federal_reserve` for Treasury or `new_york_banking` for corporate |
+| `banking_calendar.source` | A reviewed source reference, in the same shape as each `terms_sources` entry |
+| `banking_calendar.coverage_start`, `coverage_end` | Inclusive dates covering every cutoff and adjusted payment |
+| `banking_calendar.closed_dates` | Sorted unique weekday banking closures in the covered interval |
+| `resolves_review_id` | Omit for routine publication. Give the current hold review ID for an explicit resolution. |
+
+Use the [Federal Reserve holiday schedule](https://www.frbservices.org/about/holiday-schedules/)
+or [New York banking calendar's statutory holidays](https://www.nysenate.gov/legislation/laws/GCN/24)
+as applicable. Compare the actual reviewed closure dates and independently
+confirm each date in the issue schedule. Treasury uses New York midnight
+on the fourth preceding Fed business day before the adjusted payment.
+Corporate reviews encode the nominal record date at 17:00 New York, including
+nonbusiness dates. Payments may start at New York midnight on the adjusted
+payable date. The last coupon and principal have separate obligation IDs.
+
+```bash
+uv run --offline --locked --no-sync python -m app.tasks.bond_publish review-contract \
+  /secure/bond-inputs/current-contract.json
+uv run --offline --locked --no-sync python -m app.tasks.bond_publish publish-contract \
+  /secure/bond-inputs/current-contract.json
+```
+
+The terms-only command takes no quote, yield or trading-calendar evidence.
+`review-contract` reports the economic fingerprint and obligation count.
+`publish-contract` returns the recorded review ID, whether the head changed
+and whether the issue is held. A held contract or refused price exits with
+status 2 even when the restricted evidence was saved. An equivalent renewal preserves original
+obligation IDs. For an upgraded 0030 issue, the first admitted contract
+must match the retained input's confirmed terms. A separately reviewed
+conflict preserves the proposed evidence and holds the issue. Resolve an
+erroneous hold with a more recent, independently confirmed review of the
+original economics and the exact held review ID. A quote-only update
+cannot remove a hold or renew expired terms. Retain the review IDs with
+the restricted evidence record.
+
 ## Isolated candidate contract
 
 The guarded candidate uses `BondInputPacket.model_validate_json` and the same
-transactional `publish_bond_input(db, packet, clock=...)` under the admitted
-migrator identity. A controlled clock belongs to the test process. The CLI
-uses the current UTC clock. Tightly scoped fixture examples for both issues
-live in [test_bond_publish.py](../backend/tests/test_bond_publish.py).
+transactional `publish_bond_input(db, packet, contract=contract, clock=...)`
+under the admitted migrator identity. Controlled order and review clocks
+belong to the test process. Settlement always uses the database clock.
+The CLI uses the current UTC clock. Tightly scoped fixture examples for both
+issues live in [bond_payment_fixtures.py](../backend/tests/bond_payment_fixtures.py).

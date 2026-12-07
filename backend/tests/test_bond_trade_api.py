@@ -10,6 +10,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.models.user import Account, User
 from app.services import bond_markets
+from app.tasks.bond_publish import publish_bond_contract
+from tests.bond_payment_fixtures import contract_for_quote, renew_contract
 from tests.helpers import csrf_headers, sign_in, unique_email
 from tests.test_bond_publish import (
     BOND_TEST_NOW,
@@ -155,7 +157,7 @@ async def test_refusals_return_precise_repreview_and_missing_receipt(
     assert (await client.get(url)).json()["held_face"] == "100"
 
 
-async def test_exact_retry_after_maturity_reports_no_fill(ticket, monkeypatch):
+async def test_exact_retry_after_maturity_reports_no_fill(ticket, bond_publisher, monkeypatch):
     client, headers, _, selected, _ = ticket
     url = trade_path(selected, TREASURY_KEY)
     buy = {"side": "buy", "face": "100"}
@@ -166,6 +168,9 @@ async def test_exact_retry_after_maturity_reports_no_fill(ticket, monkeypatch):
     assert (await client.get(receipt_url)).status_code == 404
 
     maturity = datetime(2029, 10, 15, 15, tzinfo=UTC)
+    review = renew_contract(contract_for_quote(bond_packet(TREASURY_KEY)), maturity)
+    async with bond_publisher.begin() as writer:
+        await publish_bond_contract(writer, review, clock=lambda: maturity)
     monkeypatch.setattr(bond_markets, "bond_clock", lambda: maturity)
     retry = await client.post(url + "/confirm", json=attempt, headers=headers)
     assert retry.status_code == 409

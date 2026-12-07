@@ -162,3 +162,13 @@ async def test_market_uses_only_active_input_under_the_restricted_read_role(
         cleared = await bond_markets.load_bond_market_state(app, TREASURY_KEY, as_of=_MONDAY_OPEN)
         assert cleared is not None and cleared.decision == "observation_missing"
         assert cleared.version is None and cleared.display_price is None
+
+
+async def test_market_fences_an_expired_contract_at_its_exact_timestamp(bond_publisher):
+    packet = bond_packet(TREASURY_KEY)
+    await publish_fixture(bond_publisher, packet, _ARCHIVE_CLOCK)
+    expiry = packet.issue.terms.review.valid_until
+    async with bond_publisher() as db:
+        future = await bond_markets.load_bond_market_state(db, TREASURY_KEY, as_of=expiry)
+        assert future is not None and future.decision == "contract_review_expired"
+        assert future.display_price is None and future.valid_until is None

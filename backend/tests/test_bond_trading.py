@@ -1,4 +1,4 @@
-"""PostgreSQL confirmation, receipt and shared-portfolio tests on 0030."""
+"""PostgreSQL confirmation, receipt and shared-portfolio tests on 0031."""
 
 import asyncio
 import json
@@ -25,7 +25,14 @@ from app.services.bond_qualification import qualify_replay_issue
 from app.services.portfolio_closure import ClosureIntent, close_owned_portfolio
 from app.services.portfolios import OwnedActivePortfolio
 from app.services.trade_math import TradeRefused
-from app.tasks.bond_publish import publish_bond_input
+from app.tasks.bond_publish import publish_bond_contract, publish_bond_input
+from tests.bond_payment_fixtures import (
+    archived_contract_payload,
+    controlled_bond,
+    controlled_quote,
+    fill_bond,
+    reviewed_packet,
+)
 from tests.helpers import put_price
 from tests.stock_trade_fixtures import ownership, status_case, stock_trade_case
 from tests.test_bond_publish import (
@@ -166,6 +173,73 @@ async def test_exact_restricted_trade_and_retained_receipt(
             purchase.price.dirty_per_100,
         )
     assert await submit(factory, root, key, order, settings) == (purchase, False)
+
+
+async def test_contract_hold_stops_new_trade_but_replays_an_original_receipt(
+    bond_book, bond_publisher, settings, monkeypatch
+):
+    factory, (root, _, _), _ = bond_book
+    _, completed = await confirmed_request(factory, root, TREASURY_KEY, settings)
+    original, created = await submit(factory, root, TREASURY_KEY, completed, settings)
+    assert created
+    _, outstanding = await confirmed_request(factory, root, TREASURY_KEY, settings)
+    proposal = archived_contract_payload("treasury")
+    now = BOND_TEST_NOW + timedelta(seconds=1)
+    proposal["terms"]["coupon_percent"] = "5.125"
+    for row in proposal["terms"]["treasury_rows"]:
+        row["coupon_percent"] = "5.125"
+    proposal["terms"]["review"]["reviewed_at"] = now.isoformat()
+    async with bond_publisher.begin() as writer:
+        held = await publish_bond_contract(writer, reviewed_packet(proposal), clock=lambda: now)
+    assert held.held
+    monkeypatch.setattr(bond_markets, "bond_clock", lambda: now)
+    with pytest.raises(TradeRefused) as refused:
+        await submit(factory, root, TREASURY_KEY, outstanding, settings, restricted=True)
+    assert refused.value.code == "contract_review_hold"
+    assert await submit(factory, root, TREASURY_KEY, completed, settings, restricted=True) == (
+        original,
+        False,
+    )
+    assert await snapshot(factory, root) == (
+        original.cash_after,
+        [(original.face_after, original.total)],
+        1,
+    )
+
+
+@pytest.mark.parametrize(("cohort", "face"), [("treasury", "100"), ("corporate", "2000")])
+async def test_controlled_due_fixture_buys_and_renews_under_separate_roles(
+    cohort, face, bond_publisher, engine, new_user, settings
+):
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    owner = await new_user()
+    async with factory() as db:
+        db_now = await db.scalar(text("SELECT clock_timestamp()"))
+        portfolio_id = await db.scalar(select(Account.id).where(Account.user_id == owner))
+    fixture = controlled_bond(cohort, db_now, mature=True)
+    quote = controlled_quote(fixture.entry_contract, fixture.buy_at)
+    async with bond_publisher.begin() as writer:
+        admitted = await publish_bond_input(
+            writer, quote, contract=fixture.entry_contract, clock=lambda: fixture.buy_at
+        )
+    assert admitted.changed and admitted.refusal is None and admitted.version_id
+    fill = await fill_bond(
+        factory,
+        OwnedActivePortfolio(portfolio_id, owner),
+        fixture.issue_key,
+        settings,
+        fixture.buy_at,
+        face=face,
+    )
+    assert fill.face_after == Decimal(face)
+    async with bond_publisher.begin() as writer:
+        renewal = await publish_bond_contract(
+            writer, fixture.current_contract, clock=lambda: db_now
+        )
+    assert renewal.changed and not renewal.held
+    first, principal = fixture.schedule.obligations
+    assert fixture.buy_at < first.cutoff_at < first.payable_at < db_now
+    assert first.payable_at == principal.payable_at
 
 
 async def test_exact_confirmation_is_bound_to_book_issue_and_original_token(bond_book, settings):

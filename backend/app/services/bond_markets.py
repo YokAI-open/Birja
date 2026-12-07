@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Literal
 
-from sqlalchemy import Select, and_, or_, select
+from sqlalchemy import Select, and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.schema_contract import SchemaAdmissionError
 from app.models.bond import BondInputVersion, BondIssue
+from app.models.bond_payment import BondContractHead, BondContractReview
 from app.services.bond_authority import (
     NEW_YORK,
     ORDER_CLOSE,
@@ -21,6 +23,7 @@ from app.services.bond_authority import (
     evaluate_bond_input,
     registered_bond,
 )
+from app.services.bond_payment_rules import schedule_fingerprint
 from app.services.bond_qualification import BondPrice, Qualification
 
 SessionState = Literal["open", "market_closed", "order_calendar_unavailable"]
@@ -42,6 +45,7 @@ class BondMarketState:
     session: BondOrderSession
     display_price: BondPrice | None
     as_of: datetime
+    contract_valid_until: datetime | None = None
 
     @property
     def decision(self) -> str:
@@ -52,9 +56,10 @@ class BondMarketState:
         evidence = self.qualification.evidence
         if evidence is None or self.session.closes_at is None or self.packet is None:
             return None
-        return min(
+        until = min(
             evidence.expires_at, self.session.closes_at, self.packet.order_calendar.valid_until
         )
+        return min(until, self.contract_valid_until) if self.contract_valid_until else until
 
     @property
     def next_coupon_date(self) -> date | None:
@@ -100,7 +105,7 @@ def bond_order_session(calendar: BondOrderCalendar, as_of: datetime) -> BondOrde
     return BondOrderSession("market_closed")
 
 
-def _packet(issue: BondIssue, version: BondInputVersion) -> BondInputPacket:
+def retained_bond_input(issue: BondIssue, version: BondInputVersion) -> BondInputPacket:
     packet = BondInputPacket.model_validate_json(json.dumps(version.payload))
     registered = registered_bond(packet)
     evidence = packet.issue
@@ -132,14 +137,28 @@ def _packet(issue: BondIssue, version: BondInputVersion) -> BondInputPacket:
     return packet
 
 
-def _state(issue: BondIssue, version: BondInputVersion | None, as_of: datetime) -> BondMarketState:
+def contract_refusal(
+    head: BondContractHead | None, review: BondContractReview | None, as_of: datetime
+) -> str | None:
+    if head is not None and head.hold_review_id is not None:
+        return "contract_review_hold"
+    if head is None or review is None or as_of < max(head.changed_at, review.verified_at):
+        return "contract_review_unavailable"
+    if review.valid_until <= as_of:
+        return "contract_review_expired"
+    return None
+
+
+def _price_state(
+    issue: BondIssue, version: BondInputVersion | None, as_of: datetime
+) -> BondMarketState:
     unavailable = BondOrderSession("order_calendar_unavailable")
     if version is None:
         return BondMarketState(
             issue, None, None, Qualification("observation_missing"), unavailable, None, as_of
         )
     try:
-        packet = _packet(issue, version)
+        packet = retained_bond_input(issue, version)
     except ValueError:
         return BondMarketState(
             issue, version, None, Qualification("input_version_mismatch"), unavailable, None, as_of
@@ -161,6 +180,33 @@ def _state(issue: BondIssue, version: BondInputVersion | None, as_of: datetime) 
     return BondMarketState(issue, version, packet, qualified, session, display_price, as_of)
 
 
+def bond_market_state(
+    issue: BondIssue,
+    version: BondInputVersion | None,
+    as_of: datetime,
+    contract: tuple[BondContractHead | None, BondContractReview | None] | None = None,
+) -> BondMarketState:
+    state = _price_state(issue, version, as_of)
+    if contract is None:
+        return state
+    head, review = contract
+    refusal = contract_refusal(head, review, as_of)
+    if review is None or refusal is not None:
+        return replace(
+            state,
+            qualification=Qualification(refusal or "contract_review_unavailable"),
+            display_price=None,
+        )
+    if (
+        state.packet
+        and schedule_fingerprint(state.packet.issue.terms) != review.schedule_fingerprint
+    ):
+        return replace(
+            state, qualification=Qualification("contract_terms_conflict"), display_price=None
+        )
+    return replace(state, contract_valid_until=review.valid_until)
+
+
 def _current_inputs() -> Select[tuple[BondIssue, BondInputVersion]]:
     return (
         select(BondIssue, BondInputVersion)
@@ -180,12 +226,9 @@ async def load_bond_market_state(
     db: AsyncSession, issue_key: str, *, as_of: datetime
 ) -> BondMarketState | None:
     """Use a single statement snapshot of the requested issue and active pointer."""
-    row = (
-        (await db.execute(_current_inputs().where(BondIssue.issue_key == issue_key)))
-        .tuples()
-        .one_or_none()
-    )
-    return _state(row[0], row[1], as_of) if row is not None else None
+    stmt = _current_inputs().where(BondIssue.issue_key == issue_key)
+    states = await _market_states(db, stmt, as_of)
+    return states[0] if states else None
 
 
 async def search_bond_market_states(
@@ -200,5 +243,25 @@ async def search_bond_market_states(
                 BondIssue.issue_key.icontains(probe, autoescape=True),
             )
         )
-    rows = (await db.execute(stmt.limit(20))).tuples()
-    return [_state(issue, version, as_of) for issue, version in rows]
+    return await _market_states(db, stmt.limit(20), as_of)
+
+
+async def _market_states(
+    db: AsyncSession, stmt: Select[tuple[BondIssue, BondInputVersion]], as_of: datetime
+) -> list[BondMarketState]:
+    versions = (await db.scalars(text("SELECT version_num FROM public.alembic_version"))).all()
+    if versions == ["0030"]:
+        rows = (await db.execute(stmt)).tuples()
+        return [bond_market_state(issue, version, as_of) for issue, version in rows]
+    if versions != ["0031"]:
+        raise SchemaAdmissionError("incompatible_schema")
+    current = (
+        stmt.add_columns(BondContractHead, BondContractReview)
+        .outerjoin(BondContractHead, BondContractHead.issue_id == BondIssue.id)
+        .outerjoin(BondContractReview, BondContractReview.id == BondContractHead.review_id)
+    )
+    current_rows = (await db.execute(current)).tuples()
+    return [
+        bond_market_state(issue, version, as_of, (head, review))
+        for issue, version, head, review in current_rows
+    ]
