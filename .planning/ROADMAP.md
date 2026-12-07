@@ -176,8 +176,8 @@ check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
 
 **Wave 2** *(after the corresponding Wave 1 plans)*
 
-- [ ] [31-03-PLAN.md](phases/31-verify-recovery-and-production-trading/31-03-PLAN.md) — Seal the 0031 recovery package while retaining exact 0029 authority.
-- [ ] [31-04-PLAN.md](phases/31-verify-recovery-and-production-trading/31-04-PLAN.md) — Prove both bond categories and due cash with the production-shaped isolated runtime.
+- [x] [31-03-PLAN.md](phases/31-verify-recovery-and-production-trading/31-03-PLAN.md) — Seal the 0031 recovery package while retaining exact 0029 authority.
+- [x] [31-04-PLAN.md](phases/31-verify-recovery-and-production-trading/31-04-PLAN.md) — Prove both bond categories and due cash with the production-shaped isolated runtime.
 
 **Wave 3** *(after Wave 2)*
 
@@ -208,7 +208,7 @@ check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
 | 28. Qualify bond sources and prices | 2/2 | Complete    | 2026-12-06 |
 | 29. Trade bonds in existing portfolios | 8/8 | Complete    | 2026-12-07 |
 | 30. Settle coupons and redemption | 10/10 | Complete    | 2026-12-07 |
-| 31. Verify recovery and production trading | 2/9 | In progress | — |
+| 31. Verify recovery and production trading | 4/9 | In progress | — |
 
 The roadmap is approved. All 20 v1.7 requirements map once
 in [REQUIREMENTS.md](REQUIREMENTS.md). Phases 29 and 30 use
