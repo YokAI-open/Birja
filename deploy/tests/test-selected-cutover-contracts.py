@@ -157,6 +157,41 @@ class BondSupervisorContracts(unittest.TestCase):
 
 
 class BondHostContracts(unittest.TestCase):
+    def test_original_manifest_read_uses_refreshed_inventory_and_verified_bytes(self):
+        stage = bond_stage()
+        driver = stage.ProductionCutover.__new__(stage.ProductionCutover)
+        driver.original_recovery = Path("/fixture/recovery/original")
+        driver.original_ops = Path("/fixture/ops/original")
+        driver.writers_stopped = mock.Mock()
+        driver.assert_lock = mock.Mock()
+        canonical = {"revision": "0029", "ledger": "fixture"}
+        raw = stage.encode(canonical | {"release": stage.ORIGINAL_SOURCE})
+        snapshot = "b" * 64
+        receipt = {"snapshot_id": snapshot, "manifest_sha256": stage.hashlib.sha256(raw).hexdigest()}
+        driver.canonical_original = mock.Mock(return_value=canonical)
+        retained = mock.Mock()
+        driver.backup = retained
+        retained.config_digest.return_value = "fixture-config"
+        retained.strict_json.side_effect = stage.decode
+        retained.Job.return_value.restic.return_value = raw
+        record = {"steps": {"fence": {"stopped_epoch": 1700000000},
+                            "prepare": {"original_config_sha256": "fixture-config"}}}
+
+        def verify_snapshot(*args):
+            self.assertEqual(args, (driver.original_recovery, stage.ORIGINAL_SOURCE, "0029", 1700000000))
+            retained.load_config.return_value = {"quota": "newly refreshed fixture"}
+            return receipt
+
+        driver.recover_snapshot = mock.Mock(side_effect=verify_snapshot)
+        self.assertEqual(driver.verify_original(record)["canonical_sha256"], stage.hash_json(canonical))
+        retained.Job.assert_called_once_with({"quota": "newly refreshed fixture"})
+        retained.Job.return_value.restic.assert_called_once_with("dump", snapshot, "/manifest.json")
+        retained.strict_json.reset_mock()
+        retained.Job.return_value.restic.return_value = raw + b"\n"
+        with self.assertRaises(ValueError):
+            driver.verify_original(record)
+        retained.strict_json.assert_not_called()
+
     def test_prefence_identity_allows_original_recovery_after_partial_stop_or_failed_backup(self):
         for failure in ("stop", "backup"):
             with self.subTest(failure=failure):

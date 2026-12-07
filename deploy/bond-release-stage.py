@@ -768,11 +768,15 @@ class ProductionCutover:
     def verify_original(self, record):
         self.writers_stopped()
         canonical = self.canonical_original(self.original_ops)
-        config = self.backup.load_config([])
         frozen = record["steps"]["fence"]["stopped_epoch"]
         receipt = self.recover_snapshot(self.original_recovery, ORIGINAL_SOURCE, "0029", frozen)
-        backup_manifest = self.backup.strict_json(self.backup.Job(config).restic(
-            "dump", receipt["snapshot_id"], "/manifest.json"))
+        # The recovery gate refreshed inventory under this operation lock.
+        self.assert_lock()
+        config = self.backup.load_config([])
+        require(self.backup.config_digest(config) == record["steps"]["prepare"]["original_config_sha256"])
+        raw = self.backup.Job(config).restic("dump", receipt["snapshot_id"], "/manifest.json")
+        require(hashlib.sha256(raw).hexdigest() == receipt["manifest_sha256"])
+        backup_manifest = self.backup.strict_json(raw)
         require(all(backup_manifest[key] == value for key, value in canonical.items()))
         require(canonical == self.canonical_original(self.original_ops))
         return receipt | {"canonical_sha256": hash_json(canonical)}
@@ -793,6 +797,7 @@ class ProductionCutover:
                          env=env, lock=self.lock, timeout=240)
         require(output.strip() == f"recovery_verified=true id={snapshot}".encode())
         restored = self.backup.read_state(STATE / "backup", "restore-last-success.json")
+        require(restored["snapshot_id"] == snapshot)
         return {"snapshot_id": snapshot, "manifest_sha256": restored["manifest_sha256"],
                 "dump_sha256": restored["dump_sha256"], "restored_epoch": restored["completed_epoch"]}
 
