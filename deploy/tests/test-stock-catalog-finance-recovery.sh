@@ -304,7 +304,26 @@ PY
     dc() {
       docker compose --env-file /dev/null -p "$test_project" -f "$plan" "$@"
     }
-    stage_dividend_scheduler
+    if [[ $launch_revision == 0031 ]]; then
+      # The retained deploy shell only acknowledges its original 0029
+      # runtime. Keep that check on the predecessor and inspect the successor
+      # through its restricted role with the same staged posting posture.
+      dividend_stage_config
+      dc run --rm --no-deps -T --entrypoint python scheduler \
+        -m app.tasks.stock_dividend_activation --check |
+        "$PYTHON" -c '
+import json, sys
+from datetime import date
+value = json.load(sys.stdin)
+assert set(value) == {"status", "revision", "configured_date", "bound_date", "posting_enabled"}
+assert (value["status"], value["revision"], value["posting_enabled"]) == ("disabled", "0031", False)
+assert value["configured_date"] is None
+bound = value["bound_date"]
+assert (bound is None and sys.argv[1] in {"fresh", "roles"}) or date.fromisoformat(bound).isoformat() == bound
+' "$lane"
+    else
+      stage_dividend_scheduler
+    fi
     if [[ $mode == bind ]]; then
       local day
       day=$(sql -d "$database" -c "SELECT (clock_timestamp() AT TIME ZONE 'America/New_York')::date")

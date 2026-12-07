@@ -94,14 +94,17 @@ def recovery_tooling():
     tooling = Path(installed).resolve() if installed else ROOT
     if installed:
         inventory = json.loads((tooling / "INVENTORY.json").read_text())
-        assert inventory["recovery_profile"] == "deploy-recovery-v10"
-        assert inventory["portfolio_payload"]["revision"] == "0029"
+        payload = inventory["portfolio_payload"]
+        assert (inventory["recovery_profile"], payload["version"], payload["revision"]) in {
+            ("deploy-recovery-v10", 9, "0029"),
+            ("deploy-recovery-v11", 10, "0031"),
+        }
     return tooling
 
 
 @pytest_asyncio.fixture
 async def retained_dividend_replay_schema(engine, migrated):
-    """Keep the original v10 archive test on its real 0029 predecessor."""
+    """Keep the stock-dividend recovery test on its real 0029 predecessor."""
     await reset_disposable_schema(engine)
     try:
         await asyncio.to_thread(run_test_migration, "0029")
