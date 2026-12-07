@@ -1,11 +1,13 @@
 import json
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
 from app.services.bond_authority import BondInputPacket
 from app.tasks import bond_release_status as release
+from app.tasks.bond_payments import BondPaymentProgress
 from tests.bond_payment_fixtures import contract_for_quote, reviewed_packet
 from tests.test_bond_publish import CORPORATE_KEY, TREASURY_KEY, bond_packet, publish_fixture
 from tests.test_bond_publish import bond_publisher as bond_publisher
@@ -155,3 +157,53 @@ def test_app_cli_keeps_dev_database_out_of_release_readback(capsys):
         "status": "refused",
         "reason": "production_settings_required",
     }
+
+
+@pytest.mark.parametrize(
+    ("progress", "reason"),
+    [
+        (BondPaymentProgress("ok"), "cycle_completed"),
+        (BondPaymentProgress("ok", attempted=1, posted=2), "cycle_completed"),
+        (BondPaymentProgress("ok", attempted=1, refused=1), "cycle_refused"),
+        (BondPaymentProgress("ok", attempted=1, retried=1), "cycle_error"),
+        (BondPaymentProgress("source_error"), "cycle_error"),
+        (BondPaymentProgress("unavailable"), "cycle_unavailable"),
+    ],
+)
+def test_readiness_marker_distinguishes_completed_empty_queue_and_failure(
+    tmp_path, monkeypatch, progress, reason
+):
+    marker = tmp_path / "settlement.json"
+    monkeypatch.setattr(release, "BOND_CYCLE_MARKER", marker)
+    monkeypatch.setattr(release, "_process_identity", lambda pid: "current-instance")
+    release.record_bond_cycle(
+        SimpleNamespace(env="prod", portfolio_daily_capture_enabled=True), progress
+    )
+    assert marker.stat().st_mode & 0o777 == 0o600
+    code, observed = release._read_cycle_marker(as_of=datetime.now(UTC), capture_enabled=True)
+    assert code == reason and observed is not None
+    assert observed.progress == progress
+
+
+def test_readiness_marker_must_be_fresh_and_belong_to_running_scheduler(tmp_path, monkeypatch):
+    marker = tmp_path / "settlement.json"
+    config = SimpleNamespace(env="prod", portfolio_daily_capture_enabled=True)
+    monkeypatch.setattr(release, "BOND_CYCLE_MARKER", marker)
+    monkeypatch.setattr(release, "_process_identity", lambda pid: "current-instance")
+
+    def read_at(now, *, capture=True):
+        return release._read_cycle_marker(as_of=now, capture_enabled=capture)[0]
+
+    release.record_bond_cycle(
+        SimpleNamespace(env="test", portfolio_daily_capture_enabled=True), BondPaymentProgress("ok")
+    )
+    assert read_at(datetime.now(UTC)) == "cycle_missing"
+    release.record_bond_cycle(config, BondPaymentProgress("ok"))
+    now = datetime.now(UTC)
+    assert read_at(now + timedelta(minutes=3)) == "cycle_stale"
+    assert read_at(now - timedelta(seconds=2)) == "cycle_stale"
+    assert read_at(now, capture=False) == "cycle_configuration_mismatch"
+    monkeypatch.setattr(release, "_process_identity", lambda pid: "different-instance")
+    assert read_at(now) == "cycle_runtime_mismatch"
+    marker.write_text("{}")
+    assert read_at(now) == "cycle_invalid"

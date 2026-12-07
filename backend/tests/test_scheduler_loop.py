@@ -474,6 +474,7 @@ async def test_amain_admits_private_daily_cycle_only_on_supported_schema(
     monkeypatch, scratch_database, mode
 ):
     from app.tasks import bond_payments as payments
+    from app.tasks import bond_release_status
     from app.tasks import portfolio_daily_values as daily
 
     admin, migrator = scratch_database
@@ -515,6 +516,14 @@ async def test_amain_admits_private_daily_cycle_only_on_supported_schema(
         calls.append("daily")
         return CycleResult("ok")
 
+    def record_cycle(settings, progress):
+        assert settings is config
+        expected = "source_error" if mode == "disabled" else (
+            "ok" if mode == "0031" else "unavailable"
+        )
+        assert progress.status == expected
+        calls.append("payment_status")
+
     async def one_cycle(*, cycle, interval, stop, heartbeat=scheduler.HEARTBEAT_PATH):
         if cycle.__name__ == "settlement_cycle":
             assert interval == 60 and heartbeat is None
@@ -526,10 +535,11 @@ async def test_amain_admits_private_daily_cycle_only_on_supported_schema(
     monkeypatch.setattr(scheduler, "run", one_cycle)
     monkeypatch.setattr(scheduler, "run_cycle", current_cycle)
     monkeypatch.setattr(payments, "run_bond_payment_cycle", payment_cycle)
+    monkeypatch.setattr(bond_release_status, "record_bond_cycle", record_cycle)
     monkeypatch.setattr(daily, "daily_capture_schema_available", check)
     monkeypatch.setattr(daily, "run_portfolio_daily_capture", daily_cycle)
     await scheduler.amain(asyncio.Event())
-    assert calls == ["current", "payments"] + (
+    assert calls == ["current", "payments", "payment_status"] + (
         ["daily"] if mode in {"0028", "0029", "0031"} else []
     )
     assert len(schema_checks) == int(mode != "disabled")
