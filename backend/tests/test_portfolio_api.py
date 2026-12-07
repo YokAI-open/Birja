@@ -58,7 +58,10 @@ async def test_portfolio_is_private_plain_and_read_only(auth_client, outbox, eng
         "unvalued_holding_count",
         "class_values",
         "class_allocation_percent",
+        "pending_bond_cash",
     }
+    assert body["class_values"]["bonds"] == "0.00"
+    assert body["pending_bond_cash"] == []
     assert body["cash"] == "9999.00"
     assert body["starting_cash"] == "10000.00"
     assert body["total_value"] is None

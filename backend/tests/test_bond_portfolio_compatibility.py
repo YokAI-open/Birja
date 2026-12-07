@@ -188,12 +188,26 @@ async def test_mixed_held_bond_marks_both_signed_in_views_incomplete(
     } == {k: v for k, v in detail.items() if k not in {"portfolio_id", "valued_at"}}
     assert detail["cash"] == "695.34"
     assert detail["known_value"] == "907.34"
-    assert detail["class_values"] == {"cash": "695.34", "crypto": "10.00", "stocks": "202.00"}
+    assert detail["class_values"] == {
+        "cash": "695.34",
+        "crypto": "10.00",
+        "stocks": "202.00",
+        "bonds": None,
+    }
     assert detail["valuation_complete"] is False
     assert detail["unvalued_bond_count"] == detail["unvalued_holding_count"] == 1
-    assert {row["asset_class"] for row in detail["holdings"]} == {"stock", "crypto"}
+    assert {row["asset_class"] for row in detail["holdings"]} == {"stock", "crypto", "bond"}
+    bond = next(row for row in detail["holdings"] if row["asset_class"] == "bond")
+    assert bond["issue_key"] == "test-bond-3"
+    assert Decimal(bond["quantity"]) == Decimal(100)
+    assert bond["cost_basis"] == "100.66"
+    assert bond["current_value"] is None and bond["bond_mark"]["state"] == "unavailable"
+    assert bond["stock_mark"] is bond["provider_asset_id"] is None
+    assert detail["pending_bond_cash"] == []
     assert all(
-        row["current_value"] and row["allocation_percent"] is None for row in detail["holdings"]
+        row["current_value"] and row["allocation_percent"] is None
+        for row in detail["holdings"]
+        if row["asset_class"] != "bond"
     )
     assert all(
         detail[field] is None
