@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -160,6 +161,78 @@ class BondSupervisorContracts(unittest.TestCase):
 
 
 class BondHostContracts(unittest.TestCase):
+    def admission_reports(self, stage):
+        now = stage.datetime.now(stage.timezone.utc)
+        opening = now - timedelta(seconds=5)
+        preopen = {"revision": "0031", "status": "ready", "checked_at": (opening - timedelta(seconds=1)).isoformat(),
+                   "issues": [
+            {"category": category, "issue_key": issue, "status": "ready", "reason": "market_closed",
+             "input_digest": "a" * 64, "contract_digest": "b" * 64, "observed_on": now.date().isoformat(),
+             "version_id": 1, "contract_review_id": 1, "expires_at": (now + timedelta(hours=4)).isoformat(),
+             "next_open_at": opening.isoformat()}
+            for category, issue in stage.COHORTS.items()]}
+        opened = copy.deepcopy(preopen)
+        opened["checked_at"] = (opening + timedelta(seconds=1)).isoformat()
+        for issue in opened["issues"]:
+            issue.update(reason="open", next_open_at=None)
+        return preopen, opened
+
+    def test_writer_boundary_compares_independently_eligible_packet_and_app_across_open(self):
+        stage = bond_stage()
+        driver = stage.ProductionCutover.__new__(stage.ProductionCutover)
+        driver.runtime, driver.ops, driver.new_images, driver.packets = "fixture-runtime", None, None, {}
+        driver.writers_stopped = mock.Mock()
+        driver.candidate_readback = mock.Mock()
+        closed, app = self.admission_reports(stage)
+        packet = stage.admission_evidence(closed)
+        driver.dc = mock.Mock(return_value=stage.encode(app))
+        record = {"steps": {"admit": {"packet_admission": packet}}}
+        with mock.patch.object(stage, "check_packets", return_value=packet):
+            proof = driver.confirm_admission(record)
+            self.assertEqual(proof["packet"], packet)
+            self.assertEqual(proof["app"], stage.admission_evidence(app))
+            self.assertNotEqual(proof["packet"]["checked_at"], proof["app"]["checked_at"])
+            app["issues"][0]["input_digest"] = "c" * 64
+            driver.dc.return_value = stage.encode(app)
+            with self.assertRaises(ValueError):
+                driver.confirm_admission(record)
+
+    def test_maintenance_receipt_keeps_closed_boundary_and_open_serving_proof(self):
+        stage = bond_stage()
+        closed, opened = (stage.admission_evidence(report) for report in self.admission_reports(stage))
+        volumes = BondPreflightContracts().request()["volumes"]
+        record = {"source": "a" * 40, "archive_sha256": "b" * 64,
+                  "writer_admission": {"packet": closed, "app": closed}, "serving_admission": opened,
+                  "steps": {"prepare": {"runtime": "fixture"}, "fence": {},
+                            "verify_original": dict.fromkeys(("snapshot_id", "manifest_sha256",
+                                                               "dump_sha256", "canonical_sha256"), "c" * 64),
+                            "copy_original": {"canonical_verified": True,
+                                              "contents": dict.fromkeys(volumes), "volumes": volumes},
+                            "migrate": {"revision": "0031", "runtime_image": "fixture"},
+                            "admit": {"packet_admission": closed},
+                            "start_writers": {"revision": "0031", "writer_image": "fixture"},
+                            "verify_serving": {"runtime_ready": True, "trading_ready": True},
+                            "select_recovery": {}}}
+        status = {"runtime": "fixture", "runtime_ready": True, "trading_ready": True, "trading_reason": "admitted",
+                  "volumes": {name: pair["candidate"] for name, pair in volumes.items()}}
+        file = stage.OPS / "bond-cutover/maintenance.json"
+        with mock.patch.multiple(stage, read_record=lambda _: record, digest=lambda _: "fixture-sha",
+                                 with_active_stage=lambda verify: verify(record, status)):
+            output = io.StringIO()
+            with redirect_stdout(output):
+                stage.verify_maintenance(file)
+            proof = stage.decode(output.getvalue())
+            self.assertTrue(proof["ready"])
+            self.assertTrue(proof["rollout_admission_verified"])
+            for issue in record["serving_admission"]["issues"].values():
+                issue["input_digest"] = "d" * 64
+            output = io.StringIO()
+            with redirect_stdout(output), self.assertRaises(SystemExit):
+                stage.verify_maintenance(file)
+            proof = stage.decode(output.getvalue())
+            self.assertTrue(proof["runtime_ready"])
+            self.assertFalse(proof["rollout_admission_verified"])
+
     def test_serving_runtime_is_ready_even_when_protected_trading_evidence_is_held(self):
         stage = bond_stage()
         release = "a" * 40
@@ -169,13 +242,9 @@ class BondHostContracts(unittest.TestCase):
         module = mock.Mock()
         module.read_bindings.return_value = binding
         services = {name: {"command": [name], "environment": {}} for name in stage.WRITERS}
-        app = {"revision": "0031", "status": "ready", "issues": [
-            {"category": category, "issue_key": issue, "status": "ready", "reason": "market_closed",
-             "input_digest": "a" * 64, "contract_digest": "b" * 64, "observed_on": "2026-12-07",
-             "version_id": 1, "contract_review_id": 1, "expires_at": "2099-12-07T21:00:00+00:00",
-             "next_open_at": "2099-12-07T17:00:00+00:00"}
-            for category, issue in stage.COHORTS.items()]}
-        expected = stage.admission_evidence(app)
+        preopen, app = self.admission_reports(stage)
+        expected = stage.admission_evidence(preopen)
+        serving = stage.admission_evidence(app)
         scheduler = {"revision": "0031", "status": "ready", "mode": "serving", "reason": "cycle_completed",
                      "cycle_completed_at": "2026-12-07T16:00:00+00:00", "checked_at": "2026-12-07T16:01:00+00:00"}
         dividend = {"revision": "0031", "status": "disabled"}
@@ -196,12 +265,13 @@ class BondHostContracts(unittest.TestCase):
                 production = stage.ProductionCutover.__new__(stage.ProductionCutover)
                 production.ops, production.source, production.runtime, production.lock = ops, release, runtime, None
                 production.candidate_readback = mock.Mock()
-                record = {"writer_admission": expected,
+                record = {"writer_admission": {"packet": expected, "app": expected},
                           "steps": {"prepare": {"original_dividend": {"revision": "0029", "status": "disabled"}}}}
                 for change, reason in (
                     ({}, "admitted"),
                     ({"contract_digest": "c" * 64}, "admission_differs_from_writer_boundary"),
-                    ({"next_open_at": "2099-12-07T18:00:00+00:00"}, "admission_differs_from_writer_boundary"),
+                    ({"reason": "market_closed", "next_open_at": app["issues"][0]["expires_at"]},
+                     "admission_expired_or_invalid"),
                     ({"expires_at": "2000-01-03T18:00:00+00:00"}, "admission_expired_or_invalid"),
                     ({"status": "refused"}, "admission_refused"),
                 ):
@@ -217,7 +287,8 @@ class BondHostContracts(unittest.TestCase):
                         self.assertTrue(report["runtime_ready"])
                         self.assertIs(report["trading_ready"], not change)
                         self.assertEqual(report["trading_reason"], reason)
-                        self.assertEqual(record["serving_admission"], expected)
+                        self.assertEqual(record["serving_admission"], serving)
+                        self.assertEqual(record["writer_admission"]["app"], expected)
 
     def test_selected_recovery_is_activated_when_current_bond_admission_is_held(self):
         stage = bond_stage()
@@ -262,15 +333,16 @@ class BondHostContracts(unittest.TestCase):
         driver.shell_control = mock.Mock()
         driver.revision = mock.Mock(return_value="0031")
         expiry = "2000-01-03T18:00:00+00:00"
-        app = {category: {"issue_key": issue, "input_digest": "a" * 64,
-                          "contract_digest": "b" * 64, "expires_at": expiry}
-               for category, issue in stage.COHORTS.items()}
+        app = {"checked_at": "2000-01-03T17:00:00+00:00", "issues": {
+            category: {"issue_key": issue, "input_digest": "a" * 64,
+                       "contract_digest": "b" * 64, "expires_at": expiry}
+            for category, issue in stage.COHORTS.items()}}
         driver.app_admission = mock.Mock(return_value=app)
-        record = {"writes_may_have_started": False, "steps": {"admit": {"issues": app},
+        record = {"writes_may_have_started": False, "steps": {"admit": {"packet_admission": app},
             "prepare": {"frontend": "/fixture/frontend", "frontend_sha256": stage.hash_json({})}}}
         with mock.patch.object(stage, "check_packets", return_value=app), self.assertRaises(ValueError):
             driver.confirm_admission(record)
-        record.update(writes_may_have_started=True, writer_admission=app)
+        record.update(writes_may_have_started=True, writer_admission={"packet": app, "app": app})
         with mock.patch.multiple(stage, protected=lambda path, **_mode: path,
                                  filesystem_evidence=lambda _path: {}):
             self.assertEqual(driver.start_writers(record)["revision"], "0031")
@@ -479,7 +551,7 @@ class BondHostContracts(unittest.TestCase):
         driver.backup.config_digest.return_value = "fixture-config"
         driver.canonical_original = mock.Mock(return_value={"revision": "0029"})
         driver.recover_snapshot = mock.Mock(side_effect=OSError("backup does not complete"))
-        driver.prepare = mock.Mock(return_value={"original_binding": old, "issues": {},
+        driver.prepare = mock.Mock(return_value={"original_binding": old, "packet_admission": {},
             "posture_sha256": stage.hash_json(posture), "original_config_sha256": "fixture-config"})
         driver.mounted_datastores = mock.Mock(return_value={
             name: (pair["candidate"]["name"], "fixture-" + name, True)

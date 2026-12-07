@@ -253,6 +253,8 @@ def admission_evidence(report):
     require(len(report["issues"]) == 2)
     evidence = {}
     now = datetime.now(timezone.utc)
+    checked_at = offset_datetime(report["checked_at"])
+    require(checked_at <= now)
     for issue in report["issues"]:
         category = issue["category"]
         require(category in COHORTS and category not in evidence and issue["issue_key"] == COHORTS[category])
@@ -260,19 +262,21 @@ def admission_evidence(report):
         require(hex_id(issue["input_digest"]) and hex_id(issue["contract_digest"]))
         expires = offset_datetime(issue["expires_at"])
         require(expires > now)
+        next_open = issue["next_open_at"]
         if issue["reason"] == "market_closed":
-            require(now < offset_datetime(issue["next_open_at"]) < expires)
+            next_open = offset_datetime(next_open)
+            require(checked_at < next_open < expires)
         else:
-            require(issue["next_open_at"] is None)
-        evidence[category] = {
-            key: issue[key] for key in ("issue_key", "status", "reason", "input_digest",
-                                        "contract_digest", "expires_at", "next_open_at")
-        }
-    return evidence
+            require(next_open is None)
+        evidence[category] = {key: issue[key] for key in
+                              ("issue_key", "status", "reason", "input_digest", "contract_digest")}
+        evidence[category].update(expires_at=expires.astimezone(timezone.utc).isoformat(),
+                                  next_open_at=None if next_open is None else next_open.isoformat())
+    return {"checked_at": checked_at.isoformat(), "issues": evidence}
 
 
 def same_inputs(first, second):
-    return all(first[category][key] == second[category][key] for category in COHORTS
+    return all(first["issues"][category][key] == second["issues"][category][key] for category in COHORTS
                for key in ("issue_key", "input_digest", "contract_digest", "expires_at"))
 
 
@@ -551,9 +555,10 @@ def preflight(request):
     archive, tree, context_sha = verify_hosted(ROOT, request["release"], request)
     runtime = build_runtime(ROOT, request["release"], context_sha)
     probe_original_roles(old_ops, runtime)
-    issues = check_packets(runtime, packet_bytes(request))
+    admission = check_packets(runtime, packet_bytes(request))
     return {"source": request["release"], "tree": tree, "archive_sha256": digest(archive),
-            "runtime_image": runtime, "original_images": old_images, "issues": issues,
+            "runtime_image": runtime, "original_images": old_images, "issues": admission["issues"],
+            "issues_checked_at": admission["checked_at"],
             "original_posture_sha256": hash_json(posture), "dividend_posting": dividend["posting_enabled"],
             "ready": True}
 
@@ -759,7 +764,7 @@ class ProductionCutover:
         self.runtime = build_runtime(ROOT, self.source, self.context)
         probe_original_roles(self.original_ops, self.runtime)
         self.packets = packet_bytes(self.request)
-        issues = check_packets(self.runtime, self.packets)
+        admission = check_packets(self.runtime, self.packets)
         self.ops = self.stage_ops(ROOT, self.source, bond=True)
         verify_ops(self.ops, self.source)
         command(["/bin/bash", self.ops / "deploy/provision-db-tls.sh", "--production", "--check"],
@@ -782,14 +787,15 @@ class ProductionCutover:
         return {"ops_sha256": self.ops.name, "runtime": self.runtime, "frontend": frontend,
                 "frontend_sha256": frontend_sha, "original_config_sha256": config_sha,
                 "original_binding": old_binding, "posture_sha256": hash_json(posture),
-                "original_dividend": dividend, "issues": issues, "checked_epoch": int(time.time())}
+                "original_dividend": dividend, "packet_admission": admission, "checked_epoch": int(time.time())}
 
     def write_images(self, path, images):
         self.backup.atomic(path, {"services": {name: {"image": image, "pull_policy": "never"}
                                                for name, image in images.items()}})
 
     def fence(self, record):
-        require(same_inputs(check_packets(self.runtime, self.packets), record["steps"]["prepare"]["issues"]))
+        require(same_inputs(check_packets(self.runtime, self.packets),
+                            record["steps"]["prepare"]["packet_admission"]))
         epoch = int(time.time())
         prepared = record["steps"]["prepare"]
         binding, _, posture, writer_images, _ = original_serving(self.request, self.original_ops)
@@ -939,7 +945,8 @@ class ProductionCutover:
         packet_report = check_packets(self.runtime, self.packets)
         self.dc(self.ops, "run", "--rm", "--no-deps", "-T", "--entrypoint", "python", "migrate",
                 "-c", PUBLISH_COMMAND, data=encode(self.packets), images=self.new_images)
-        require(same_inputs(self.app_admission(), packet_report))
+        app_report = self.app_admission()
+        require(same_inputs(app_report, packet_report))
         scheduler = decode(self.dc(self.ops, "run", "--rm", "--no-deps", "-T", "--entrypoint", "python",
                                    "scheduler", "-m", "app.tasks.bond_release_status", "check-scheduler",
                                    "--prestart", images=self.new_images))
@@ -949,7 +956,8 @@ class ProductionCutover:
                                   "scheduler", "-m", "app.tasks.stock_dividend_activation", "--check",
                                   images=self.new_images))
         require(dividend == record["steps"]["prepare"]["original_dividend"] | {"revision": "0031"})
-        return {"issues": packet_report, "scheduler": scheduler, "verified_epoch": int(time.time())}
+        return {"packet_admission": packet_report, "app_admission": app_report,
+                "scheduler": scheduler, "verified_epoch": int(time.time())}
 
     def app_admission(self):
         app = decode(self.dc(self.ops, "run", "--rm", "--no-deps", "-T", "--entrypoint", "python",
@@ -963,15 +971,17 @@ class ProductionCutover:
         self.candidate_readback(record)
         packets = check_packets(self.runtime, self.packets)
         app = self.app_admission()
-        require(same_inputs(packets, record["steps"]["admit"]["issues"]) and app == packets)
+        require(same_inputs(packets, record["steps"]["admit"]["packet_admission"]) and same_inputs(app, packets))
         now = datetime.now(timezone.utc)
-        require(all(offset_datetime(issue["expires_at"]) > now for issue in app.values()))
-        return app
+        require(all(offset_datetime(issue["expires_at"]) > now for issue in app["issues"].values()))
+        return {"packet": packets, "app": app}
 
     def resume(self, record):
         steps = record["steps"]
         require({"prepare", "fence", "verify_original", "copy_original", "migrate", "admit"} <= steps.keys())
-        require(same_inputs(record["writer_admission"], steps["admit"]["issues"]))
+        writer = record["writer_admission"]
+        require(same_inputs(writer["packet"], writer["app"])
+                and same_inputs(writer["app"], steps["admit"]["packet_admission"]))
         self.ops = OPS / "releases" / steps["prepare"]["ops_sha256"]
         self.runtime = steps["prepare"]["runtime"]
         verify_ops(self.ops, self.source)
@@ -1051,7 +1061,7 @@ class ProductionCutover:
     def verify_serving(self, record):
         self.candidate_readback(record)
         verified = serving_evidence(self.ops, self.source, self.runtime, self.lock,
-                                    expected_admission=record["writer_admission"])
+                                    expected_admission=record["writer_admission"]["app"])
         require(verified["dividends"] == record["steps"]["prepare"]["original_dividend"] | {"revision": "0031"})
         if verified["trading_ready"] and "serving_admission" not in record:
             record["serving_admission"] = verified["admission"]
@@ -1205,7 +1215,7 @@ def serving_evidence(ops, release, runtime, lock, *, expected_admission=None):
         except ValueError:
             trading_reason = "admission_expired_or_invalid"
         else:
-            if expected_admission is None or admitted == expected_admission:
+            if expected_admission is None or same_inputs(admitted, expected_admission):
                 admission = admitted
                 trading_reason = "admitted"
             else:
@@ -1270,8 +1280,11 @@ def verify_maintenance(file):
         require(all(hex_id(steps["verify_original"][key]) for key in
                     ("snapshot_id", "manifest_sha256", "dump_sha256", "canonical_sha256")))
         require(status_report["runtime_ready"] is True and steps["verify_serving"]["runtime_ready"] is True)
-        stage_ready = record.get("serving_admission") == record["writer_admission"]
-        require(same_inputs(record["writer_admission"], steps["admit"]["issues"]))
+        writer = record["writer_admission"]
+        require(same_inputs(writer["packet"], writer["app"])
+                and same_inputs(writer["app"], steps["admit"]["packet_admission"]))
+        served = record.get("serving_admission")
+        stage_ready = served is not None and same_inputs(served, writer["app"])
         return {"ready": stage_ready and status_report["trading_ready"], "runtime_ready": True,
                 "rollout_admission_verified": stage_ready, "trading_ready": status_report["trading_ready"],
                 "trading_reason": status_report["trading_reason"],

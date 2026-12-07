@@ -1012,8 +1012,10 @@ managed launcher. A retry verifies the checkout and restores that launcher
 when the interrupted handoff left it absent.
 This restart can finish and activate v11 after bond inputs expire. The
 maintenance verifier reports runtime readiness, the matched rollout admission,
-and current trading readiness separately. It exits unsuccessfully if the
-rollout admission could not be verified or either issue is currently held.
+and current trading readiness separately. For the rollout proof it matches
+the qualified issue, quote, contract, and expiry while keeping each reading's
+own session state and checked time. It exits unsuccessfully if the rollout
+admission could not be verified or either issue is currently held.
 `--bond-status` reports current admission for both issues after normal input
 renewal and exits unsuccessfully while either issue is held. Use the independent
 restore clone for backup verification.
