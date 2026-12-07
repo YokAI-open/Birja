@@ -127,6 +127,63 @@ it("loads exact server order under an owner and epoch key without local money", 
   });
 });
 
+it("drops a bond continuation when activity changes within the selected portfolio", async () => {
+  const stamp = "2030-11-19T15:00:00.000001Z";
+  const filters = { activity: "all", asset: "bond" } as const;
+  const next = btoa(
+    JSON.stringify({
+      v: 5,
+      portfolio_id: "1",
+      recorded_at: stamp,
+      kind_rank: 6,
+      source_id: "3",
+      ...filters,
+    }),
+  ).replace(/=/g, "");
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          items: [
+            {
+              kind: "coupon",
+              id: "coupon:3",
+              asset_type: "bond",
+              symbol: "US665859AY02",
+              name: "Northern Trust",
+              issue_key: "corporate-us665859ay02",
+              recorded_at: stamp,
+              effective_on: "2030-11-19",
+              face: "2000",
+              cash_delta: "41.50",
+              coupon_percent: "4.150",
+            },
+          ],
+          next_cursor: next,
+        }),
+      ),
+    )
+    .mockResolvedValueOnce(new Response(JSON.stringify({ items: [], next_cursor: null })));
+  historyTransport(fetch);
+  const { result, rerender, client } = setup(undefined, filters);
+  await waitFor(() => expect(result.current.hasNextPage).toBe(true));
+
+  act(() => {
+    result.current.discardPages();
+    rerender({ activity: "principal", asset: "bond" });
+  });
+  await waitFor(() => expect(result.current.data?.pages[0].items).toEqual([]));
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    "/api/v2/portfolios/1/event-history?asset=bond",
+    "/api/v2/portfolios/1/event-history?activity=principal&asset=bond",
+  ]);
+  expect(
+    client.getQueryData(["eventHistory", "first@example.test", "1", 0, "all", "bond"]),
+  ).toBeUndefined();
+  expect(result.current.hasNextPage).toBe(false);
+});
+
 it("ignores a late session refusal from a discarded filter query", async () => {
   const old = pending();
   const fetch = vi

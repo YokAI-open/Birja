@@ -78,3 +78,34 @@ it("keeps trade v2 separate from the filtered event cursor shape", () => {
   expect(isPortfolioHistoryCursor(mixed, "trade", "1")).toBe(false);
   expect(isHistoryPage({ items: [item], next_cursor: mixed }, "1")).toBe(false);
 });
+
+it("binds v5 bond boundaries to the same strategy, version and compatible filters", () => {
+  const token = (body: object) =>
+    btoa(JSON.stringify(body)).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+  const base = {
+    v: 5,
+    portfolio_id: "1",
+    recorded_at: item.created_at,
+    kind_rank: 7,
+    source_id: item.id,
+  };
+  const filter = { activity: "principal", asset: "bond" } as const;
+  const scoped = { ...base, ...filter };
+  expect(isPortfolioHistoryCursor(token(base), "mixed", "1")).toBe(true);
+  expect(isPortfolioHistoryCursor(token(scoped), "mixed", "1", filter)).toBe(true);
+  expect(isPortfolioHistoryCursor(token(scoped), "mixed", "2", filter)).toBe(false);
+  expect(isPortfolioHistoryCursor(token(scoped), "mixed", "1")).toBe(false);
+  expect(isPortfolioHistoryCursor(token(scoped), "trade", "1")).toBe(false);
+  for (const changes of [{ v: 4 }, { kind_rank: 6 }, { asset: "stock" }]) {
+    expect(isPortfolioHistoryCursor(token({ ...scoped, ...changes }), "mixed", "1", filter)).toBe(
+      false,
+    );
+  }
+  const incompatible = { ...filter, asset: "stock" } as const;
+  expect(
+    isPortfolioHistoryCursor(token({ ...base, ...incompatible }), "mixed", "1", incompatible),
+  ).toBe(false);
+  expect(
+    isPortfolioHistoryCursor(token({ ...scoped, v: 4, kind_rank: 3 }), "mixed", "1", filter),
+  ).toBe(false);
+});
