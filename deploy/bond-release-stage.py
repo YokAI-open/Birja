@@ -1008,7 +1008,7 @@ class ProductionCutover:
 
     def recover_original(self, record):
         require(record["writes_may_have_started"] is False)
-        if "fence_intent" not in record:
+        if "fence_intent" not in record or record.get("original_reopened"):
             return
         prepared = record["steps"]["prepare"]
         intent = record["fence_intent"]

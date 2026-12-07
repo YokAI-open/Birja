@@ -266,9 +266,8 @@ class BondHostContracts(unittest.TestCase):
         driver.app_admission = mock.Mock(return_value=app)
         record = {"writes_may_have_started": False, "steps": {"admit": {"issues": app},
             "prepare": {"frontend": "/fixture/frontend", "frontend_sha256": stage.hash_json({})}}}
-        with mock.patch.object(stage, "check_packets", return_value=app):
-            with self.assertRaises(ValueError):
-                driver.confirm_admission(record)
+        with mock.patch.object(stage, "check_packets", return_value=app), self.assertRaises(ValueError):
+            driver.confirm_admission(record)
         record.update(writes_may_have_started=True, writer_admission=app)
         with mock.patch.multiple(stage, command=lambda *_: driver.source.encode(),
                 protected=lambda path, **_mode: path, filesystem_evidence=lambda _path: {}):
@@ -298,7 +297,8 @@ class BondHostContracts(unittest.TestCase):
             os_module = mock.Mock(wraps=sys.modules["os"])
             os_module.O_DIRECTORY = sys.modules["os"].O_DIRECTORY
             namespace = {"verify": verify, "tempfile": tempfile, "Path": Path, "os": os_module}
-            exec(compile(ast.Module(body=[activate], type_ignores=[]), "deploy-entrypoint.sh", "exec"), namespace)
+            code = compile(ast.Module(body=[activate], type_ignores=[]), "deploy-entrypoint.sh", "exec")
+            exec(code, namespace)  # noqa: S102 - Execute the repository's activation function in the fixture.
             os_module.replace.side_effect = OSError("interrupted before pointer replacement")
             with self.assertRaises(OSError):
                 namespace["activate_ops"](release)
@@ -436,6 +436,7 @@ class BondHostContracts(unittest.TestCase):
         record = {"steps": {"prepare": {"original_binding": old}}}
         driver = stage.ProductionCutover.__new__(stage.ProductionCutover)
         driver.original_ops = HERE.parent.parent
+        driver.request = request
         driver.binding = new
         driver.assert_lock = mock.Mock()
         driver.mounted_datastores = mock.Mock(return_value={})
@@ -475,9 +476,60 @@ class BondHostContracts(unittest.TestCase):
                 rendered = subprocess.run(
                     [stage.DOCKER, "compose", "--project-name", "birja-bond-review-fixture",
                      "-f", base, "-f", overlay, "config", "--format", "json"],
-                    check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    check=True, capture_output=True,
                 )
                 self.assertEqual(stage.decode(rendered.stdout)["volumes"], stage.binding_overlay(new))
+
+            self.check_reverse_route(stage, driver, record, binding, overlay, old)
+
+    def check_reverse_route(self, stage, driver, record, binding, overlay, old):
+        # Candidate PostgreSQL started and Redis is still stopped on the original route.
+        original_recovery = Path("/fixture/recovery/original")
+        driver.original_recovery = original_recovery
+        driver.old_images = binding.with_name("old-images.json")
+        driver.lock = None
+        driver.writers_stopped = mock.Mock()
+        driver.dc = mock.Mock()
+        driver.backup.config_digest = lambda _: "fixture-config"
+        driver.backup.load_config = lambda _: {}
+        canonical = {"revision": "0029"}
+        driver.canonical_original = mock.Mock(return_value=canonical)
+        writer_images = {"backend": "sha256:" + "a" * 64, "scheduler": "sha256:" + "b" * 64}
+        driver.old_images.write_bytes(stage.encode({"services": {
+            name: {"image": image, "pull_policy": "never"} for name, image in writer_images.items()}}))
+        record["writes_may_have_started"] = False
+        record["fence_intent"] = {"ops": driver.original_ops.name,
+                                  "recovery": original_recovery.name, "writer_images": writer_images}
+        record["steps"]["prepare"]["original_config_sha256"] = "fixture-config"
+        record["steps"]["verify_original"] = {"canonical_sha256": stage.hash_json(canonical)}
+        driver.mounted_datastores.return_value = {
+            "pgdata": ("pgdata-candidate", "selected-postgres", True),
+            "redisdata": ("redisdata-original", "original-redis", False),
+        }
+        # Model interruption in the forward route before Compose sees a coherent pair.
+        overlay.write_bytes(stage.encode({"volumes": stage.binding_overlay(old)}))
+        module = SimpleNamespace(overlay_value=lambda value: {"volumes": stage.binding_overlay(value)},
+                                 read_bindings=lambda: stage.decode(binding.read_bytes()),
+                                 inspect_volumes=lambda _: {}, check_running=mock.Mock())
+
+        def dc(_ops, action, *options, **kwargs):
+            self.assertEqual(action, "up")
+            self.assertEqual(stage.decode(binding.read_bytes()), old)
+            self.assertEqual(stage.decode(overlay.read_bytes()), module.overlay_value(old))
+            if kwargs.get("images") is not None:
+                self.assertIn("--no-deps", options)
+
+        driver.dc.side_effect = dc
+        with mock.patch.multiple(stage, BINDINGS=binding, VOLUME_OVERLAY=overlay,
+                read_record=lambda path: stage.decode(path.read_bytes()),
+                current_release=lambda base: driver.original_ops if base == stage.OPS else original_recovery,
+                verify_ops=mock.Mock(), verify_recovery=mock.Mock(), load_module=lambda *_: module,
+                command=mock.DEFAULT, container_ids=lambda _: [], original_serving=mock.Mock()) as stubs:
+            driver.recover_original(record)
+        stubs["command"].assert_called_once_with([stage.DOCKER, "stop", "selected-postgres"], lock=None, timeout=120)
+        module.check_running.assert_called_once_with(old)
+        self.assertEqual(driver.dc.call_count, 2)
+        self.assertTrue(record["original_reopened"])
 
 
 class BondReceiptContracts(unittest.TestCase):
