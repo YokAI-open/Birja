@@ -5,6 +5,7 @@ import copy
 import contextlib
 import importlib.util
 import io
+import json
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,61 @@ HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('selected', HERE / 'selected-cutover.py')
 selected = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(selected)
+
+
+def bond_stage():
+    spec = importlib.util.spec_from_file_location(
+        "bond_stage", HERE.parent / "bond-release-stage.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class BondPreflightContracts(unittest.TestCase):
+    def request(self):
+        return {
+            "format": 1,
+            "approved_host": "birja-host",
+            "release": "b" * 40,
+            "hosted_run_id": 123,
+            "archive_sha256": "a" * 64,
+            "receipt_sha256": "b" * 64,
+            "previous_archive_sha256": "c" * 64,
+            "previous_ops_sha256": "d" * 64,
+            "packet_sha256": {
+                name: "e" * 64
+                for name in (
+                    "treasury-quote.json", "treasury-contract.json",
+                    "corporate-quote.json", "corporate-contract.json",
+                )
+            },
+            "volumes": {
+                service: {
+                    kind: {"name": service + "-" + kind, "driver": "local",
+                           "scope": "local", "created_at": "2026-12-07T10:00:00Z"}
+                    for kind in ("original", "candidate")
+                }
+                for service in ("pgdata", "redisdata")
+            },
+        }
+
+    def test_exact_live_request_is_host_bound_and_disallows_execution_overrides(self):
+        stage = bond_stage()
+        request = self.request()
+        self.assertEqual(stage.validate_request(request, "b" * 40, "birja-host"), request)
+        alterations = (
+            {"approved_host": "different-host"},
+            {"release": "a" * 40},
+            {"fixture_id": "unrelated-fixture"},
+            {"clock": "2026-12-07T10:00:00Z"},
+            {"archive_sha256": request["previous_archive_sha256"]},
+            {"volumes": dict.fromkeys(("pgdata", "redisdata"), request["volumes"]["pgdata"])},
+            {"packet_sha256": {"treasury-quote.json": "a" * 64}},
+        )
+        for change in alterations:
+            with self.subTest(fields=tuple(change)), self.assertRaises(ValueError):
+                stage.validate_request(request | change, "b" * 40, "birja-host")
 
 
 class Contracts(unittest.TestCase):
