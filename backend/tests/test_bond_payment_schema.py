@@ -409,5 +409,33 @@ async def test_apply_co_due_atomic_and_concurrent_prior_receipts(
             assert await conn.scalar(select(Account.cash).where(Account.id == world.first)) == (
                 Decimal("1236.68")
             )
+        async with migrator.begin() as conn:
+            await conn.execute(
+                update(BondContractHead)
+                .where(BondContractHead.issue_id == issue)
+                .values(
+                    hold_review_id=review,
+                    hold_reason="fixture_hold",
+                )
+            )
+            assert (
+                await conn.execute(
+                    text(
+                        "SELECT outcome FROM public.close_portfolio("
+                        ":owner,:portfolio,:key,'Strategy A','freeze_at_closure_v1')"
+                    ),
+                    {"owner": world.owner, "portfolio": world.first, "key": uuid4()},
+                )
+            ).scalar_one() == ("closed")
+            assert (
+                await conn.execute(
+                    text(
+                        "SELECT status FROM public.bond_payment_entitlements(ARRAY[:portfolio]::bigint[],"
+                        "statement_timestamp())"
+                    ),
+                    {"portfolio": world.first},
+                )
+            ).all() == []
+        assert await apply() == [("replayed", *row[1:]) for row in results[0]]
     finally:
         await migrator.dispose()

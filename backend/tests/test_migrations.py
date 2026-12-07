@@ -188,6 +188,13 @@ def migration_inventory(revision: str | None) -> tuple[frozenset[str], frozenset
                 "bond_obligations",
                 "bond_payment_receipts",
             }
+            functions |= {
+                "bond_payment_read(bigint[],bigint,timestampwithtimezone,boolean)",
+                "bond_payment_entitlements(bigint[],timestampwithtimezone)",
+                "bond_payment_candidates(date,bigint,bigint,integer)",
+                "apply_bond_payments(bigint,bigint)",
+                "check_bond_scheduler_quantity()",
+            }
         return tables, frozenset(functions)
     if revision is not None and revision not in {f"{n:04}" for n in range(1, 21)}:
         raise RuntimeError("unexpected disposable migration revision inventory")

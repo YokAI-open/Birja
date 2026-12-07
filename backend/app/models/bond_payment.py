@@ -213,7 +213,8 @@ class BondPaymentReceipt(Base):
         CheckConstraint(
             "credited_face > 0 AND credited_face < 1e12 "
             "AND face_before >= 0 AND face_before < 1e12 AND face_after >= 0 AND face_after < 1e12 "
-            "AND basis_before >= 0 AND basis_before < 1e12 AND basis_before = round(basis_before, 2) "
+            "AND basis_before >= 0 AND basis_before < 1e12 "
+            "AND basis_before = round(basis_before, 2) "
             "AND basis_after >= 0 AND basis_after < 1e12 AND basis_after = round(basis_after, 2) "
             "AND (face_before > 0 OR basis_before = 0) AND (face_after > 0 OR basis_after = 0)",
             name="holding",

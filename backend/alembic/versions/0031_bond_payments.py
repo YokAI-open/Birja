@@ -16,7 +16,7 @@ revision: str = "0031"
 down_revision: str | Sequence[str] | None = "0030"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
-SQL_SHA256 = "73f25906977a3bd70dd9dd38469d6bf4e1140c5e3bae575a12ec0a3ab9150123"
+SQL_SHA256 = "cf4462c86320428de8660fd595263c23cfa01c8509bdb8b19087df3917cb888a"
 
 
 def upgrade() -> None:
