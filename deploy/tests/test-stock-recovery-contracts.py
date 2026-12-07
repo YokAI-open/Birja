@@ -228,7 +228,11 @@ class RevisionContracts(unittest.TestCase):
 
     def test_dividend_launch_inventory_is_exact(self):
         producer, restore = load('backup-snapshot'), load('verify-restore')
-        payload = producer.dividend_launch_payload_inventory(ROOT)
+        sources = load('tests/portfolio-sources')
+        with tempfile.TemporaryDirectory(prefix='birja-retained-0029-') as name:
+            with tarfile.open(fileobj=io.BytesIO(sources.source_archive('portfolio0029'))) as archive:
+                archive.extractall(name, filter='data')
+            payload = producer.dividend_launch_payload_inventory(Path(name))
         self.assertEqual((payload['version'], payload['revision']), (9, '0029'))
         restore.verify_portfolio_inventory({'portfolio_payload': payload}, payload['sha256'])
         self.assertEqual(set(payload['sha256']), set(restore.PORTFOLIO_PAYLOAD_V9))

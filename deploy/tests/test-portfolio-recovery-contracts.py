@@ -558,6 +558,11 @@ class PortfolioRecoveryContracts(unittest.TestCase):
         cls.retained_0028 = Path(directory.name)
         with tarfile.open(fileobj=io.BytesIO(sources.source_archive('portfolio0028'))) as archive:
             archive.extractall(cls.retained_0028, filter='data')
+        directory = tempfile.TemporaryDirectory(prefix='birja-retained-0029-')
+        cls.addClassCleanup(directory.cleanup)
+        cls.retained_0029 = Path(directory.name)
+        with tarfile.open(fileobj=io.BytesIO(sources.source_archive('portfolio0029'))) as archive:
+            archive.extractall(cls.retained_0029, filter='data')
 
     def test_ops_archive_family_is_authenticated_and_finite(self):
         spec=importlib.util.spec_from_file_location('ops_contracts',ROOT/'deploy/tests/ops-fixtures.py')
@@ -710,7 +715,8 @@ class PortfolioRecoveryContracts(unittest.TestCase):
             ('0025', self.retained_0025, historical, current.CATALOG_SOURCE_SHA256),
             ('0027', self.retained_0027, current, current.CATALOG_NYSE_SOURCE_SHA256),
             ('0028', self.retained_0028, current, current.DAILY_VALUE_SOURCE_SHA256),
-            ('0029', ROOT, current, current.DIVIDEND_LAUNCH_SOURCE_SHA256),
+            ('0029', self.retained_0029, current, current.DIVIDEND_LAUNCH_SOURCE_SHA256),
+            ('0031', ROOT, current, current.BOND_SOURCE_SHA256),
         )
         for revision, source, producer, pins in profiles:
             with tempfile.TemporaryDirectory(prefix='birja-closure-source-') as tmp:
@@ -796,9 +802,10 @@ class PortfolioRecoveryContracts(unittest.TestCase):
             receipt = {'source_release': config['release'], 'source_revision': '0031',
                        'serving_ready': True, 'writes_may_have_started': True, 'volumes': selected,
                        'backup_config_sha256': producer.config_digest(config)}
-            lock_path = fixture / 'birja-deploy.lock'
+            lock_path = fixture / 'operation.lock'
             with mock.patch.object(consumer, 'bundle_verify', return_value=inventory), \
                     mock.patch.object(consumer, 'bind_recovery_image', return_value='fixture-image'), \
+                    mock.patch.object(consumer, 'loaded_recovery_image', return_value='fixture-image'), \
                     mock.patch.object(consumer.subprocess, 'run', return_value=mock.Mock(returncode=0)), \
                     mock.patch.object(producer, 'load_config', return_value=config), \
                     mock.patch.object(consumer, 'backup_module', return_value=producer):

@@ -234,6 +234,27 @@ PORTFOLIO_PAYLOAD_V9 = PORTFOLIO_PAYLOAD_V8 + [
     'backend/app/tasks/scheduler.py',
 ]
 
+PORTFOLIO_PAYLOAD_V10 = PORTFOLIO_PAYLOAD_V9 + [
+    'backend/alembic/sql/0030_bond_trading.sql',
+    'backend/alembic/sql/0031_bond_payments.sql',
+    'backend/alembic/versions/0030_bond_trading.py',
+    'backend/alembic/versions/0031_bond_payments.py',
+    'backend/app/models/bond.py',
+    'backend/app/models/bond_payment.py',
+    'backend/app/services/bond_authority.py',
+    'backend/app/services/bond_markets.py',
+    'backend/app/services/bond_payment_rules.py',
+    'backend/app/services/bond_qualification.py',
+    'backend/app/services/bond_trade_math.py',
+    'backend/app/services/bond_trading.py',
+    'backend/app/tasks/bond_payments.py',
+    'backend/app/tasks/bond_publish.py',
+    'backend/app/tasks/bond_qualification.py',
+    'backend/app/tasks/bond_release_status.py',
+    'deploy/bond-release-stage.py',
+    'deploy/tests/bond-release-fixture.py',
+]
+
 
 def portfolio_payload_inventory(root):
     root = Path(root).resolve(strict=True)
@@ -320,6 +341,17 @@ def dividend_launch_payload_inventory(root):
         require(path.is_file() and not path.is_symlink() and path.resolve() == path)
         hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
     return {'version': 9, 'revision': '0029', 'sha256': hashes}
+
+
+def bond_payload_inventory(root):
+    root = Path(root).resolve(strict=True)
+    require_closure_source(root, revision='0031', allow_successor=False)
+    hashes = {}
+    for name in PORTFOLIO_PAYLOAD_V10:
+        path = root / name
+        require(path.is_file() and not path.is_symlink() and path.resolve() == path)
+        hashes[name] = file_sha(path)
+    return {'version': 10, 'revision': '0031', 'sha256': hashes}
 
 
 def verify_halt_inventory(root, inventory):
@@ -2569,7 +2601,7 @@ class Job:
 
 def _bundle_package(output, *, recovery=None, payload_version):
     """Stage a finite reviewed family; transport mocks never prove recovery."""
-    require(type(payload_version) is int and payload_version in (2, 3, 4, 5, 6, 7, 8, 9))
+    require(type(payload_version) is int and payload_version in (2, 3, 4, 5, 6, 7, 8, 9, 10))
     if payload_version >= 3:
         require_closure_source(revision=CLOSURE_REVISIONS[payload_version - 3], allow_successor=False)
     else:
@@ -2606,7 +2638,7 @@ def _bundle_package(output, *, recovery=None, payload_version):
     tools = Path("/tmp/birja-test-tools/restic-0.19.1")
     require(digest(tools / "restic") == RESTIC_SHA)
     require(all(digest(tools / n) == h for n, h in PROVENANCE.items()))
-    successor = payload_version == 9
+    successor = payload_version in (9, 10)
     if successor:
         image_ref = image_inspect(recovery.SUCCESSOR_POSTGRES_BUILD, successor=True)
         IMAGE_ID = recovery.SUCCESSOR_IMAGE_ID
@@ -2620,7 +2652,8 @@ def _bundle_package(output, *, recovery=None, payload_version):
         payload_files = {2: PORTFOLIO_PAYLOAD_V2, 3: PORTFOLIO_PAYLOAD_V3,
                          4: PORTFOLIO_PAYLOAD_V4, 5: PORTFOLIO_PAYLOAD_V5,
                          6: PORTFOLIO_PAYLOAD_V6, 7: PORTFOLIO_PAYLOAD_V7,
-                         8: PORTFOLIO_PAYLOAD_V8, 9: PORTFOLIO_PAYLOAD_V9}[payload_version]
+                         8: PORTFOLIO_PAYLOAD_V8, 9: PORTFOLIO_PAYLOAD_V9,
+                         10: PORTFOLIO_PAYLOAD_V10}[payload_version]
         files = CORE + UNITS + payload_files
         if successor:
             files.append(recovery.SUCCESSOR_COMPOSE)
@@ -2631,8 +2664,10 @@ def _bundle_package(output, *, recovery=None, payload_version):
             dest = stage / name
             dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             shutil.copyfile(src, dest)
-        source_payloads = source_module.archive_payloads(include_0027=payload_version >= 8,
-                                                        include_0028=payload_version == 9)
+        lanes = dict(include_0027=payload_version >= 8, include_0028=successor)
+        if payload_version == 10:
+            lanes['include_0029'] = True
+        source_payloads = source_module.archive_payloads(**lanes)
         if payload_version == 2:
             source_payloads = {name: data for name, data in source_payloads.items()
                                if name != 'sources/portfolio0020.tar'}
@@ -2641,7 +2676,8 @@ def _bundle_package(output, *, recovery=None, payload_version):
                                         for name in ['sources/' + lane + '.tar']
                                         if (payload_version >= 3 or lane != 'portfolio0020')
                                         and (payload_version >= 8 or lane != 'portfolio0027')
-                                        and (payload_version == 9 or lane != 'portfolio0028')}
+                                        and (successor or lane != 'portfolio0028')
+                                        and (payload_version == 10 or lane != 'portfolio0029')}
             require(set(source_payloads) == set(RETAINED_SOURCE_PAYLOADS))
             for name, data in source_payloads.items():
                 require(hashlib.sha256(data).hexdigest() == RETAINED_SOURCE_PAYLOADS[name])
@@ -2690,12 +2726,13 @@ def _bundle_package(output, *, recovery=None, payload_version):
                                   6: catalog_finance_payload_inventory,
                                   7: catalog_nyse_payload_inventory,
                                   8: daily_value_payload_inventory,
-                                  9: dividend_launch_payload_inventory}[payload_version](stage),
+                                  9: dividend_launch_payload_inventory,
+                                  10: bond_payload_inventory}[payload_version](stage),
             "recovery_profile": "deploy-recovery-v" + str(payload_version + 1),
             "files": files,
             "units": UNITS,
             "image_id": IMAGE_ID,
-            # For the patched v10 image, registry fields authenticate the
+            # For the patched image, registry fields authenticate the
             # immutable base. The platform digest identifies the built image.
             "registry_reference": REGISTRY_REF,
             "registry_index_digest": INDEX_DIGEST,
@@ -2777,12 +2814,17 @@ def bundle_package_v9(output, *, recovery=None):
     return _bundle_package(output, recovery=recovery, payload_version=9)
 
 
+def bundle_package_v10(output, *, recovery=None):
+    return _bundle_package(output, recovery=recovery, payload_version=10)
+
+
 def main(argv, *, config=None):
     os.umask(0o077)
     bundles = {'bundle-v2': bundle_package_v2, 'bundle-v3': bundle_package_v3,
                'bundle-v4': bundle_package_v4, 'bundle-v5': bundle_package_v5,
                'bundle-v6': bundle_package_v6, 'bundle-v7': bundle_package_v7,
-               'bundle-v8': bundle_package_v8, 'bundle-v9': bundle_package_v9}
+               'bundle-v8': bundle_package_v8, 'bundle-v9': bundle_package_v9,
+               'bundle-v10': bundle_package_v10}
     if argv and argv[0] in bundles:
         parser = argparse.ArgumentParser(allow_abbrev=False)
         parser.add_argument('--output', required=True)
