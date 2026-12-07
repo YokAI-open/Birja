@@ -997,17 +997,23 @@ cycle, updates the backup source and replaces the superseded retained
 `MANIFEST.json` reference. It then activates v11 using the same operation lock.
 
 If the run fails before that marker, inspect `/var/lib/birja/ops/bond-cutover/maintenance.json`
-privately. The supervisor can reopen the verified frozen original on the old
-`0029` stack after a matching independent restore. An interrupted or partial
-copy requires a renewed consistent handoff and approved empty candidates.
+privately. The persisted fence intent lets the supervisor reopen the old `0029`
+writers after a partial stop or failed backup when the original datastores are
+intact. Once routing or copying has started, it reconciles the actual mounts
+and rechecks the verified original state before reopening. A new copy
+requires a fresh handoff and approved empty candidates.
 Once the verified original is serving again, retain the stopped attempt's
 private receipt with the recovery evidence. Prepare the new request and empty
 pair before starting a fresh attempt with no active maintenance receipt.
 After the marker, re-run the exact protected command with the same checkout,
 request and retained artifacts to finish the selected `0031` activation.
-The selected candidate pair and original data both remain available for the
-documented compatible recovery paths. Use the independent restore clone for
-backup verification.
+This restart can finish and activate v11 after bond inputs expire. The
+maintenance verifier reports runtime readiness, the matched rollout admission,
+and current trading readiness separately. It exits unsuccessfully if the
+rollout admission could not be verified or either issue is currently held.
+`--bond-status` reports current admission for both issues after normal input
+renewal and exits unsuccessfully while either issue is held. Use the independent
+restore clone for backup verification.
 
 ```bash
 python3 /var/lib/birja/ops/current/deploy/bond-release-stage.py \

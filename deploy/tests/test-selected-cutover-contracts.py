@@ -159,6 +159,92 @@ class BondSupervisorContracts(unittest.TestCase):
 
 
 class BondHostContracts(unittest.TestCase):
+    def test_serving_runtime_is_ready_even_when_protected_trading_evidence_is_held(self):
+        stage = bond_stage()
+        release = "a" * 40
+        runtime = "sha256:" + "b" * 64
+        ops = Path("/fixture/ops/selected")
+        binding = {"volumes": BondPreflightContracts().request()["volumes"]}
+        module = mock.Mock()
+        module.read_bindings.return_value = binding
+        services = {name: {"command": [name], "environment": {}} for name in stage.WRITERS}
+        app = {"revision": "0031", "status": "ready", "issues": [
+            {"category": category, "issue_key": issue, "status": "ready", "reason": "market_closed",
+             "input_digest": "a" * 64, "contract_digest": "b" * 64, "observed_on": "2026-12-07",
+             "version_id": 1, "contract_review_id": 1, "expires_at": "2099-12-07T21:00:00+00:00",
+             "next_open_at": "2099-12-07T17:00:00+00:00"}
+            for category, issue in stage.COHORTS.items()]}
+        expected = stage.admission_evidence(app)
+        scheduler = {"revision": "0031", "status": "ready", "mode": "serving", "reason": "cycle_completed",
+                     "cycle_completed_at": "2026-12-07T16:00:00+00:00", "checked_at": "2026-12-07T16:01:00+00:00"}
+        dividend = {"revision": "0031", "status": "disabled"}
+
+        def inspection(name):
+            return {"Id": name, "Image": runtime, "State": {"Health": {"Status": "healthy"}},
+                    "Config": {"Cmd": [name], "Env": []},
+                    "NetworkSettings": {"Networks": ["birja-prod_app", "birja-prod_data"]}}
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "deploys.log").write_text(f"fixture {release} frontend bond-0031-cutover\n")
+            with mock.patch.multiple(stage, STATE=root, verify_ops=mock.Mock(),
+                    current_release=lambda _: ops, protected=lambda path: path,
+                    load_module=lambda *_: module, render=lambda *_, **_options: ([], {}, {"services": services}),
+                    verify_effective=mock.Mock(), inspect_service=inspection, role_binding=mock.Mock(),
+                    command=mock.DEFAULT) as stubs:
+                production = stage.ProductionCutover.__new__(stage.ProductionCutover)
+                production.ops, production.source, production.runtime, production.lock = ops, release, runtime, None
+                production.candidate_readback = mock.Mock()
+                record = {"writer_admission": expected,
+                          "steps": {"prepare": {"original_dividend": {"revision": "0029", "status": "disabled"}}}}
+                for change, reason in (
+                    ({}, "admitted"),
+                    ({"contract_digest": "c" * 64}, "admission_differs_from_writer_boundary"),
+                    ({"next_open_at": "2099-12-07T18:00:00+00:00"}, "admission_differs_from_writer_boundary"),
+                    ({"expires_at": "2000-01-03T18:00:00+00:00"}, "admission_expired_or_invalid"),
+                    ({"status": "refused"}, "admission_refused"),
+                ):
+                    with self.subTest(change=change):
+                        current = copy.deepcopy(app)
+                        if change == {"status": "refused"}:
+                            current = {"status": "refused", "reason": "admission_refused"}
+                        else:
+                            current["issues"][0].update(change)
+                        stubs["command"].side_effect = [
+                            release.encode(), stage.encode(current), stage.encode(scheduler), stage.encode(dividend)]
+                        report = production.verify_serving(record)
+                        self.assertTrue(report["runtime_ready"])
+                        self.assertIs(report["trading_ready"], not change)
+                        self.assertEqual(report["trading_reason"], reason)
+                        self.assertEqual(record["serving_admission"], expected)
+
+    def test_selected_recovery_is_activated_when_current_bond_admission_is_held(self):
+        stage = bond_stage()
+        driver = stage.ProductionCutover.__new__(stage.ProductionCutover)
+        driver.source = "a" * 40
+        driver.ops = Path("/fixture/ops/selected")
+        driver.original_ops = Path("/fixture/ops/original")
+        driver.original_recovery = Path("/fixture/recovery/original")
+        driver.archive = Path("/fixture/archive")
+        driver.lock = mock.Mock()
+        driver.backup = mock.Mock()
+        driver.candidate_readback = mock.Mock()
+        driver.restore = mock.Mock()
+        release = Path("/fixture/recovery/selected")
+        driver.restore.activate_staged.return_value = release
+        driver.request = BondPreflightContracts().request()
+        config = {"release": stage.ORIGINAL_SOURCE,
+                  "recovery_files": [str(driver.original_ops / "MANIFEST.json")]}
+        backup = mock.Mock()
+        backup.recovery_binding.return_value = {"bundle_sha256": release.name}
+        record = {"steps": {"verify_serving": {"runtime_ready": True, "trading_ready": False}}}
+        with mock.patch.multiple(stage, read_record=lambda _: config, verify_recovery=mock.Mock(),
+                load_module=lambda *_: backup, current_release=lambda base: (
+                    driver.ops if base == stage.OPS else release)):
+            self.assertEqual(driver.select_recovery(record)["archive_sha256"], release.name)
+        self.assertTrue(driver.restore.activate_staged.call_args.kwargs["transition"]["serving_ready"])
+        self.assertEqual(config["release"], driver.source)
+
     def test_expired_admission_refuses_boundary_but_can_restart_already_selected_writers(self):
         stage = bond_stage()
         driver = stage.ProductionCutover.__new__(stage.ProductionCutover)

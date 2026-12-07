@@ -251,12 +251,18 @@ def admission_evidence(report):
     require(report.get("status") == "ready" and isinstance(report["issues"], list))
     require(len(report["issues"]) == 2)
     evidence = {}
+    now = datetime.now(timezone.utc)
     for issue in report["issues"]:
         category = issue["category"]
         require(category in COHORTS and category not in evidence and issue["issue_key"] == COHORTS[category])
         require(issue["status"] == "ready" and issue["reason"] in {"open", "market_closed"})
         require(hex_id(issue["input_digest"]) and hex_id(issue["contract_digest"]))
-        require(offset_datetime(issue["expires_at"]) > datetime.now(timezone.utc))
+        expires = offset_datetime(issue["expires_at"])
+        require(expires > now)
+        if issue["reason"] == "market_closed":
+            require(now < offset_datetime(issue["next_open_at"]) < expires)
+        else:
+            require(issue["next_open_at"] is None)
         evidence[category] = {
             key: issue[key] for key in ("issue_key", "status", "reason", "input_digest",
                                         "contract_digest", "expires_at", "next_open_at")
@@ -964,12 +970,15 @@ class ProductionCutover:
 
     def verify_serving(self, record):
         self.candidate_readback(record)
-        verified = serving_evidence(self.ops, self.source, self.runtime, self.lock)
+        verified = serving_evidence(self.ops, self.source, self.runtime, self.lock,
+                                    expected_admission=record["writer_admission"])
         require(verified["dividends"] == record["steps"]["prepare"]["original_dividend"] | {"revision": "0031"})
+        if verified["trading_ready"] and "serving_admission" not in record:
+            record["serving_admission"] = verified["admission"]
         return verified
 
     def select_recovery(self, record):
-        require(record["steps"]["verify_serving"]["ready"] is True)
+        require(record["steps"]["verify_serving"]["runtime_ready"] is True)
         config = read_record(BACKUP_CONFIG)
         original_manifest = str(self.original_ops / "MANIFEST.json")
         successor_manifest = str(self.ops / "MANIFEST.json")
@@ -1071,7 +1080,7 @@ def cutover(tested_source, stage_ops, activate_ops):
         supervise(driver, driver.record())
 
 
-def serving_evidence(ops, release, runtime, lock):
+def serving_evidence(ops, release, runtime, lock, *, expected_admission=None):
     verify_ops(ops, release)
     head = command(["/usr/bin/git", "-C", APP, "rev-parse", "HEAD"]).decode().strip()
     require(release == head and current_release(OPS) == ops)
@@ -1097,14 +1106,30 @@ def serving_evidence(ops, release, runtime, lock):
         statuses[service] = running["Id"]
     app = decode(command([DOCKER, "exec", statuses["backend"], "python", "-m",
                           "app.tasks.bond_release_status", "check-admitted"], accepted=(0, 1)))
-    require(app["revision"] == "0031" and app["status"] in {"ready", "refused"} and len(app["issues"]) == 2)
+    require(app["status"] in {"ready", "refused"})
+    items = app.get("issues", [])
+    require(isinstance(items, list) and (len(items) == 2 and app["revision"] == "0031"
+            or not items and app["status"] == "refused" and app.get("revision") is None))
     issues = {}
-    for item in app["issues"]:
+    for item in items:
         category = item["category"]
         require(category not in issues and item["issue_key"] == COHORTS.get(category))
         issues[category] = {key: item[key] for key in ("issue_key", "status", "reason", "input_digest",
                             "contract_digest", "expires_at", "next_open_at", "observed_on",
                             "version_id", "contract_review_id")}
+    admission = None
+    trading_reason = app.get("reason", "admission_refused")
+    if app["status"] == "ready":
+        try:
+            admitted = admission_evidence(app)
+        except ValueError:
+            trading_reason = "admission_expired_or_invalid"
+        else:
+            if expected_admission is None or admitted == expected_admission:
+                admission = admitted
+                trading_reason = "admitted"
+            else:
+                trading_reason = "admission_differs_from_writer_boundary"
     scheduler = decode(command([DOCKER, "exec", statuses["scheduler"], "python", "-m",
                                 "app.tasks.bond_release_status", "check-scheduler"]))
     require(scheduler["revision"] == "0031" and scheduler["status"] == "ready"
@@ -1113,7 +1138,9 @@ def serving_evidence(ops, release, runtime, lock):
     dividend = decode(command([DOCKER, "exec", statuses["scheduler"], "python", "-m",
                                "app.tasks.stock_dividend_activation", "--check"]))
     require(dividend["revision"] == "0031" and dividend["status"] in {"ready", "disabled"})
-    return {"ready": True, "source": release, "revision": "0031", "runtime": runtime,
+    return {"ready": admission is not None, "runtime_ready": True, "trading_ready": admission is not None,
+            "trading_reason": trading_reason, "admission": admission,
+            "source": release, "revision": "0031", "runtime": runtime,
             "volumes": {name: pair["candidate"] for name, pair in binding["volumes"].items()},
             "issues": issues, "scheduler": scheduler, "dividends": dividend,
             "checked_at": datetime.now(timezone.utc).isoformat()}
@@ -1142,7 +1169,10 @@ def with_active_stage(action):
 
 
 def status(*, dividend=False):
-    print(encode(with_active_stage(lambda _record, report, *_: report["dividends"] if dividend else report)).decode())
+    report = with_active_stage(lambda _record, report, *_: report["dividends"] if dividend else report)
+    print(encode(report).decode())
+    if not dividend and not report["trading_ready"]:
+        raise SystemExit(1)
 
 
 def verify_maintenance(file):
@@ -1159,10 +1189,19 @@ def verify_maintenance(file):
         require(all(copy["volumes"][name]["candidate"] == value for name, value in status_report["volumes"].items()))
         require(all(hex_id(steps["verify_original"][key]) for key in
                     ("snapshot_id", "manifest_sha256", "dump_sha256", "canonical_sha256")))
-        return {"ready": True, "release": record["source"], "revision": "0031",
+        require(status_report["runtime_ready"] is True and steps["verify_serving"]["runtime_ready"] is True)
+        stage_ready = record.get("serving_admission") == record["writer_admission"]
+        require(same_inputs(record["writer_admission"], steps["admit"]["issues"]))
+        return {"ready": stage_ready and status_report["trading_ready"], "runtime_ready": True,
+                "rollout_admission_verified": stage_ready, "trading_ready": status_report["trading_ready"],
+                "trading_reason": status_report["trading_reason"],
+                "release": record["source"], "revision": "0031",
                 "archive_sha256": record["archive_sha256"], "maintenance_sha256": digest(file)}
 
-    print(encode(with_active_stage(verified)).decode())
+    report = with_active_stage(verified)
+    print(encode(report).decode())
+    if not report["ready"]:
+        raise SystemExit(1)
 
 
 MONEY_FIELDS = ("face", "clean_amount", "accrued_interest", "total", "cash_before", "cash_delta",
@@ -1350,7 +1389,7 @@ def verify_live(file):
         backup.data_time(finished, config)
         require(finished["data_epoch"] > max(offset_datetime(leg["executed_at"]).timestamp() for leg in fills))
         require(finished["epoch"] <= restored["started_epoch"] <= restored["completed_epoch"] <= time.time())
-        require(report["ready"] is True and report["revision"] == "0031")
+        require(report["trading_ready"] is True and report["revision"] == "0031")
         return {"ready": True, "release": maintenance["source"], "revision": "0031", "fills": 4,
                 "live_receipt_sha256": digest(file)}
 
