@@ -14,6 +14,14 @@ function validAllocation(value: string | null): value is string {
 }
 
 export function PortfolioAllocation({ portfolio }: { portfolio: Portfolio }) {
+  const showBonds =
+    portfolio.pending_bond_cash !== undefined &&
+    (portfolio.pending_bond_cash.length > 0 ||
+      portfolio.holdings.some((holding) => holding.asset_class === "bond") ||
+      (portfolio.unvalued_bond_count ?? 0) > 0);
+  const classes = showBonds
+    ? [...assetClasses, { key: "bonds", label: "Bonds", fill: "bg-primary" } as const]
+    : assetClasses;
   return (
     <section aria-label="Portfolio allocation" className="flex min-w-0 flex-col gap-3">
       {portfolio.valuation_complete &&
@@ -26,8 +34,8 @@ export function PortfolioAllocation({ portfolio }: { portfolio: Portfolio }) {
         <p>Allocation is unavailable until every holding can be valued.</p>
       )}
       <div aria-hidden="true" className="flex h-3 overflow-hidden rounded-sm bg-muted">
-        {assetClasses.map(({ key, fill }) => {
-          const percent = portfolio.class_allocation_percent[key];
+        {classes.map(({ key, fill }) => {
+          const percent = portfolio.class_allocation_percent[key] ?? null;
           return portfolio.valuation_complete && validAllocation(percent) ? (
             <span
               key={key}
@@ -38,10 +46,13 @@ export function PortfolioAllocation({ portfolio }: { portfolio: Portfolio }) {
           ) : null;
         })}
       </div>
-      <ul aria-label="Allocation" className="grid min-w-0 grid-cols-3 gap-2">
-        {assetClasses.map(({ key, label, fill }) => {
-          const percent = portfolio.class_allocation_percent[key];
-          const value = portfolio.class_values[key];
+      <ul
+        aria-label="Allocation"
+        className={`grid min-w-0 gap-2 ${showBonds ? "portfolio-allocation-with-bonds" : "grid-cols-3"}`}
+      >
+        {classes.map(({ key, label, fill }) => {
+          const percent = portfolio.class_allocation_percent[key] ?? null;
+          const value = portfolio.class_values[key] ?? null;
           const valid = portfolio.valuation_complete && validAllocation(percent);
           return (
             <li key={key} className="flex min-w-0 flex-col gap-0.5 wrap-anywhere">

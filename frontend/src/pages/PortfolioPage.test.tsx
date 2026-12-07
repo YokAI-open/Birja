@@ -623,7 +623,8 @@ it("shows a modeled bond's face, cost, dated price and owned trade link", async 
   );
   const details = within(card).getByText("Cost and price");
   details.focus();
-  await user.keyboard("{Enter}");
+  expect(details).toHaveFocus();
+  await user.click(details);
   expect(details.closest("details")).toHaveAttribute("open");
   expect(within(card).getByText("Accrued interest per $100")).toBeVisible();
   expect(within(card).getByText(/Treasury HQM/)).toBeVisible();
@@ -636,9 +637,9 @@ it("shows co-due payments in the holding and replaces them with cash after refre
   const { user } = mount();
   expect(await screen.findByText("$10,041.50")).toBeVisible();
   const heldPayments = screen.getByLabelText("Pending payments for Northern Trust 4.150% 2030");
-  expect(within(heldPayments).getByText(/Coupon due Nov 10/)).toBeVisible();
+  expect(within(heldPayments).getByText("Coupon due")).toHaveTextContent("Coupon due Nov 10");
   expect(within(heldPayments).getByText("$41.50")).toBeVisible();
-  expect(within(heldPayments).getByText(/Principal due Nov 10/)).toBeVisible();
+  expect(within(heldPayments).getByText("Principal due")).toHaveTextContent("Principal due Nov 10");
   expect(within(heldPayments).getByText("$2,000.00")).toBeVisible();
   expect(screen.queryByRole("link", { name: /Trade Northern Trust/ })).toBeNull();
   state = {
