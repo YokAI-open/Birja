@@ -849,6 +849,8 @@ def validate_manifest(manifest, *, quarantined=False):
         require(set(row) == {"count", "sha256"})
         require(type(row["count"]) is int and row["count"] >= 0)
         require(isinstance(row["sha256"], str) and ID.fullmatch(row["sha256"]))
+        if manifest['revision'] == '0031':
+            require((row['count'] == 0) == (row['sha256'] == hashlib.sha256(b'').hexdigest()))
     actual = {}
     for table, column, identity, data_type in manifest["schema"]["identities"]:
         require(table in expected and column not in actual.setdefault(table, set()))
@@ -1392,6 +1394,10 @@ BOND_SOURCE_SHA256 = {
     'backend/app/tasks/stock_dividend_activation.py': '280df98520edb3c0bf8adba631dd087c6bc422de01fa747826bda32cb9756ef5',
     'deploy/db/bootstrap-roles.sql': 'f20ec71ba5d1774ee3d966d8027c3f92b7d051b14bad491e0ca5856a6cab4d76',
 }
+# Measured on the populated 0031 source and its independent no-ACL clone.
+BOND_SCHEMA_SHA256 = '60e5f4634be2730110d5768967955fe60acc9425962fb559b5b39ab73a491196'
+BOND_AUTHORITY_SHA256 = '53b81eceb6338dffc226a1271b8fd50d839f4e5cf12d986cbeed91870e3bb7c6'
+BOND_QUARANTINE_AUTHORITY_SHA256 = 'e8b99b5545535a98765473b106e987724ab33c46a17436c0a944f7e266ec4b83'
 
 CLOSURE_CATALOGUE_SHA256 = '59aeeee9428fac73f96143cc8afdd77e3b6a8f81b30ed37b752666579d69a66e'
 CLOSURE_SCHEMA_SHA256 = '64dc79e1add352d2cb53486ff2f1cce86d40e9540ad25a980c6dc07003da7d4e'
@@ -1566,7 +1572,15 @@ def validate_closure_manifest(manifest, *, quarantined=False):
     revision = manifest['revision']
     require(revision in CLOSURE_REVISIONS)
     acl = CLOSURE_ACL_SHA256
-    if revision == '0029':
+    if revision == '0031':
+        bootstrap = closure_bootstrap(revision)
+        schema, catalogue = BOND_SCHEMA_SHA256, bootstrap.CATALOGUE_0031_SHA256
+        authority = BOND_QUARANTINE_AUTHORITY_SHA256 if quarantined else BOND_AUTHORITY_SHA256
+        acl = bootstrap.ACL_0031_SHA256
+        bond_invalid = manifest.get('bond_invalid')
+        require(type(bond_invalid) is int and bond_invalid == 0)
+        validate_launch_policy(manifest)
+    elif revision == '0029':
         bootstrap = closure_bootstrap(revision)
         schema, catalogue = DIVIDEND_LAUNCH_SCHEMA_SHA256, bootstrap.CATALOGUE_0029_SHA256
         authority = (DIVIDEND_LAUNCH_QUARANTINE_AUTHORITY_SHA256 if quarantined

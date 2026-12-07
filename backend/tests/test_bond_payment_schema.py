@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import json
 import time
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -148,8 +149,36 @@ async def test_populated_0031_snapshot_retains_launch_bond_and_quarantine_facts(
     migrator = create_async_engine(test_migration_url())
     try:
         async with migrator.begin() as conn:
-            world = await seed_portfolio_world(conn)
-            await seed_owned_crypto_trade(conn, world, world.first)
+            owner = (
+                await conn.execute(
+                    text("INSERT INTO users(email) VALUES (:email) RETURNING id"),
+                    {"email": f"bond-recovery-{uuid4()}@example.test"},
+                )
+            ).scalar_one()
+            portfolio = (
+                await conn.execute(
+                    text("SELECT public.initialize_portfolio(:owner)"), {"owner": owner}
+                )
+            ).scalar_one()
+            coin = (
+                await conn.execute(text("SELECT id FROM coins WHERE symbol='BTC'"))
+            ).scalar_one()
+            await conn.execute(
+                text("""INSERT INTO trades
+                    (portfolio_id,user_id,coin_id,side,input_kind,input_value,quantity,mid_price,
+                     price_as_of,exec_price,fee,cash_delta,cash_after,idempotency_key)
+                    VALUES (:portfolio,:owner,:coin,'buy','quantity',0.001,0.001,50000,
+                            clock_timestamp(),50000,0.25,-50.25,9949.75,:key)"""),
+                {"portfolio": portfolio, "owner": owner, "coin": coin, "key": uuid4()},
+            )
+            await conn.execute(
+                text("""INSERT INTO holdings (portfolio_id,user_id,coin_id,quantity,cost_basis)
+                         VALUES (:portfolio,:owner,:coin,0.001,50.25)"""),
+                {"portfolio": portfolio, "owner": owner, "coin": coin},
+            )
+            await conn.execute(
+                update(Account).where(Account.id == portfolio).values(cash=Decimal("9949.75"))
+            )
             launch = (
                 await conn.execute(
                     text("""
@@ -177,14 +206,17 @@ async def test_populated_0031_snapshot_retains_launch_bond_and_quarantine_facts(
             )
             due = now - timedelta(days=1)
             await _obligation(conn, issue, review, due, kind="principal", coupon_percent=None)
+            cash = (
+                await conn.execute(select(Account.cash).where(Account.id == portfolio))
+            ).scalar_one()
             await _book_fixture_fill(
                 conn,
                 identity=identity,
-                owner=world.owner,
-                portfolio=world.first,
+                owner=owner,
+                portfolio=portfolio,
                 before=0,
                 after=100,
-                cash_before=Decimal("9500.00"),
+                cash_before=cash,
                 at=due - timedelta(days=2),
             )
         async with db.begin() as conn:
@@ -196,7 +228,7 @@ async def test_populated_0031_snapshot_retains_launch_bond_and_quarantine_facts(
                         "SELECT disposition, amount "
                         "FROM public.apply_bond_payments(:issue,:portfolio)"
                     ),
-                    {"issue": issue, "portfolio": world.first},
+                    {"issue": issue, "portfolio": portfolio},
                 )
             ).one() == ("posted", Decimal("100.00"))
 
@@ -217,6 +249,30 @@ async def test_populated_0031_snapshot_retains_launch_bond_and_quarantine_facts(
         assert cloned["closure_contract"]["acl"] == cloned["closure_contract"]["defaults"]
         for key in ("schema", "identity_state", "tables", "financial", "dividend_launch_policy"):
             assert manifest[key] == cloned[key]
+
+        backup = recovery_module("backup-snapshot")
+        incomplete = deepcopy(manifest)
+        incomplete["tables"]["bond_payment_receipts"]["count"] = 0
+        missing_identity = {
+            **manifest,
+            "identity_state": [
+                row for row in manifest["identity_state"] if row[0] != "bond_obligations"
+            ],
+        }
+        missing_authority = deepcopy(manifest)
+        missing_authority["portfolio_authority"]["functions"].pop()
+        for invalid in (
+            incomplete,
+            missing_identity,
+            missing_authority,
+            {**manifest, "dividend_launch_policy": None},
+        ):
+            with pytest.raises(ValueError, match="guard"):
+                backup.validate_manifest(invalid)
+        with pytest.raises(ValueError, match="guard"):
+            backup.validate_manifest(manifest, quarantined=True)
+        with pytest.raises(ValueError, match="guard"):
+            backup.validate_manifest(cloned)
     finally:
         await migrator.dispose()
 
