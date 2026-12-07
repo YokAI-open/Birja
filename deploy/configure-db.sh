@@ -83,8 +83,9 @@ def main():
         p = private("/etc/birja/db-roles.json")
         rest = args[1:]
         root = Path("/etc/birja")
-    resume = rest == ["--resume-portfolio-migration", "--approved-operation",
-                      "portfolio-migration-to-final"]
+    bond = rest == ["--resume-bond-migration", "--approved-operation", "bond-0031-cutover"]
+    resume = bond or rest == ["--resume-portfolio-migration", "--approved-operation",
+                             "portfolio-migration-to-final"]
     # Recovery-only synthetic Compose intentionally contains no application or
     # migration service. Actual staged runner tests use owned dev Compose.
     require(not resume or not synthetic)
@@ -122,6 +123,13 @@ def main():
     sys.dont_write_bytecode = True
     spec.loader.exec_module(backup)
     with backup.acquire_operation_lock(lock) as held:
+        cmd_env = {"PATH": "/usr/bin:/bin", "HOME": "/tmp", "LANG": "C.UTF-8"}
+        if bond:
+            require(os.environ.get("BIRJA_BACKUP_LOCK_FD") is not None)
+            spec = importlib.util.spec_from_file_location("bond", source / "bond-release-stage.py")
+            stage = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(stage)
+            dc, cmd_env = stage.migration_command(source.parent, held)
         if not synthetic:
             binding_spec = importlib.util.spec_from_file_location("bindings", source / "datastore-bindings.py")
             bindings = importlib.util.module_from_spec(binding_spec)
@@ -133,12 +141,12 @@ def main():
 
         probe = subprocess.run(dc + ["exec", "-T", "postgres", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", c["bootstrap"], "-d", c["db_name"]],
                                input=COLLATION_PREFLIGHT.encode(), capture_output=True, timeout=15, check=False,
-                               env={"PATH": "/usr/bin:/bin", "HOME": "/tmp", "LANG": "C.UTF-8"})
+                               env=cmd_env)
         require(probe.returncode == 0 and probe.stdout == b"collation_ok\n")
         if resume:
             running = subprocess.run(dc + ["ps", "--status", "running", "--services"],
                 capture_output=True, timeout=15, check=False,
-                env={"PATH": "/usr/bin:/bin", "HOME": "/tmp", "LANG": "C.UTF-8"})
+                env=cmd_env)
             require(running.returncode == 0 and not
                     ({"backend", "scheduler"} & set(running.stdout.decode().splitlines())))
             # The reviewed migrate image authenticates session_user exactly as
@@ -150,7 +158,7 @@ def main():
                 "EMAIL_BACKEND=resend", "RESEND_API_KEY=migration-unused",
                 "EMAIL_FROM=migration@example.invalid", "python", "-m",
                 "app.db.portfolio_migrate"], capture_output=True, timeout=200, check=False,
-                env={"PATH": "/usr/bin:/bin", "HOME": "/tmp", "LANG": "C.UTF-8"})
+                env=cmd_env)
             require(result.returncode == 0)
         prefix = "".join("\\set " + k + " '" + v + "'\n" for k, v in values.items())
         # The revision-selected bootstrap validates exact0014 definer/helper
@@ -160,7 +168,7 @@ def main():
         sql = prefix + (source / "db/bootstrap-roles.sql").read_text()
         result = subprocess.run(dc + ["exec", "-T", "postgres", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", c["bootstrap"], "-d", c["db_name"]],
                                 input=sql.encode(), capture_output=True, timeout=150, check=False,
-                                env={"PATH": "/usr/bin:/bin", "HOME": "/tmp", "LANG": "C.UTF-8"})
+                                env=cmd_env)
         require(result.returncode == 0)
     print("db_roles_preflight=true mode=" + ("apply" if apply else "inspect") + " tables=9 owners=migrator runtime=app,scheduler secrets_printed=false")
 

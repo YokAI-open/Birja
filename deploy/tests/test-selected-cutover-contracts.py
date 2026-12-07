@@ -5,7 +5,7 @@ import copy
 import contextlib
 import importlib.util
 import io
-import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -125,6 +125,35 @@ class BondSupervisorContracts(unittest.TestCase):
         self.assertIn("resume", events)
         self.assertIn("select_recovery", events)
         self.assertTrue({"fence", "verify_original", "copy_original", "migrate", "admit"}.isdisjoint(events))
+
+    def test_selected_copy_mounts_existing_originals_readonly_and_compares_bytes(self):
+        stage = bond_stage()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            volumes = {}
+            for name in ("pgdata", "redisdata"):
+                original, candidate = root / name, root / (name + "-candidate")
+                original.mkdir()
+                candidate.mkdir()
+                (original / "state").write_text(name)
+                volumes[name] = (original, candidate)
+
+            def transfer(args, *, timeout):
+                self.assertIn("--network", args)
+                origin = next(value for value in args if str(value).endswith("target=/original,readonly"))
+                found = next(value for value in args if str(value).endswith("target=/candidate"))
+                source = origin.removeprefix("type=bind,source=").split(",", 1)[0]
+                dest = found.removeprefix("type=bind,source=").split(",", 1)[0]
+                self.assertIn((Path(source), Path(dest)), volumes.values())
+                shutil.copytree(source, dest, dirs_exist_ok=True)
+
+            with mock.patch.object(stage, "command", side_effect=transfer) as copy_data:
+                evidence = stage.cold_copy_pair(volumes, "sha256:" + "a" * 64)
+                self.assertEqual(copy_data.call_count, 2)
+                self.assertEqual(evidence["pgdata"]["files"], 1)
+                with self.assertRaises(ValueError):
+                    stage.cold_copy_pair(volumes, "sha256:" + "a" * 64)
+                self.assertEqual(copy_data.call_count, 2)
 
 
 class Contracts(unittest.TestCase):

@@ -144,13 +144,13 @@ def offset_datetime(value):
     return result
 
 
-def command(args, *, env=None, data=None, timeout=60, lock=None):
+def command(args, *, env=None, data=None, timeout=60, lock=None, accepted=(0,)):
     result = subprocess.run(
         [str(arg) for arg in args], input=data, capture_output=True, check=False,
         env=ENV if env is None else env, timeout=timeout,
         pass_fds=(lock.fileno(),) if lock is not None else (),
     )
-    require(result.returncode == 0)
+    require(result.returncode in accepted)
     return result.stdout
 
 
@@ -225,6 +225,7 @@ def verify_hosted(root, tested_source, request):
     result = command([
         "/usr/bin/python3", "-I", runner, "--phase", "31", "--suite", "recovery-successor",
         "--verify-successor-receipt", tested_source, "--receipt-dir", path,
+        "--hosted-run-id", str(request["hosted_run_id"]),
     ], timeout=240, env={**ENV, "PYTHONDONTWRITEBYTECODE": "1"})
     require(result.decode().split() == [request["archive_sha256"], request["receipt_sha256"]])
     archive = protected(path / "recovery.tar.gz", private=True)
@@ -258,6 +259,11 @@ def admission_evidence(report):
                                         "contract_digest", "expires_at", "next_open_at")
         }
     return evidence
+
+
+def same_inputs(first, second):
+    return all(first[category][key] == second[category][key] for category in COHORTS
+               for key in ("issue_key", "input_digest", "contract_digest", "expires_at"))
 
 
 PACKET_COMMAND = """import json, pathlib, sys, tempfile
@@ -388,6 +394,8 @@ def original_serving(request, release):
     git = ["/usr/bin/git", "-C", APP]
     require(command([*git, "rev-parse", "HEAD"]).decode().strip() == ORIGINAL_SOURCE)
     require(command([*git, "status", "--porcelain", "-z"]) in (b"", b" M deploy/deploy.sh\x00"))
+    live = protected(STATE / "deploys.log").read_text().splitlines()[-1].split()
+    require(len(live) == 4 and live[1] == ORIGINAL_SOURCE)
     module = load_module("original_bindings", release / "deploy/datastore-bindings.py")
     binding = module.read_bindings()
     require(all(binding["volumes"][name]["candidate"] == request["volumes"][name]["original"]
@@ -457,6 +465,451 @@ def preflight(request):
             "ready": True}
 
 
+def supervise(driver, record):
+    """The same writer boundary controls production and the owned rehearsal."""
+    def perform(name):
+        driver.assert_lock()
+        try:
+            record["steps"][name] = getattr(driver, name)(record)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            print(f"bond_cutover_step={name} refused=true diagnostics=redacted", file=sys.stderr)
+            raise
+        driver.assert_lock()
+        driver.save(record)
+
+    if record["writes_may_have_started"]:
+        driver.assert_lock()
+        driver.resume(record)
+    else:
+        try:
+            require(not record["steps"])
+            for name in ("prepare", "fence", "verify_original", "copy_original", "migrate", "admit"):
+                perform(name)
+            record["writes_may_have_started"] = True
+            driver.assert_lock()
+            driver.save(record)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            driver.assert_lock()
+            driver.recover_original(record)
+            raise
+
+    for name in ("start_writers", "verify_serving", "select_recovery"):
+        perform(name)
+
+
+def filesystem_evidence(path):
+    accumulator = hashlib.sha256()
+    count = 0
+
+    def fail(error):
+        raise error
+
+    for root, dirs, files in os.walk(path, onerror=fail):
+        dirs.sort()
+        files.sort()
+        for item in (Path(root), *(Path(root) / name for name in files)):
+            info = item.lstat()
+            is_file = stat.S_ISREG(info.st_mode)
+            require(is_file or stat.S_ISDIR(info.st_mode))
+            accumulator.update(encode([str(item.relative_to(path)), info.st_mode, info.st_uid,
+                                       info.st_gid, digest(item) if is_file else None]))
+            count += is_file
+        require(all(not (Path(root) / directory).is_symlink() for directory in dirs))
+    require(count > 0)
+    return {"files": count, "sha256": accumulator.hexdigest()}
+
+
+def cold_copy_pair(volumes, pinned_copy_image):
+    require(set(volumes) == DATASTORES.keys() and pinned_copy_image.startswith("sha256:")
+            and hex_id(pinned_copy_image[7:]))
+    paths = [path for pair in volumes.values() for path in pair]
+    require(len(set(paths)) == 4 and all(path.is_dir() and path.resolve(strict=True) == path
+                                       and "," not in str(path) for path in paths))
+    require(all(not any(candidate.iterdir()) for _, candidate in volumes.values()))
+    result = {}
+    for logical, (original, candidate) in sorted(volumes.items()):
+        before = filesystem_evidence(original)
+        command([
+            DOCKER, "run", "--rm", "--pull", "never", "--network", "none", "--read-only",
+            "--user", "0:0", "--security-opt", "no-new-privileges",
+            "--mount", f"type=bind,source={original},target=/original,readonly",
+            "--mount", f"type=bind,source={candidate},target=/candidate",
+            "--entrypoint", "sh", pinned_copy_image, "-ec", "cp -a /original/. /candidate/",
+        ], timeout=900)
+        require(before == filesystem_evidence(original) == filesystem_evidence(candidate))
+        result[logical] = before
+    return result
+
+
+def migration_command(ops, lock):
+    record = read_record(OPS / "bond-cutover/maintenance.json")
+    require(record["scope"] == "production-bond-0031" and record["hostname"] == socket.gethostname())
+    require(record["writes_may_have_started"] is False and "migrate" not in record["steps"])
+    request = read_request(record["source"])
+    require(record["request_sha256"] == hash_json(request))
+    prepared = record["steps"]["prepare"]
+    require(ops == OPS / "releases" / prepared["ops_sha256"])
+    verify_ops(ops, record["source"])
+    require(current_release(RECOVERY, request["previous_archive_sha256"]).is_dir())
+    require(current_release(OPS, request["previous_ops_sha256"]).is_dir())
+    copy = record["steps"]["copy_original"]
+    require(copy["volumes"] == request["volumes"] and copy["canonical_verified"] is True)
+    binding = {"format": 1, "project": "birja-prod", "volumes": request["volumes"]}
+    module = load_module("migration_bindings", ops / "deploy/datastore-bindings.py")
+    require(module.read_bindings() == binding)
+    module.inspect_volumes(binding)
+    module.check_running(binding)
+    args, env, config = render(ops, image_overlay=OPS / "bond-cutover/images.json", lock=lock)
+    require(hash_json(verify_effective(config, binding, module, runtime=prepared["runtime"])) ==
+            prepared["posture_sha256"])
+    revision = command([*args, "exec", "-T", "postgres", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
+                        "-U", "birja", "-d", "birja", "-c", "SELECT version_num FROM alembic_version;"],
+                       env=env, lock=lock)
+    require(revision == b"0029\n")
+    return args, env
+
+
+PUBLISH_COMMAND = """import json, os, pathlib, sys, tempfile
+from app.tasks.bond_publish import main
+os.environ['BIRJA_BOND_DATABASE_URL'] = os.environ['DATABASE_URL']
+with tempfile.TemporaryDirectory() as root:
+    for name, value in json.load(sys.stdin).items():
+        (pathlib.Path(root) / name).write_text(value)
+    for category in ('treasury', 'corporate'):
+        quote, terms = (str(pathlib.Path(root) / (category + '-' + part + '.json'))
+                        for part in ('quote', 'contract'))
+        if main(['publish', quote, '--contract', terms]):
+            raise SystemExit(2)
+"""
+
+
+class ProductionCutover:
+    def __init__(self, request, archive, tree, context, backup, lock, stage_ops, activate_ops):
+        self.request = request
+        self.source = request["release"]
+        self.archive = archive
+        self.tree = tree
+        self.context = context
+        self.backup = backup
+        self.lock = lock
+        self.stage_ops = stage_ops
+        self.activate_ops = activate_ops
+        self.original_recovery = RECOVERY / "releases" / request["previous_archive_sha256"]
+        self.original_ops = OPS / "releases" / request["previous_ops_sha256"]
+        self.root = OPS / "bond-cutover"
+        self.root.mkdir(mode=0o700, exist_ok=True)
+        protected(self.root, directory=True, private=True)
+        self.receipt = self.root / "maintenance.json"
+        self.new_images = self.root / "images.json"
+        self.old_images = self.root / "original-images.json"
+        self.binding = {"format": 1, "project": "birja-prod", "volumes": request["volumes"]}
+
+    def assert_lock(self):
+        with self.backup.acquire_operation_lock(LOCK, str(self.lock.fileno())):
+            pass
+
+    def save(self, record):
+        self.backup.atomic(self.receipt, record)
+
+    def record(self):
+        expected = {"format": 1, "scope": "production-bond-0031", "hostname": socket.gethostname(),
+                    "source": self.source, "tree": self.tree, "request_sha256": hash_json(self.request),
+                    "archive_sha256": self.request["archive_sha256"]}
+        if self.receipt.exists():
+            record = read_record(self.receipt)
+            require(all(record.get(key) == value for key, value in expected.items()))
+            require(type(record["writes_may_have_started"]) is bool and isinstance(record["steps"], dict))
+            return record
+        require(not self.receipt.is_symlink())
+        return {**expected, "writes_may_have_started": False, "steps": {}}
+
+    def shell_control(self, ops, script, *args, timeout=120):
+        # Source only the immutable manifest member, retaining the already-held
+        # descriptor. These scripts never call the public deploy launcher.
+        return command(["/bin/bash", "-euo", "pipefail", "-c",
+                        'exec 9<&"$BIRJA_BACKUP_LOCK_FD"; source "$1"; shift; ' + script,
+                        "bond-maintenance", ops / "deploy/deploy.sh", *args],
+                       env={**compose_environment(ops, self.lock), "BIRJA_RETAINED_DIR": str(ops)},
+                       timeout=timeout, lock=self.lock)
+
+    def dc(self, ops, *args, data=None, timeout=120, images=None):
+        dc, env, _ = render(ops, image_overlay=images, lock=self.lock)
+        return command([*dc, *args], env=env, data=data, timeout=timeout, lock=self.lock)
+
+    def canonical_original(self, ops):
+        tables = self.backup.identity_tables("0029")
+        sequence = "\n".join(f"SELECT json_build_array('{name}',last_value,is_called) "
+                               f"FROM public.{name}_id_seq;" for name in sorted(tables))
+        sql = ("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL TIME ZONE 'UTC';\n"
+               + self.backup.schema_guard_sql("0029") + self.backup.manifest_sql("0029")
+               + "\n" + sequence + "\nROLLBACK;\n")
+        rows = self.dc(ops, "exec", "-T", "postgres", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
+                       "-U", "birja", "-d", "birja", data=sql.encode(), timeout=120).splitlines()
+        require(len(rows) == 1 + len(tables))
+        manifest = decode(rows[0])
+        require(manifest["revision"] == "0029")
+        manifest["identity_state"] = [decode(row) for row in rows[1:]]
+        self.backup.validate_manifest(manifest)
+        return manifest
+
+    def prepare(self, record):
+        require(current_release(RECOVERY) == self.original_recovery)
+        require(current_release(OPS) == self.original_ops)
+        old_binding, volumes, posture, writer_images, dividend = original_serving(self.request, self.original_ops)
+        require(all(not any(candidate.iterdir()) for _, candidate in selected_paths(self.request, volumes).values()))
+        original_config = self.backup.load_config([])
+        require(original_config["release"] == ORIGINAL_SOURCE and str(BINDINGS) in original_config["recovery_files"])
+        require(str(self.original_ops / "MANIFEST.json") in original_config["recovery_files"])
+        config_sha = self.backup.config_digest(original_config)
+        self.runtime = build_runtime(ROOT, self.source, self.context)
+        self.packets = packet_bytes(self.request)
+        issues = check_packets(self.runtime, self.packets)
+        self.ops = self.stage_ops(ROOT, self.source, bond=True)
+        verify_ops(self.ops, self.source)
+        command(["/bin/bash", self.ops / "deploy/provision-db-tls.sh", "--production", "--check"],
+                env=compose_environment(self.ops, self.lock), lock=self.lock, timeout=60)
+        self.restore = load_module("successor_restore", ROOT / "deploy/verify-restore.py")
+        staged = self.restore.bundle_stage(self.archive, self.request["archive_sha256"])
+        verify_recovery(staged, version=10)
+        require(current_release(RECOVERY) == self.original_recovery)
+        require(current_release(OPS) == self.original_ops)
+        self.write_images(self.new_images, dict.fromkeys(ROLES, self.runtime))
+        self.write_images(self.old_images, writer_images)
+        module = load_module("successor_bindings", self.ops / "deploy/datastore-bindings.py")
+        _, _, config = render(self.ops, image_overlay=self.new_images, lock=self.lock)
+        require(verify_effective(config, old_binding, module, runtime=self.runtime) == posture)
+        command(["/bin/bash", self.ops / "deploy/check-nginx-config.sh"], timeout=30)
+        frontend = self.shell_control(
+            self.ops, 'APP_DIR="$1"; build_frontend_release >&2; printf "%s" "$RELEASE_DIR"',
+            ROOT, timeout=900).decode()
+        frontend_sha = hash_json(filesystem_evidence(protected(Path(frontend), directory=True)))
+        return {"ops_sha256": self.ops.name, "runtime": self.runtime, "frontend": frontend,
+                "frontend_sha256": frontend_sha, "original_config_sha256": config_sha,
+                "original_binding": old_binding, "posture_sha256": hash_json(posture),
+                "original_dividend": dividend, "issues": issues, "checked_epoch": int(time.time())}
+
+    def write_images(self, path, images):
+        self.backup.atomic(path, {"services": {name: {"image": image, "pull_policy": "never"}
+                                               for name, image in images.items()}})
+
+    def fence(self, record):
+        require(same_inputs(check_packets(self.runtime, self.packets), record["steps"]["prepare"]["issues"]))
+        epoch = int(time.time())
+        self.dc(self.original_ops, "stop", *WRITERS)
+        self.writers_stopped()
+        return {"stopped_epoch": epoch}
+
+    def writers_stopped(self):
+        for name in WRITERS:
+            if container_ids(name):
+                inspect_service(name, running=False)
+
+    def verify_original(self, record):
+        self.writers_stopped()
+        canonical = self.canonical_original(self.original_ops)
+        config = self.backup.load_config([])
+        frozen = record["steps"]["fence"]["stopped_epoch"]
+        receipt = self.recover_snapshot(self.original_recovery, ORIGINAL_SOURCE, "0029", frozen)
+        backup_manifest = self.backup.strict_json(self.backup.Job(config).restic(
+            "dump", receipt["snapshot_id"], "/manifest.json"))
+        require(all(backup_manifest[key] == value for key, value in canonical.items()))
+        require(canonical == self.canonical_original(self.original_ops))
+        return receipt | {"canonical_sha256": hash_json(canonical)}
+
+    def recover_snapshot(self, recovery, release, revision, since):
+        require(current_release(RECOVERY) == recovery)
+        env = compose_environment(self.original_ops, self.lock)
+        command(["/usr/local/sbin/birja-backup"], env=env, lock=self.lock, timeout=3600)
+        result = self.backup.read_state(STATE / "backup", "last-success.json")
+        require(result["ok"] is True and result["data_epoch"] >= since)
+        snapshot = result["snapshot_id"]
+        require(hex_id(snapshot))
+        command(["/usr/local/sbin/birja-restore-check", "--snapshot", snapshot, "--approved-clone"],
+                env=env, lock=self.lock, timeout=3600)
+        output = command(["/usr/bin/python3", "-I", recovery / "deploy/backup-snapshot.py",
+                          "recovery-gate", "--snapshot", snapshot, "--source-release", release,
+                          "--source-revision", revision, "--bundle-sha", recovery.name],
+                         env=env, lock=self.lock, timeout=240)
+        require(output.strip() == f"recovery_verified=true id={snapshot}".encode())
+        restored = self.backup.read_state(STATE / "backup", "restore-last-success.json")
+        return {"snapshot_id": snapshot, "manifest_sha256": restored["manifest_sha256"],
+                "dump_sha256": restored["dump_sha256"], "restored_epoch": restored["completed_epoch"]}
+
+    def copy_original(self, record):
+        self.writers_stopped()
+        require(hash_json(self.canonical_original(self.original_ops)) ==
+                record["steps"]["verify_original"]["canonical_sha256"])
+        original = load_module("original_bindings", self.original_ops / "deploy/datastore-bindings.py")
+        volumes = original.inspect_volumes(self.binding)
+        self.dc(self.original_ops, "stop", "postgres", "redis")
+        for service, _ in DATASTORES.values():
+            inspect_service(service, running=False)
+        paths = selected_paths(self.request, volumes)
+        copy = cold_copy_pair(paths, original.images()["postgres"])
+        require(volumes == original.inspect_volumes(self.binding))
+        self.select_binding(self.binding)
+        successor = load_module("successor_bindings", self.ops / "deploy/datastore-bindings.py")
+        successor.check_data(self.binding, volumes)
+        self.dc(self.ops, "up", "-d", "--wait", "--no-build", "postgres", "redis", images=self.new_images)
+        successor.check_running(self.binding)
+        require(hash_json(self.canonical_original(self.ops)) ==
+                record["steps"]["verify_original"]["canonical_sha256"])
+        return {"volumes": self.request["volumes"], "contents": copy, "canonical_verified": True}
+
+    def select_binding(self, binding):
+        self.assert_lock()
+        self.backup.atomic(BINDINGS, binding)
+        self.backup.atomic(VOLUME_OVERLAY, binding_overlay(binding))
+
+    def migrate(self, record):
+        self.writers_stopped()
+        require(record["steps"]["copy_original"]["canonical_verified"] is True)
+        env = compose_environment(self.ops, self.lock)
+        command(["/bin/bash", self.ops / "deploy/configure-db.sh", "--production",
+                 "--resume-bond-migration", "--approved-operation", "bond-0031-cutover"],
+                env=env, lock=self.lock, timeout=300)
+        return {"revision": self.revision(), "runtime_image": self.runtime}
+
+    def revision(self):
+        revision = self.dc(self.ops, "exec", "-T", "postgres", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
+                           "-U", "birja", "-d", "birja", "-c", "SELECT version_num FROM alembic_version;")
+        require(revision == b"0031\n")
+        return "0031"
+
+    def candidate_readback(self, record):
+        module = load_module("active_bindings", self.ops / "deploy/datastore-bindings.py")
+        require(module.read_bindings() == self.binding)
+        module.inspect_volumes(self.binding)
+        module.check_running(self.binding)
+        _, _, config = render(self.ops, image_overlay=self.new_images, lock=self.lock)
+        require(hash_json(verify_effective(config, self.binding, module, runtime=self.runtime)) ==
+                record["steps"]["prepare"]["posture_sha256"])
+        require(self.revision() == "0031")
+
+    def admit(self, record):
+        self.writers_stopped()
+        self.candidate_readback(record)
+        packet_report = check_packets(self.runtime, self.packets)
+        self.dc(self.ops, "run", "--rm", "--no-deps", "-T", "--entrypoint", "python", "migrate",
+                "-c", PUBLISH_COMMAND, data=encode(self.packets), images=self.new_images)
+        app = decode(self.dc(self.ops, "run", "--rm", "--no-deps", "-T", "--entrypoint", "python",
+                             "backend", "-m", "app.tasks.bond_release_status", "check-admitted",
+                             images=self.new_images))
+        require(app["revision"] == "0031" and same_inputs(admission_evidence(app), packet_report))
+        scheduler = decode(self.dc(self.ops, "run", "--rm", "--no-deps", "-T", "--entrypoint", "python",
+                                   "scheduler", "-m", "app.tasks.bond_release_status", "check-scheduler",
+                                   "--prestart", images=self.new_images))
+        require(scheduler["revision"] == "0031" and scheduler["status"] == "ready"
+                and scheduler["mode"] == "prestart")
+        dividend = decode(self.dc(self.ops, "run", "--rm", "--no-deps", "-T", "--entrypoint", "python",
+                                  "scheduler", "-m", "app.tasks.stock_dividend_activation", "--check",
+                                  images=self.new_images))
+        require(dividend == record["steps"]["prepare"]["original_dividend"] | {"revision": "0031"})
+        return {"issues": packet_report, "scheduler": scheduler, "verified_epoch": int(time.time())}
+
+    def resume(self, record):
+        steps = record["steps"]
+        require({"prepare", "fence", "verify_original", "copy_original", "migrate", "admit"} <= steps.keys())
+        self.ops = OPS / "releases" / steps["prepare"]["ops_sha256"]
+        self.runtime = steps["prepare"]["runtime"]
+        verify_ops(self.ops, self.source)
+        require(read_record(self.new_images) == {"services": {name: {"image": self.runtime,
+                  "pull_policy": "never"} for name in ROLES}})
+        staged = RECOVERY / "releases" / self.request["archive_sha256"]
+        verify_recovery(staged, version=10)
+        require(current_release(RECOVERY) in (self.original_recovery, staged))
+        require(current_release(OPS) in (self.original_ops, self.ops))
+        self.restore = load_module("successor_restore", ROOT / "deploy/verify-restore.py")
+        self.candidate_readback(record)
+
+    def start_writers(self, record):
+        require(record["writes_may_have_started"] is True)
+        self.candidate_readback(record)
+        running = set(self.dc(self.ops, "ps", "--status", "running", "--services",
+                              images=self.new_images).decode().splitlines()) & set(WRITERS)
+        for service in running:
+            require(inspect_service(service)["Image"] == self.runtime)
+        if not (running or "start_writers" in record["steps"]):
+            require(min(offset_datetime(issue["expires_at"]) for issue in
+                        record["steps"]["admit"]["issues"].values()) > datetime.now(timezone.utc))
+        git = ["/usr/bin/git", "-C", APP]
+        current = command([*git, "rev-parse", "HEAD"]).decode().strip()
+        require(current in (ORIGINAL_SOURCE, self.source))
+        if current == ORIGINAL_SOURCE:
+            command([*git, "fetch", "--no-tags", ROOT, self.source], timeout=120)
+            self.shell_control(self.ops, 'checkout_source "$1"', self.source)
+        self.activate_ops(self.ops)
+        self.dc(self.ops, "up", "-d", "--wait", "--no-build", "--no-deps", *WRITERS,
+                images=self.new_images, timeout=240)
+        frontend = record["steps"]["prepare"]["frontend"]
+        require(hash_json(filesystem_evidence(protected(Path(frontend), directory=True))) ==
+                record["steps"]["prepare"]["frontend_sha256"])
+        self.shell_control(self.ops, 'RELEASE_DIR="$1"; swap_current "$RELEASE_DIR"; '
+                           'health_check >&2; record bond-0031-cutover', frontend, timeout=120)
+        return {"revision": self.revision(), "writer_image": self.runtime, "started_epoch": int(time.time())}
+
+    def verify_serving(self, record):
+        self.candidate_readback(record)
+        verified = serving_evidence(self.ops, self.source, self.runtime, self.lock)
+        require(verified["dividends"] == record["steps"]["prepare"]["original_dividend"] | {"revision": "0031"})
+        return verified
+
+    def select_recovery(self, record):
+        require(record["steps"]["verify_serving"]["ready"] is True)
+        config = read_record(BACKUP_CONFIG)
+        original_manifest = str(self.original_ops / "MANIFEST.json")
+        successor_manifest = str(self.ops / "MANIFEST.json")
+        if config["release"] == ORIGINAL_SOURCE:
+            require(config["recovery_files"].count(original_manifest) == 1)
+            config["recovery_files"] = [successor_manifest if name == original_manifest else name
+                                        for name in config["recovery_files"]]
+            config["release"] = self.source
+            self.backup.atomic(BACKUP_CONFIG, config)
+        require(config["release"] == self.source and config["recovery_files"].count(successor_manifest) == 1)
+        self.candidate_readback(record)
+        backup_digest = self.backup.config_digest(self.backup.load_config([]))
+        release = self.restore.activate_staged(
+            self.archive, self.request["archive_sha256"], previous_sha=self.original_recovery.name,
+            source_root=ROOT, transition={"source_release": self.source, "source_revision": "0031",
+                "serving_ready": True, "writes_may_have_started": True, "backup_config_sha256": backup_digest,
+                "volumes": {name: pair["candidate"] for name, pair in self.request["volumes"].items()}},
+            inherited_fd=str(self.lock.fileno()),
+        )
+        require(current_release(RECOVERY) == release and current_release(OPS) == self.ops)
+        verify_recovery(self.original_recovery, version=9)
+        successor = load_module("successor_backup", release / "deploy/backup-snapshot.py")
+        binding = successor.recovery_binding(successor.load_config([]))
+        require(binding["bundle_sha256"] == release.name)
+        return {"archive_sha256": release.name, "backup_config_sha256": backup_digest,
+                "activated_epoch": int(time.time())}
+
+    def recover_original(self, record):
+        # A partial prewriter operation needs fresh review and empty candidates.
+        # Reopen only when the exact original was independently restored first.
+        steps = record["steps"]
+        if not ("prepare" in steps and "verify_original" in steps):
+            return
+        require(record["writes_may_have_started"] is False and current_release(OPS) == self.original_ops)
+        require(current_release(RECOVERY) == self.original_recovery)
+        self.writers_stopped()
+        if read_record(BINDINGS) == self.binding:
+            self.dc(self.ops, "stop", "postgres", "redis", images=self.new_images)
+            self.select_binding(steps["prepare"]["original_binding"])
+        if "copy_original" in steps:
+            module = load_module("frozen_bindings", self.original_ops / "deploy/datastore-bindings.py")
+            paths = selected_paths(self.request, module.inspect_volumes(self.binding))
+            require(all(filesystem_evidence(paths[name][0]) == item
+                        for name, item in steps["copy_original"]["contents"].items()))
+        require(self.backup.config_digest(self.backup.load_config([])) == steps["prepare"]["original_config_sha256"])
+        self.dc(self.original_ops, "up", "-d", "--wait", "--no-build", "postgres", "redis")
+        require(hash_json(self.canonical_original(self.original_ops)) == steps["verify_original"]["canonical_sha256"])
+        self.dc(self.original_ops, "up", "-d", "--wait", "--no-build", "--no-deps", *WRITERS,
+                images=self.old_images)
+        original_serving(self.request, self.original_ops)
+        record["original_reopened"] = True
+        self.save(record)
+
+
 def cutover(tested_source, stage_ops, activate_ops):
     # The entrypoint intentionally ignores every external routing/fixture env.
     require("BIRJA_BACKUP_LOCK_FD" not in os.environ)
@@ -468,6 +921,54 @@ def cutover(tested_source, stage_ops, activate_ops):
     with backup.acquire_operation_lock(LOCK) as lock:
         driver = ProductionCutover(request, archive, tree, context, backup, lock, stage_ops, activate_ops)
         supervise(driver, driver.record())
+
+
+def serving_evidence(ops, release, runtime, lock):
+    verify_ops(ops, release)
+    head = command(["/usr/bin/git", "-C", APP, "rev-parse", "HEAD"]).decode().strip()
+    require(release == head and current_release(OPS) == ops)
+    require(not (STATE / "deploy.pending").exists())
+    latest = protected(STATE / "deploys.log").read_text().splitlines()[-1].split()
+    require(len(latest) == 4 and latest[1] == release and latest[3] == "bond-0031-cutover")
+    module = load_module("serving_bindings", ops / "deploy/datastore-bindings.py")
+    binding = module.read_bindings()
+    module.inspect_volumes(binding)
+    module.check_running(binding)
+    _, _, config = render(ops, image_overlay=OPS / "bond-cutover/images.json", lock=lock)
+    verify_effective(config, binding, module, runtime=runtime)
+    statuses = {}
+    for service in WRITERS:
+        running = inspect_service(service)
+        require(running["Image"] == runtime and running["State"]["Health"]["Status"] == "healthy")
+        require(running["Config"]["Cmd"] == config["services"][service]["command"])
+        require(set(running["NetworkSettings"]["Networks"]) == {"birja-prod_app", "birja-prod_data"})
+        environment = read_environment(running["Config"]["Env"])
+        role_binding(environment, service)
+        require(all(environment.get(key) == value for key, value in
+                    config["services"][service]["environment"].items()))
+        statuses[service] = running["Id"]
+    app = decode(command([DOCKER, "exec", statuses["backend"], "python", "-m",
+                          "app.tasks.bond_release_status", "check-admitted"], accepted=(0, 1)))
+    require(app["revision"] == "0031" and app["status"] in {"ready", "refused"} and len(app["issues"]) == 2)
+    issues = {}
+    for item in app["issues"]:
+        category = item["category"]
+        require(category not in issues and item["issue_key"] == COHORTS.get(category))
+        issues[category] = {key: item[key] for key in ("issue_key", "status", "reason", "input_digest",
+                            "contract_digest", "expires_at", "next_open_at", "observed_on",
+                            "version_id", "contract_review_id")}
+    scheduler = decode(command([DOCKER, "exec", statuses["scheduler"], "python", "-m",
+                                "app.tasks.bond_release_status", "check-scheduler"]))
+    require(scheduler["revision"] == "0031" and scheduler["status"] == "ready"
+            and scheduler["mode"] == "serving" and scheduler["reason"] == "cycle_completed")
+    require(offset_datetime(scheduler["cycle_completed_at"]) <= offset_datetime(scheduler["checked_at"]))
+    dividend = decode(command([DOCKER, "exec", statuses["scheduler"], "python", "-m",
+                               "app.tasks.stock_dividend_activation", "--check"]))
+    require(dividend["revision"] == "0031" and dividend["status"] in {"ready", "disabled"})
+    return {"ready": True, "source": release, "revision": "0031", "runtime": runtime,
+            "volumes": {name: pair["candidate"] for name, pair in binding["volumes"].items()},
+            "issues": issues, "scheduler": scheduler, "dividends": dividend,
+            "checked_at": datetime.now(timezone.utc).isoformat()}
 
 
 def main(argv=None):

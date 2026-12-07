@@ -252,6 +252,12 @@ admit_application_source() {
   # ADMITTED_REVISION is authenticated by recovery_gate; tested_source is
   # pinned by the retained manifest. A mutable ref name proves neither.
   [[ "${1:-}" =~ ^[0-9a-f]{40}$ ]] || { application_schema_incompatible; return 1; }
+  if git -C "$APP_DIR" cat-file -e "$1:backend/alembic/versions/0031_bond_payments.py" 2>/dev/null; then
+    # The protected single-lock stage alone can bring up 0031 writers from
+    # the exact selected clone. Legacy deploy and rollback stay finite.
+    application_schema_incompatible
+    return 1
+  fi
   if dividend_launch_source_marker "$1"; then
     [ "$1" = "${BIRJA_TESTED_SOURCE:-}" ] && dividend_launch_source_supported "$1" || {
       application_schema_incompatible; return 1;
@@ -918,6 +924,12 @@ main() {
   BIRJA_TESTED_SOURCE=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["tested_source"])' "$BIRJA_RETAINED_DIR/MANIFEST.json")
   supported_ref "$REF" || { echo "unsupported deployment ref" >&2; exit 2; }
   SCRIPT_ARGS=("$@")
+  if [ -f "$BIRJA_RETAINED_DIR/deploy/bond-release-stage.py" ]; then
+    case "${1:-}" in
+      -h|--help) ;;
+      *) echo "Use the protected bond release stage or birja-deploy --bond-status." >&2; exit 2 ;;
+    esac
+  fi
   case "${1:-}" in
     -h|--help) usage; exit 0 ;;
     "") MODE=deploy
