@@ -285,7 +285,7 @@ def _validate_auction(
         raise BondRefused("terms_incomplete")
 
 
-def _validate_contract(terms: IssueTerms, local_date: date) -> None:
+def _validate_contract(terms: IssueTerms, local_date: date, *, for_payment: bool = False) -> None:
     if (
         not terms.issue_id.strip()
         or not terms.identifier.strip()
@@ -303,9 +303,9 @@ def _validate_contract(terms: IssueTerms, local_date: date) -> None:
         or terms.settlement_policy != "hold_from_cutoff_to_payment"
     ):
         raise BondRefused("terms_unsupported")
-    if terms.maturity_date <= local_date:
+    if terms.maturity_date <= local_date and not for_payment:
         raise BondRefused("terms_matured")
-    if not terms.dated_date <= terms.issue_date <= local_date < terms.maturity_date:
+    if not terms.dated_date <= terms.issue_date <= local_date:
         raise BondRefused("terms_unissued")
     if not terms.issue_date < terms.first_coupon_date <= terms.maturity_date:
         raise BondRefused("invalid_payment_schedule")
@@ -319,12 +319,13 @@ def validate_terms(
     *,
     as_of: datetime,
     treasury_rows: tuple[TreasuryAuctionTerms, ...] | None = None,
+    for_payment: bool = False,
 ) -> None:
     """Require an original issue, matching current review and a supported cash schedule."""
     if not _utc(as_of):
         raise BondRefused("invalid_as_of")
     local_date = as_of.astimezone(_NEW_YORK).date()
-    _validate_contract(terms, local_date)
+    _validate_contract(terms, local_date, for_payment=for_payment)
     review = terms.review
     if (review.issue_id, review.identifier, review.terms_revision) != (
         terms.issue_id,
@@ -332,7 +333,10 @@ def validate_terms(
         terms.terms_revision,
     ):
         raise BondRefused("terms_conflict")
-    if not review.outstanding or (terms.cohort == "corporate" and not review.high_grade):
+    mature_payment = for_payment and local_date >= terms.schedule[-1].payment_date
+    if not mature_payment and (
+        not review.outstanding or (terms.cohort == "corporate" and not review.high_grade)
+    ):
         raise BondRefused("terms_unsupported")
     if not _utc(review.reviewed_at) or not _utc(review.valid_until):
         raise BondRefused("invalid_review_clock")
@@ -610,15 +614,18 @@ class SourceReference(EvidenceModel):
     scope_reference: HttpsReference
 
 
-class ReplayIssue(EvidenceModel):
+class TermsEvidence(EvidenceModel):
     terms: IssueTerms
     terms_sources: Annotated[tuple[SourceReference, ...], Field(min_length=1, max_length=8)]
+
+
+class ReplayIssue(TermsEvidence):
     observation: CurveObservation
     benchmark: SourceReference
     policy: FreshnessPolicy
 
 
-def terms_revision(item: ReplayIssue) -> str:
+def terms_revision(item: TermsEvidence) -> str:
     """Bind the normalized contract and its reviewed source locators."""
     data = item.model_dump(mode="json", include={"terms", "terms_sources"})
     data["terms"].pop("review")

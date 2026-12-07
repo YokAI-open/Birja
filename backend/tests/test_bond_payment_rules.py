@@ -17,7 +17,9 @@ CORPORATE = "corporate"
 
 def archived_contract_payload(cohort):
     row = next(
-        row for row in json.loads(ARCHIVE.read_bytes())["issues"] if row["terms"]["cohort"] == cohort
+        row
+        for row in json.loads(ARCHIVE.read_bytes())["issues"]
+        if row["terms"]["cohort"] == cohort
     )
     return {
         "schema_version": 1,
@@ -58,8 +60,22 @@ def reviewed_packet(payload):
 @pytest.mark.parametrize(
     ("cohort", "nominal", "adjusted", "cutoff", "payable", "maturity"),
     [
-        (TREASURY, "2028-04-15", "2028-04-17", "2028-04-11T04:00", "2028-04-17T04:00", "2029-10-15"),
-        (CORPORATE, "2028-11-19", "2028-11-20", "2028-11-04T21:00", "2028-11-20T05:00", "2030-11-19"),
+        (
+            TREASURY,
+            "2028-04-15",
+            "2028-04-17",
+            "2028-04-11T04:00",
+            "2028-04-17T04:00",
+            "2029-10-15",
+        ),
+        (
+            CORPORATE,
+            "2028-11-19",
+            "2028-11-20",
+            "2028-11-04T21:00",
+            "2028-11-20T05:00",
+            "2030-11-19",
+        ),
     ],
 )
 def test_contract_preserves_verified_adjustments_and_independent_maturity(
