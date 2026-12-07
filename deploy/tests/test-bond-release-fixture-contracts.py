@@ -124,6 +124,25 @@ class FixtureBindingTests(unittest.TestCase):
         with self.assertRaises(fixture.WitnessError):
             fixture.database_for("deployment")
 
+    def test_receipt_must_be_from_the_expected_stage_source_and_fixture(self):
+        receipt = {"operation": "prepare", "source_commit": SOURCE, "fixture_id": RUN}
+        fixture.validate_previous(receipt, self.binding, "settled")
+        for update in ({"operation": "settled"}, {"source_commit": "a" * 40},
+                       {"fixture_id": "0" * 32}):
+            with self.subTest(update=update), self.assertRaises(fixture.WitnessError):
+                fixture.validate_previous(receipt | update, self.binding, "settled")
+
+    def test_settlement_marker_requires_completed_ordinary_cycle(self):
+        ready = {"status": "ready", "mode": "serving", "reason": "cycle_completed",
+                 "revision": "0031", "daily_capture_enabled": True, "queue": "empty",
+                 "cycle": {"status": "ok", "retried": 0},
+                 "cycle_completed_at": "2026-12-07 17:00:00+00:00"}
+        fixture.validate_marker(ready)
+        for update in ({"mode": "prestart"}, {"queue": "due"}, {"revision": "0030"},
+                       {"daily_capture_enabled": False}, {"cycle": {"status": "source_error"}}):
+            with self.subTest(update=update), self.assertRaises(fixture.WitnessError):
+                fixture.validate_marker(ready | update)
+
 
 if __name__ == "__main__":
     unittest.main()
