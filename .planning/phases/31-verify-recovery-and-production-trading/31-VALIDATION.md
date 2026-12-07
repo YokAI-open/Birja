@@ -1,9 +1,9 @@
 ---
 phase: 31
 slug: verify-recovery-and-production-trading
-status: draft
+status: local-complete-ci-pending
 nyquist_compliant: false
-wave_0_complete: false
+wave_0_complete: true
 created: 2026-12-07
 ---
 
@@ -60,20 +60,20 @@ transition.
 
 | Task | Wave | Requirements | Automated verification | Status |
 | --- | ---: | --- | --- | --- |
-| 31-01-01 Define the canonical 0031 ledger inventory | 1 | BOND-18 | `python3 deploy/tests/test-bond-snapshot-contracts.py` | Pending |
-| 31-01-02 Authenticate real snapshot evidence and historical boundaries | 1 | BOND-18 | `python3 deploy/tests/test-bond-snapshot-contracts.py`<br>`cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_payment_schema.py` | Pending |
-| 31-02-01 Evaluate both categories with shared order admission | 1 | BOND-19, BOND-20 | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_release_status.py tests/test_bond_markets_api.py` | Pending |
-| 31-02-02 Measure the bond scheduler's own completed cycle | 1 | BOND-19, BOND-20 | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_release_status.py tests/test_scheduler_loop.py tests/test_bond_payment_scheduler.py` | Pending |
-| 31-03-01 Separate the successor archive and historical sources | 2 | BOND-18, BOND-19 | `bash -n deploy/recovery-bundle.sh && python3 deploy/tests/test-portfolio-recovery-contracts.py`<br>`python3 deploy/tests/test-stock-recovery-contracts.py` | Pending |
-| 31-03-02 Verify 0031 recovery before exact grant reconstruction | 2 | BOND-18, BOND-19 | `python3 deploy/tests/test-portfolio-recovery-contracts.py && python3 deploy/tests/test-stock-recovery-contracts.py`<br>`bash deploy/tests/test-restore-safety.sh` | Pending |
-| 31-04-01 Implement protected production-shaped order witness | 2 | BOND-18, BOND-19, BOND-20 | `python3 deploy/tests/test-bond-release-fixture-contracts.py` | Pending |
-| 31-04-02 Prepare due cohorts and restored once-only comparisons | 2 | BOND-18, BOND-19, BOND-20 | `python3 deploy/tests/test-bond-release-fixture-contracts.py`<br>`cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_payment_schema.py tests/test_bond_payments.py tests/test_bond_trading.py` | Pending |
-| 31-05-01 Build protected source and candidate admission controls | 3 | BOND-18, BOND-19, BOND-20 | `python3 deploy/tests/test-selected-cutover-contracts.py`<br>`bash deploy/tests/test-rollback-db-security.sh --self-test-retained-install` | Pending |
-| 31-05-02 Wire exact stage into every writer-start and recovery path | 3 | BOND-18, BOND-19, BOND-20 | `bash -n deploy/deploy.sh && bash -n deploy/configure-db.sh && bash -n deploy/deploy-entrypoint.sh`<br>`bash deploy/tests/test-deploy-compatibility.sh && python3 deploy/tests/test-selected-cutover-contracts.py` | Pending |
-| 31-05-03 Describe and verify the serving diagnostic and rollout receipts | 3 | BOND-18, BOND-19, BOND-20 | `bash -n deploy/smoke-prod.sh && python3 -m py_compile deploy/bond-release-stage.py`<br>`python3 deploy/tests/test-selected-cutover-contracts.py && bash deploy/tests/test-deploy-compatibility.sh` | Pending |
-| 31-06-01 Integrate 0031 into the existing recovery runner and child lanes | 4 | BOND-18, BOND-19 | `python3 deploy/tests/test-portfolio-validation-contracts.py`<br>`python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --dry-run && python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --preflight` | Pending |
-| 31-06-02 Keep all required release gates and verify the uploaded proof | 4 | BOND-18, BOND-19 | `python3 deploy/tests/test-ci-ops.py`<br>`python3 deploy/tests/test-bond-snapshot-contracts.py && python3 deploy/tests/test-bond-release-fixture-contracts.py`<br>`python3 deploy/tests/test-portfolio-validation-contracts.py && git diff --check` | Pending |
-| 31-06-03 Qualify and record the clean exact local candidate | 4 | BOND-18, BOND-19 | `python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor`<br>`python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --verify-successor-receipt "$(git rev-parse HEAD)"` | Pending |
+| 31-01-01 Define the canonical 0031 ledger inventory | 1 | BOND-18 | `python3 deploy/tests/test-bond-snapshot-contracts.py` | Passed locally |
+| 31-01-02 Authenticate real snapshot evidence and historical boundaries | 1 | BOND-18 | `python3 deploy/tests/test-bond-snapshot-contracts.py`<br>`cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_payment_schema.py` | Passed locally |
+| 31-02-01 Evaluate both categories with shared order admission | 1 | BOND-19, BOND-20 | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_release_status.py tests/test_bond_markets_api.py` | Passed locally |
+| 31-02-02 Measure the bond scheduler's own completed cycle | 1 | BOND-19, BOND-20 | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_release_status.py tests/test_scheduler_loop.py tests/test_bond_payment_scheduler.py` | Passed locally |
+| 31-03-01 Separate the successor archive and historical sources | 2 | BOND-18, BOND-19 | `bash -n deploy/recovery-bundle.sh && python3 deploy/tests/test-portfolio-recovery-contracts.py`<br>`python3 deploy/tests/test-stock-recovery-contracts.py` | Passed locally |
+| 31-03-02 Verify 0031 recovery before exact grant reconstruction | 2 | BOND-18, BOND-19 | `python3 deploy/tests/test-portfolio-recovery-contracts.py && python3 deploy/tests/test-stock-recovery-contracts.py`<br>`bash deploy/tests/test-restore-safety.sh` | Passed locally |
+| 31-04-01 Implement protected production-shaped order witness | 2 | BOND-18, BOND-19, BOND-20 | `python3 deploy/tests/test-bond-release-fixture-contracts.py` | Passed locally |
+| 31-04-02 Prepare due cohorts and restored once-only comparisons | 2 | BOND-18, BOND-19, BOND-20 | `python3 deploy/tests/test-bond-release-fixture-contracts.py`<br>`cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_payment_schema.py tests/test_bond_payments.py tests/test_bond_trading.py` | Passed locally |
+| 31-05-01 Build protected source and candidate admission controls | 3 | BOND-18, BOND-19, BOND-20 | `python3 deploy/tests/test-selected-cutover-contracts.py`<br>`bash deploy/tests/test-rollback-db-security.sh --self-test-retained-install` | Passed locally |
+| 31-05-02 Wire exact stage into every writer-start and recovery path | 3 | BOND-18, BOND-19, BOND-20 | `bash -n deploy/deploy.sh && bash -n deploy/configure-db.sh && bash -n deploy/deploy-entrypoint.sh`<br>`bash deploy/tests/test-deploy-compatibility.sh && python3 deploy/tests/test-selected-cutover-contracts.py` | Passed locally |
+| 31-05-03 Describe and verify the serving diagnostic and rollout receipts | 3 | BOND-18, BOND-19, BOND-20 | `bash -n deploy/smoke-prod.sh && python3 -m py_compile deploy/bond-release-stage.py`<br>`python3 deploy/tests/test-selected-cutover-contracts.py && bash deploy/tests/test-deploy-compatibility.sh` | Passed locally |
+| 31-06-01 Integrate 0031 into the existing recovery runner and child lanes | 4 | BOND-18, BOND-19 | `python3 deploy/tests/test-portfolio-validation-contracts.py`<br>`python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --dry-run && python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --preflight` | Passed locally |
+| 31-06-02 Keep all required release gates and verify the uploaded proof | 4 | BOND-18, BOND-19 | `python3 deploy/tests/test-ci-ops.py`<br>`python3 deploy/tests/test-bond-snapshot-contracts.py && python3 deploy/tests/test-bond-release-fixture-contracts.py`<br>`python3 deploy/tests/test-portfolio-validation-contracts.py && git diff --check` | Passed locally |
+| 31-06-03 Qualify and record the clean exact local candidate | 4 | BOND-18, BOND-19 | `python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor`<br>`python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --verify-successor-receipt "$(git rev-parse HEAD)"` | Passed locally |
 | 31-07-01 Confirm the exact publication and merge scope | 5 | BOND-19, BOND-20 | `python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --verify-successor-receipt "$BIRJA_TESTED_SOURCE"` | Pending |
 | 31-07-02 Require actual green checks before proving the main artifact | 5 | BOND-19, BOND-20 | `gh pr view "$BIRJA_RELEASE_PR" --json headRefOid,mergeCommit,state && gh pr checks "$BIRJA_RELEASE_PR" --required && gh run watch "$BIRJA_RELEASE_CI_RUN" --exit-status && gh run view "$BIRJA_RELEASE_CI_RUN" --json headSha,status,conclusion,jobs,workflowName,event`<br>`python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --verify-successor-receipt "$BIRJA_RELEASE_SHA"` | Pending |
 | 31-08-01 Confirm the authorized exact release and host operation | 6 | BOND-18, BOND-19, BOND-20 | `python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --verify-successor-receipt "$BIRJA_RELEASE_SHA"` | Pending |
@@ -118,13 +118,13 @@ BOND-18 through BOND-20, all four roadmap outcomes and all five context
 decisions. Both initial blockers and three warnings were resolved. The
 recheck verified one continuously locked copy/cutover, side-by-side v11
 staging and guarded activation, exact host build provenance, required CI
-contract commands and a witnessed daily readiness review. Execution
-receipts and all live outcomes remain pending.
+contract commands and a witnessed daily readiness review. The local execution receipts are recorded in the plan summaries and the
+[reviewed candidate](31-CANDIDATE.md). Hosted CI and serving outcomes remain pending.
 
 ## Validation sign-off
 
 - [ ] Every automated task has a bounded command and its inputs exist by its execution wave.
-- [ ] Encrypted restore and complete-state replay use the same qualified release archive.
+- [x] Encrypted restore and complete-state replay use the same locally qualified archive.
 - [ ] Hosted all-job evidence binds to the published source and exact release artifacts.
 - [ ] The actual host's readiness and four production receipts reconcile.
 - [ ] Verification distinguishes simulated due-date tests and a naturally due production coupon.

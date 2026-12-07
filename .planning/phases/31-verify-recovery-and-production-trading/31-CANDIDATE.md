@@ -1,5 +1,46 @@
 # Phase 31 local bond recovery candidate
 
+## Reviewed release candidate
+
+All seven local stages authenticated one v11 archive from the clean reviewed
+checkout. Preflight passed 176 guarded tests. The independent receipt command
+verified the archive, exact source, image bindings and bond evidence after
+all stages completed. [Review findings and recheck](31-REVIEW-FIX.md)
+
+| Item | Observed value |
+| --- | --- |
+| Tested Git commit | `2a6cf55b6ab5074cb59118a1de587a0744332d28` |
+| Tested Git tree | `78c54affe57e11933212c695dbad0953253c87d4` |
+| Backend application tree | `a232a5311aa5c5d20bb22e0ccc8d190070709eb8` |
+| Sealed backend build context SHA-256 | `7834d4e29b73383cc6fdae549ab348e278126a2872c233a492d4a1c27e69c716` |
+| Recovery format | `deploy-recovery-v11`, payload `10`, schema `0031` |
+| `recovery.tar.gz` SHA-256 | `c5923f08c17656b73e25f033db0f2afd202fa2ba62ee245b8a5e1176d68e824a` |
+| `status.json` SHA-256 | `6edbd6bf5c57d0185656acb061317ea994c11cb6e99ed93f5802a4be8a5a9d52` |
+| `bond-evidence.json` SHA-256 | `170cfd931396868361a79415adf651bb54ecf7e8e53c38de8e0d49f0f0570c23` |
+| Test runtime image | `sha256:92a154bba951a76ec65c7d2c7f620daca020c7c53b277341d51646a08b507f34` |
+| PostgreSQL image | `sha256:cfa2e71288d77dfaae646f2e34b8f8a3a0bf081118208d3f276e566684f2b13b` |
+| Redis image | `sha256:0e5c99f2ed80c2011fcfa9a8b46b423c8236af90c4466ca794f2d9add4498cdd` |
+
+The 345,958,400-byte archive and its receipts are in
+`/tmp/birja-backup-test-phase31-proof`. The private execution log is
+`/tmp/birja-phase31-reviewed-qualification.QqQOmc3V.log`.
+
+The locked rehearsal recovered the frozen `0029` ledger, copied the
+original PostgreSQL and Redis files, and migrated the selected copy through
+`0030` to `0031`. It admitted both categories before writer startup. Four
+Treasury and corporate buy/sell fills and three settlement setup fills
+exercised the normal order path. The scheduler posted three coupon and
+principal entries totaling `$2,043.94`. A separate encrypted restore
+replayed all seven fills and three payments without changing cash or saved
+receipts. Both TLS paths and selected rollback passed, including original
+writer restart before the boundary and same-candidate resume afterward.
+
+Plan 07 requires the independently verified archive from the successful
+hosted main run. The serving-host rollout and acceptance are tracked by
+Plans 08 and 09.
+
+## Prior local qualification
+
 The complete serial qualification and independent receipt verification
 passed on December 7, 2026. Preflight ran 176 guarded tests. The full
 invocation, including preflight and receipt verification, took 59 minutes

@@ -181,11 +181,11 @@ check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
 
 **Wave 3** *(after Wave 2)*
 
-- [ ] [31-05-PLAN.md](phases/31-verify-recovery-and-production-trading/31-05-PLAN.md) — Implement and test the locked rollout, candidate copy and recovery activation.
+- [x] [31-05-PLAN.md](phases/31-verify-recovery-and-production-trading/31-05-PLAN.md) — Implement and test the locked rollout, candidate copy and recovery activation.
 
 **Wave 4** *(after the protected rollout path)*
 
-- [ ] [31-06-PLAN.md](phases/31-verify-recovery-and-production-trading/31-06-PLAN.md) — Qualify the same recovery archive in the required release workflow.
+- [x] [31-06-PLAN.md](phases/31-verify-recovery-and-production-trading/31-06-PLAN.md) — Qualify the same recovery archive in the required release workflow.
 
 **Wave 5** *(after the source-bound local campaign)*
 
@@ -208,7 +208,7 @@ check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
 | 28. Qualify bond sources and prices | 2/2 | Complete    | 2026-12-06 |
 | 29. Trade bonds in existing portfolios | 8/8 | Complete    | 2026-12-07 |
 | 30. Settle coupons and redemption | 10/10 | Complete    | 2026-12-07 |
-| 31. Verify recovery and production trading | 4/9 | In progress | — |
+| 31. Verify recovery and production trading | 6/9 | In progress | — |
 
 The roadmap is approved. All 20 v1.7 requirements map once
 in [REQUIREMENTS.md](REQUIREMENTS.md). Phases 29 and 30 use

@@ -91,6 +91,15 @@ and receipt SHA-256
   final receipt comes from one complete clean-source campaign and its own
   archive and witness identities.
 
+## Final reviewed qualification
+
+After the cutover review, the clean `2a6cf55b6ab5074cb59118a1de587a0744332d28` checkout
+passed the complete local preflight, seven-stage archive campaign and
+independent receipt verification. The final archive SHA-256 is
+`c5923f08c17656b73e25f033db0f2afd202fa2ba62ee245b8a5e1176d68e824a` and the receipt SHA-256 is
+`6edbd6bf5c57d0185656acb061317ea994c11cb6e99ed93f5802a4be8a5a9d52`. [Reviewed candidate](31-CANDIDATE.md) ·
+[Review fixes](31-REVIEW-FIX.md)
+
 ## Release readiness
 
 The local BOND-18 evidence and BOND-19 CI wiring are ready for Plan 07.
