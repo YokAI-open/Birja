@@ -111,6 +111,7 @@ it("keeps co-due bond payments separate and scopes compact filters to the open p
     if (url === base) return ok([principal, coupon, item]);
     if (url === `${base}?asset=bond`) return ok([principal, coupon]);
     if (url === `${base}?activity=coupon&asset=bond`) return ok([coupon]);
+    if (url === `${base}?activity=principal&asset=bond`) return ok([principal]);
     return ok([]);
   });
   historyFetch(fetch);
@@ -140,6 +141,9 @@ it("keeps co-due bond payments separate and scopes compact filters to the open p
   expect(await screen.findByText("+$41.50")).toBeVisible();
   expect(screen.queryByText("+$2,000.00")).not.toBeInTheDocument();
   expect(activity).toHaveFocus();
+  await user.selectOptions(activity, "principal");
+  expect(await screen.findByText("+$2,000.00")).toBeVisible();
+  expect(screen.queryByText("+$41.50")).not.toBeInTheDocument();
   await user.selectOptions(asset, "stock");
   expect(await screen.findByText("No matching activity")).toBeVisible();
   expect(activity).toHaveValue("all");
@@ -147,6 +151,7 @@ it("keeps co-due bond payments separate and scopes compact filters to the open p
     base,
     `${base}?asset=bond`,
     `${base}?activity=coupon&asset=bond`,
+    `${base}?activity=principal&asset=bond`,
     `${base}?asset=stock`,
   ]);
 });

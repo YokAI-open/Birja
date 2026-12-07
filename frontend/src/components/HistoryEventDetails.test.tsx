@@ -100,6 +100,10 @@ it("shows bond nominal and only the applicable settlement or locked price detail
   expect(screen.getByText("Model price per $100 face")).toBeVisible();
   expect(screen.getByText("$95.91")).toHaveAttribute("title", "95.9075 USD per $100 face");
   expect(screen.queryByText("4.15%")).not.toBeInTheDocument();
+  rerender(<HistoryEventTitle item={trade} />);
+  expect(screen.getByText("Sold")).toBeVisible();
+  rerender(<HistoryEventTitle item={{ ...trade, side: "buy" }} />);
+  expect(screen.getByText("Bought")).toBeVisible();
 });
 
 it("shows an uncertain correction without inventing a cash credit or revised terms", () => {

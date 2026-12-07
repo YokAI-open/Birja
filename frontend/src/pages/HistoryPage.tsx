@@ -3,7 +3,11 @@ import { ChevronDown, RefreshCw } from "lucide-react";
 import { Link, useOutletContext } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import type { EventHistoryItem } from "@/api/eventHistory";
-import { DEFAULT_EVENT_HISTORY_FILTERS, type EventHistoryFilters } from "@/api/history";
+import {
+  DEFAULT_EVENT_HISTORY_FILTERS,
+  historyActivities,
+  type EventHistoryFilters,
+} from "@/api/history";
 import {
   HistoryEventCash,
   HistoryEventDetails,
@@ -18,6 +22,28 @@ import "./historyWorkspace.css";
 
 const dayFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "long" });
 const timeFormat = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
+const effectiveDay = new Intl.DateTimeFormat(undefined, { dateStyle: "long", timeZone: "UTC" });
+const effectiveShortDay = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeZone: "UTC",
+});
+const activityLabels: Record<EventHistoryFilters["activity"], string> = {
+  all: "All activity",
+  buy: "Buy",
+  sell: "Sell",
+  dividend: "Dividend",
+  split: "Split",
+  coupon: "Coupon",
+  principal: "Principal repayment",
+};
+const activityAssets: Partial<
+  Record<EventHistoryFilters["activity"], EventHistoryFilters["asset"]>
+> = { dividend: "stock", split: "stock", coupon: "bond", principal: "bond" };
+
+function activityIsAvailable({ activity, asset }: EventHistoryFilters) {
+  const requiredAsset = activityAssets[activity];
+  return requiredAsset === undefined || asset === "all" || asset === requiredAsset;
+}
 
 function EventCard({
   item,
@@ -30,7 +56,13 @@ function EventCard({
   prefix: string;
   day?: string;
 }) {
-  const time = timeFormat.format(new Date(item.recorded_at));
+  const recorded = new Date(item.recorded_at);
+  const time = timeFormat.format(recorded);
+  const bond = item.asset_type === "bond";
+  const identity = bond ? item.name : item.symbol;
+  const subtitle = bond ? item.symbol : item.name;
+  const effective = bond ? new Date(item.effective_on + "T00:00:00Z") : null;
+  const showEffective = effective && effectiveDay.format(effective) !== dayFormat.format(recorded);
   return (
     <li id={`${prefix}${item.id}`} tabIndex={-1} className="min-w-0 scroll-mt-4">
       {day && <h2 className="history-date-heading">{day}</h2>}
@@ -44,12 +76,10 @@ function EventCard({
               <span className="block font-semibold [&>span]:font-semibold">
                 <HistoryEventTitle item={item} />
                 {" · "}
-                <span>{item.symbol}</span>
+                <span>{identity}</span>
               </span>
               <span className="history-event-meta">
-                {item.name !== item.symbol && (
-                  <span className="history-event-name">{item.name} ·</span>
-                )}
+                {subtitle !== identity && <span className="history-event-name">{subtitle} ·</span>}
                 <time
                   dateTime={item.recorded_at}
                   title={item.recorded_at}
@@ -58,6 +88,11 @@ function EventCard({
                   {time}
                 </time>
               </span>
+              {bond && showEffective && (
+                <time dateTime={item.effective_on} className="history-event-effective">
+                  Effective {effectiveShortDay.format(effective)}
+                </time>
+              )}
             </span>
           </span>
           <span className="min-w-0 text-right">
@@ -70,7 +105,7 @@ function EventCard({
           />
         </summary>
         <div className="mx-4 border-t border-border py-4 sm:mx-6 sm:py-5">
-          {item.name !== item.symbol && (
+          {!bond && item.name !== item.symbol && (
             <p className="mb-3 text-sm font-medium wrap-anywhere">
               {item.name}{" "}
               <span className="font-normal text-muted-foreground">
@@ -79,7 +114,7 @@ function EventCard({
             </p>
           )}
           <HistoryEventDetails item={item} target={target} anchorPrefix={prefix} />
-          {item.catalog_id && (
+          {!bond && item.catalog_id && (
             <Link
               to={`/portfolios/${target.portfolioId}/trade/catalog/${item.catalog_id}`}
               aria-label={`View stock ticket for ${item.symbol}`}
@@ -172,6 +207,7 @@ function OwnedHistory({ target }: { target: PortfolioTarget }) {
   }
 
   function changeFilters(next: EventHistoryFilters) {
+    if (!activityIsAvailable(next)) next = { ...next, activity: "all" };
     if (
       !target.isCurrent() ||
       (next.activity === activeFilters.current.activity &&
@@ -250,11 +286,15 @@ function OwnedHistory({ target }: { target: PortfolioTarget }) {
               })
             }
           >
-            <option value="all">All activity</option>
-            <option value="buy">Buy</option>
-            <option value="sell">Sell</option>
-            <option value="dividend">Dividend</option>
-            <option value="split">Split</option>
+            {historyActivities.map((activity) => (
+              <option
+                key={activity}
+                value={activity}
+                disabled={!activityIsAvailable({ activity, asset: filters.asset })}
+              >
+                {activityLabels[activity]}
+              </option>
+            ))}
           </select>
           <select
             aria-label="Filter assets"
@@ -269,6 +309,7 @@ function OwnedHistory({ target }: { target: PortfolioTarget }) {
             <option value="all">All assets</option>
             <option value="stock">Stocks</option>
             <option value="crypto">Crypto</option>
+            <option value="bond">Bonds</option>
           </select>
         </div>
       </div>
