@@ -36,9 +36,12 @@ class CurrentCampaign(unittest.TestCase):
         call = gate.test.operand
         self.assertEqual(ast.unparse(call.func), "re.fullmatch")
         pattern = ast.literal_eval(call.args[0])
-        for accepted in ("birja-test", "birja-p14-16-preflight", "birja-p15-01-preflight"):
+        for accepted in ("birja-test", "birja-p14-16-preflight", "birja-p15-01-preflight",
+                         "birja-dividend-recovery-phase31-preflight-0123456789abcdef"):
             self.assertIsNotNone(re.fullmatch(pattern, accepted))
-        for refused in ("birja-p15-02-preflight", "birja-p16-01-preflight", "birja-prod"):
+        for refused in ("birja-p15-02-preflight", "birja-p16-01-preflight", "birja-prod",
+                        "birja-dividend-recovery-phase31-preflight-0123456789abcdeg",
+                        "birja-dividend-recovery-phase31-preflight-0123456789abcde"):
             self.assertIsNone(re.fullmatch(pattern, refused))
         self.assertIn('"birja-p15-01-preflight"', (ROOT / "deploy/tests/run-portfolio-validation.py").read_text())
 

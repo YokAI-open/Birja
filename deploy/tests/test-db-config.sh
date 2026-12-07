@@ -14,7 +14,10 @@ from pathlib import Path
 root = Path(sys.argv[1]).resolve()
 project = os.environ.get("BIRJA_TEST_PROJECT", "birja-test")
 dynamic = re.fullmatch(r"birja-dividend-recovery-phase31-preflight-[a-f0-9]{16}", project) is not None
-if not dynamic and not re.fullmatch(r"birja-(?:test|p14-15(?:-[a-z0-9]+)?|p14-16-preflight|p15-01-preflight)", project):
+if not re.fullmatch(
+    r"birja-(?:test|p14-15(?:-[a-z0-9]+)?|p14-16-preflight|p15-01-preflight|dividend-recovery-phase31-preflight-[a-f0-9]{16})",
+    project,
+):
     raise ValueError("explicit owned or authenticated campaign test project required")
 config_file = root / "docker-compose.test.yml"
 compose_base = ["docker", "compose", "--env-file", "/dev/null", "-p", project]
