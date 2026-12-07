@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useMemo, useReducer, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { ApiError } from "@/api/client";
-import { fetchPortfolio, type Portfolio, type PortfolioHolding } from "@/api/portfolio";
+import {
+  fetchPortfolio,
+  knownPortfolioAmounts,
+  oldestPortfolioMark,
+  type Portfolio,
+  type PortfolioHolding,
+} from "@/api/portfolio";
 import { stockInstant, type TimedStocks } from "@/api/stocks";
 import type { AuthorityIdentity, TimedStockContext } from "@/api/stockTrades";
 import type { PortfolioTarget } from "./usePortfolioTarget";
@@ -180,7 +186,7 @@ function externalRestriction(client: QueryClient, g: Guard, h: PortfolioHolding)
       (a !== null && a !== undefined && item.action.epoch > a.safety_epoch))
   );
 }
-/** Suppress stock-derived values only; never calculate a replacement financial subtotal. */
+/** Suppress stock-derived values while keeping the known portion of a successor statement. */
 export function projectPortfolio(
   client: QueryClient,
   g: Guard,
@@ -263,21 +269,30 @@ export function projectPortfolio(
   });
   if (changed) {
     g.serial++;
+    const pending = p.pending_bond_cash;
     p = {
       ...p,
       holdings: holdings.map((h) =>
         h.allocation_percent === null ? h : { ...h, allocation_percent: null },
       ),
       valuation_complete: false,
-      known_value: null,
+      known_value:
+        pending === undefined ? null : knownPortfolioAmounts(p.cash, holdings, pending).known,
       total_value: null,
       total_pl: null,
       total_pl_percent: null,
       cash_allocation_percent: null,
       unvalued_holding_count:
-        holdings.filter((h) => h.mid === null).length + (p.unvalued_bond_count ?? 0),
-      class_values: { cash: p.cash, stocks: null, crypto: p.class_values.crypto },
-      class_allocation_percent: { cash: null, stocks: null, crypto: null },
+        holdings.filter((h) => h.asset_class !== "bond" && h.mid === null).length +
+        (p.unvalued_bond_count ?? 0),
+      class_values: { ...p.class_values, cash: p.cash, stocks: null },
+      class_allocation_percent: {
+        cash: null,
+        stocks: null,
+        crypto: null,
+        ...(pending === undefined ? {} : { bonds: null }),
+      },
+      prices_as_of: pending === undefined ? p.prices_as_of : oldestPortfolioMark(holdings),
     };
   }
   g.clock = { upper, at: now };

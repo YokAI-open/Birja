@@ -112,7 +112,10 @@ const allocation = (v: unknown) => {
 const id = (v: unknown): v is string =>
   typeof v === "string" && /^[1-9]\d{0,18}$/.test(v) && BigInt(v) <= 9223372036854775807n;
 const calendarDate = (v: unknown): v is string =>
-  typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && stockTimestamp(v + "T00:00:00Z");
+  typeof v === "string" &&
+  /^\d{4}-\d{2}-\d{2}$/.test(v) &&
+  !v.startsWith("0000-") &&
+  stockTimestamp(v + "T00:00:00Z");
 
 // Model quotes retain the server's full Decimal precision, unlike stock marks.
 const QUOTE_PLACES = 128;
@@ -355,6 +358,14 @@ export function knownPortfolioAmounts(
     known: roundedMoney(stockFixed(cash)! * QUOTE_SCALE + stockAndCrypto + bonds),
     bonds: roundedMoney(bonds),
   };
+}
+
+export function oldestPortfolioMark(holdings: readonly PortfolioHolding[]): string | null {
+  let oldest: string | null = null;
+  for (const { as_of } of holdings)
+    if (as_of !== null && (oldest === null || stockInstant(as_of) < stockInstant(oldest)))
+      oldest = as_of;
+  return oldest;
 }
 
 function consistentBondFacts(p: Portfolio, bondCount: number): boolean {

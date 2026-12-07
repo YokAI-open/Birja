@@ -1,5 +1,5 @@
 import { apiFetch } from "./client";
-import { isPortfolio, type Portfolio } from "./portfolio";
+import { isPortfolio, oldestPortfolioMark, type Portfolio } from "./portfolio";
 import { parsePortfolioMetadata } from "./portfolioManagement";
 import { stockRecord } from "./stockTrades";
 import { stockInstant } from "./stocks";
@@ -31,14 +31,7 @@ export function parsePortfolioOverview(value: unknown): readonly PortfolioOvervi
     const instant = stockInstant(detail.valued_at);
     if (valuedAt !== undefined && instant !== valuedAt) return invalid();
     valuedAt = instant;
-    let oldest: string | null = null;
-    for (const holding of detail.holdings) {
-      if (
-        holding.as_of !== null &&
-        (oldest === null || stockInstant(holding.as_of) < stockInstant(oldest))
-      )
-        oldest = holding.as_of;
-    }
+    const oldest = oldestPortfolioMark(detail.holdings);
     if (
       (oldest === null) !== (detail.prices_as_of === null) ||
       (oldest !== null &&

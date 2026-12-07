@@ -240,7 +240,9 @@ it("preserves exact known bond cash and holdings when a stock is redacted or the
   });
   const bond = hook.result.current.data?.holdings.find(({ asset_class }) => asset_class === "bond");
   expect(bond).toEqual({ ...body.holdings.at(-1), allocation_percent: null });
-  expect(hook.result.current.data?.holdings.find(({ symbol }) => symbol === "AAPL")?.mid).toBeNull();
+  expect(
+    hook.result.current.data?.holdings.find(({ symbol }) => symbol === "AAPL")?.mid,
+  ).toBeNull();
 
   one.live.value = false;
   hook.rerender({ t: two.value });
