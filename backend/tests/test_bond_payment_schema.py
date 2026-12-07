@@ -1,14 +1,17 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from uuid import uuid4
 
 import pytest
-from sqlalchemy import insert, select, text
+from sqlalchemy import insert, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
-from app.models.bond import BondInputVersion
+from app.models.bond import BondFillFacts, BondInputVersion
 from app.models.bond_payment import BondContractHead, BondContractReview, BondObligation
+from app.models.trade import Holding, Trade
+from app.models.user import Account
 from tests.portfolio_fixtures import (
     economic_snapshot,
     seed_owned_crypto_trade,
@@ -142,5 +145,269 @@ async def test_populated_0030_upgrade(retained_migration_db: AsyncEngine) -> Non
         async with migrator.connect() as conn:
             assert await economic_snapshot(conn) == before
             assert (await conn.execute(select(BondInputVersion.__table__))).all() == bond_inputs
+    finally:
+        await migrator.dispose()
+
+
+async def _book_fixture_fill(
+    conn: AsyncConnection,
+    *,
+    identity: tuple[int, int, int],
+    owner: int,
+    portfolio: int,
+    before: int,
+    after: int,
+    cash_before: Decimal,
+    at: datetime,
+) -> int:
+    coin, issue, version = identity
+    cash_after = cash_before + before - after
+    trade_id = (
+        await conn.execute(
+            insert(Trade)
+            .values(
+                portfolio_id=portfolio,
+                user_id=owner,
+                coin_id=coin,
+                side="buy" if before < after else "sell",
+                input_kind="quantity",
+                input_value=abs(after - before),
+                quantity=abs(after - before),
+                fee=0,
+                mid_price=1,
+                exec_price=1,
+                cash_delta=cash_after - cash_before,
+                cash_after=cash_after,
+                price_as_of=at,
+                created_at=at,
+                idempotency_key=uuid4(),
+            )
+            .returning(Trade.id)
+        )
+    ).scalar_one()
+    await conn.execute(
+        insert(BondFillFacts).values(
+            trade_id=trade_id,
+            portfolio_id=portfolio,
+            coin_id=coin,
+            user_id=owner,
+            issue_id=issue,
+            input_version_id=version,
+            confirmation_digest="d" * 64,
+            executed_at=at,
+            clean_per_100=100,
+            accrued_per_100=0,
+            dirty_per_100=100,
+            cash_before=cash_before,
+            cash_after=cash_after,
+            face_before=before,
+            face_after=after,
+            basis_before=before,
+            basis_after=after,
+        )
+    )
+    await conn.execute(update(Account).where(Account.id == portfolio).values(cash=cash_after))
+    row_id = await conn.scalar(
+        select(Holding.id).where(Holding.portfolio_id == portfolio, Holding.coin_id == coin),
+    )
+    if row_id is None:
+        await conn.execute(
+            insert(Holding).values(
+                portfolio_id=portfolio,
+                user_id=owner,
+                coin_id=coin,
+                quantity=after,
+                cost_basis=after,
+            )
+        )
+    else:
+        await conn.execute(
+            update(Holding)
+            .where(Holding.id == row_id)
+            .values(
+                quantity=after,
+                cost_basis=after,
+            )
+        )
+    return trade_id
+
+
+async def test_eligibility_retained_strict_cutoff_and_rounding(
+    retained_migration_db: AsyncEngine,
+) -> None:
+    await asyncio.to_thread(run_test_migration, "0031")
+    migrator = create_async_engine(test_migration_url())
+    try:
+        async with migrator.begin() as conn:
+            now = (await conn.execute(text("SELECT clock_timestamp()"))).scalar_one()
+            cutoff = now - timedelta(hours=2)
+            world = await seed_portfolio_world(conn)
+            identity = await _seed_input(conn, suffix="1", now=now)
+            _, issue, _ = identity
+            review = await _review(conn, issue, now)
+            await conn.execute(
+                insert(BondContractHead).values(
+                    issue_id=issue,
+                    review_id=review,
+                    changed_at=now,
+                )
+            )
+            due = now - timedelta(hours=1)
+            first = await _obligation(conn, issue, review, due, cutoff_at=cutoff)
+            second = await _obligation(
+                conn,
+                issue,
+                review,
+                due - timedelta(days=1),
+                cutoff_at=cutoff - timedelta(days=1),
+                coupon_percent=Decimal("4.27"),
+            )
+            cash = Decimal("1234.56")
+            older = cutoff - timedelta(days=2)
+            await _book_fixture_fill(
+                conn,
+                identity=identity,
+                owner=world.owner,
+                portfolio=world.first,
+                before=0,
+                after=50,
+                cash_before=cash,
+                at=older,
+            )
+            winner = await _book_fixture_fill(
+                conn,
+                identity=identity,
+                owner=world.owner,
+                portfolio=world.first,
+                before=50,
+                after=100,
+                cash_before=cash - 50,
+                at=older,
+            )
+            await _book_fixture_fill(
+                conn,
+                identity=identity,
+                owner=world.owner,
+                portfolio=world.first,
+                before=100,
+                after=0,
+                cash_before=cash - 100,
+                at=cutoff,
+            )
+        async with migrator.begin() as conn:
+            rows = (
+                await conn.execute(
+                    text(
+                        "SELECT obligation_id,status,amount,cutoff_fill_id "
+                        "FROM public.bond_payment_entitlements(ARRAY[:portfolio]::bigint[], :at) "
+                        "ORDER BY due_on"
+                    ),
+                    {"portfolio": world.first, "at": now},
+                )
+            ).all()
+            assert rows == [
+                (second, "pending", Decimal("2.14"), winner),
+                (first, "pending", Decimal("2.12"), winner),
+            ]
+            candidates = (
+                await conn.execute(
+                    text(
+                        "SELECT issue_id,portfolio_id FROM "
+                        "public.bond_payment_candidates(NULL,NULL,NULL,100)"
+                    )
+                )
+            ).all()
+            assert candidates == [(issue, world.first)]
+            applied = (
+                await conn.execute(
+                    text(
+                        "SELECT disposition, amount "
+                        "FROM public.apply_bond_payments(:issue,:portfolio)"
+                    ),
+                    {"issue": issue, "portfolio": world.first},
+                )
+            ).all()
+            assert applied == [("posted", Decimal("2.14")), ("posted", Decimal("2.12"))]
+            assert await conn.scalar(select(Account.cash).where(Account.id == world.first)) == (
+                cash + Decimal("4.26")
+            )
+    finally:
+        await migrator.dispose()
+
+
+async def test_apply_co_due_atomic_and_concurrent_prior_receipts(
+    retained_migration_db: AsyncEngine,
+) -> None:
+    await asyncio.to_thread(run_test_migration, "0031")
+    migrator = create_async_engine(test_migration_url())
+    try:
+        async with migrator.begin() as conn:
+            now = (await conn.execute(text("SELECT clock_timestamp()"))).scalar_one()
+            world = await seed_portfolio_world(conn)
+            identity = await _seed_input(conn, suffix="1", now=now)
+            coin, issue, _ = identity
+            review = await _review(conn, issue, now)
+            due = now - timedelta(hours=1)
+            await conn.execute(
+                insert(BondContractHead).values(
+                    issue_id=issue,
+                    review_id=review,
+                    changed_at=now,
+                )
+            )
+            await _obligation(conn, issue, review, due)
+            await _obligation(
+                conn,
+                issue,
+                review,
+                due,
+                kind="principal",
+                coupon_percent=None,
+            )
+            await _book_fixture_fill(
+                conn,
+                identity=identity,
+                owner=world.owner,
+                portfolio=world.first,
+                before=0,
+                after=100,
+                cash_before=Decimal("1234.56"),
+                at=due - timedelta(days=2),
+            )
+
+        async def apply() -> list[tuple[str, int, str, Decimal]]:
+            async with migrator.begin() as conn:
+                return [
+                    tuple(row)
+                    for row in (
+                        await conn.execute(
+                            text(
+                                "SELECT disposition,receipt_id,kind,amount "
+                                "FROM public.apply_bond_payments(:issue,:portfolio)"
+                            ),
+                            {"issue": issue, "portfolio": world.first},
+                        )
+                    ).all()
+                ]
+
+        results = await asyncio.gather(apply(), apply())
+        assert sorted(rows[0][0] for rows in results) == ["posted", "replayed"]
+        assert [row[1:] for row in results[0]] == [row[1:] for row in results[1]]
+        assert [row[2:] for row in results[0]] == [
+            ("coupon", Decimal("2.12")),
+            ("principal", Decimal("100.00")),
+        ]
+        async with migrator.connect() as conn:
+            assert (
+                await conn.execute(
+                    select(Holding.quantity, Holding.cost_basis).where(
+                        Holding.portfolio_id == world.first,
+                        Holding.coin_id == coin,
+                    )
+                )
+            ).one() == (0, 0)
+            assert await conn.scalar(select(Account.cash).where(Account.id == world.first)) == (
+                Decimal("1236.68")
+            )
     finally:
         await migrator.dispose()
