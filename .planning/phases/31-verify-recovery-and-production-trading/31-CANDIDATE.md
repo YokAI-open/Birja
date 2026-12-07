@@ -25,7 +25,7 @@ from the tested checkout.
 | PostgreSQL image | `sha256:cfa2e71288d77dfaae646f2e34b8f8a3a0bf081118208d3f276e566684f2b13b` |
 | Redis image | `sha256:0e5c99f2ed80c2011fcfa9a8b46b423c8236af90c4466ca794f2d9add4498cdd` |
 
-The private proof directory is `/tmp/birja-backup-test-phase31-proof`.
+The private proof directory is `/tmp/birja-backup-test-phase31-proof-be53100b`.
 The 345,948,160-byte archive and receipt returned the two SHA-256 values
 above through `--verify-successor-receipt`. The receipt also binds both
 dependency locks, the datastore build inputs and the reviewed bond
