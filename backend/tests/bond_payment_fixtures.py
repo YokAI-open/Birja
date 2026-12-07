@@ -6,9 +6,9 @@ from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
-import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -24,15 +24,15 @@ from app.services.bond_payment_rules import (
 from app.services.bond_qualification import Cohort, terms_revision
 from app.services.portfolios import OwnedActivePortfolio
 
-BOND_ARCHIVE = Path(__file__).resolve().parents[2] / (
+BOND_ARCHIVE = Path(__file__).resolve().parent.parent.parent / (
     ".planning/phases/28-qualify-bond-sources-and-prices/28-QUALIFICATION-INPUTS.json"
 )
 
 
-def archived_contract_payload(cohort):
+def archived_contract_payload(cohort, *, archive: Path = BOND_ARCHIVE):
     row = next(
         row
-        for row in json.loads(BOND_ARCHIVE.read_bytes())["issues"]
+        for row in json.loads(archive.read_bytes())["issues"]
         if row["terms"]["cohort"] == cohort
     )
     return {
@@ -71,8 +71,10 @@ def reviewed_packet(payload):
     return ContractReviewPacket.model_validate_json(json.dumps(payload))
 
 
-def contract_for_quote(packet: BondInputPacket) -> ContractReviewPacket:
-    payload = archived_contract_payload(packet.issue.terms.cohort)
+def contract_for_quote(
+    packet: BondInputPacket, *, archive: Path = BOND_ARCHIVE
+) -> ContractReviewPacket:
+    payload = archived_contract_payload(packet.issue.terms.cohort, archive=archive)
     quote = packet.model_dump(mode="json")["issue"]
     payload.update(terms=quote["terms"], terms_sources=quote["terms_sources"])
     return ContractReviewPacket.model_validate_json(json.dumps(payload))
@@ -137,6 +139,7 @@ def controlled_bond(
     *,
     mature: bool = False,
     coupon_percent: Decimal | None = None,
+    archive: Path = BOND_ARCHIVE,
 ) -> ControlledBond:
     """Make the first coupon due before the real DB clock; optionally make it final."""
     calendar_day = database_now.astimezone(NEW_YORK).date() - timedelta(days=4)
@@ -147,7 +150,7 @@ def controlled_bond(
     if cohort == "corporate":
         buy_day = buy_day.replace(day=4)
     buy_at = _ny(_weekday(buy_day, 1), 11)
-    payload = archived_contract_payload(cohort)
+    payload = archived_contract_payload(cohort, archive=archive)
     payload["banking_calendar"].update(
         source={**payload["banking_calendar"]["source"], "source_version": "controlled-fixture"},
         coverage_start=issue.isoformat(),
@@ -188,12 +191,14 @@ def controlled_bond(
     )
 
 
-def controlled_quote(contract: ContractReviewPacket, as_of: datetime) -> BondInputPacket:
+def controlled_quote(
+    contract: ContractReviewPacket, as_of: datetime, *, archive: Path = BOND_ARCHIVE
+) -> BondInputPacket:
     """Re-date the archived benchmark and order evidence for just the test session."""
     row = next(
         row
-        for row in json.loads(BOND_ARCHIVE.read_bytes())["issues"]
-        if row["terms"]["issue_id"] == contract.issue_key
+        for row in json.loads(archive.read_bytes())["issues"]
+        if row["terms"]["cohort"] == contract.terms.cohort
     )
     day = as_of.astimezone(NEW_YORK).date()
     corporate = contract.terms.cohort == "corporate"
@@ -257,8 +262,7 @@ async def fill_bond(
     face: str,
     side: str = "buy",
 ) -> BondTradeReceipt:
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        monkeypatch.setattr(bond_markets, "bond_clock", lambda: as_of)
+    with patch.object(bond_markets, "bond_clock", lambda: as_of):
         async with factory() as db:
             await db.execute(text("SET LOCAL ROLE birja_app"))
             draft = await bond_trading.preview(

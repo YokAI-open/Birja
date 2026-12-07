@@ -1,6 +1,6 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { execFileSync } from "node:child_process";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { portfolioId, signInNewUser } from "./helpers.js";
@@ -34,6 +34,13 @@ type BondCash = {
 };
 type BondPreview = BondCash & { preview_token: string; valid_until: string };
 type BondReceipt = BondCash & { trade_id: string; idempotency_key: string; executed_at: string };
+type Publication = {
+  issue_key: string;
+  order_total: string;
+  statement_total: string;
+  observed_on: string;
+};
+type Publications = { as_of: string; publications: Publication[] };
 type Measurement = {
   innerWidth: number;
   clientWidth: number;
@@ -196,9 +203,14 @@ test("isolated browser settles both bond categories in the chosen portfolio", as
   const original = await portfolioId(page);
   const selected = await createStrategy(page);
   expect(original).not.toBe(selected);
+  const seed = JSON.parse(
+    await readFile(join(process.env.BIRJA_PHASE29_EVIDENCE!, "bond-publication.log"), "utf8"),
+  ) as Publications;
+  const treasurySeed = seed.publications.find((item) => item.issue_key === treasury)!;
+  const corporateSeed = seed.publications.find((item) => item.issue_key === corporate)!;
   // Setup creates the strategy via the authenticated API. Reload its browser list.
   await page.reload();
-  const treasuryIssuer = await market(page, treasury, "2026-12-03");
+  const treasuryIssuer = await market(page, treasury, treasurySeed.observed_on);
   await expect(
     page.getByRole("heading", { name: "Portfolio required", exact: true }),
   ).toBeVisible();
@@ -212,8 +224,15 @@ test("isolated browser settles both bond categories in the chosen portfolio", as
   const fills = [];
 
   const old = await preview(page, t, "buy", "100");
-  expect(old).toMatchObject({ cash_after: "9899.33", total: "100.67", face_after: "100" });
-  const swapped = JSON.parse(fixture("bond-reprice"));
+  expect(old).toMatchObject({
+    cash_before: "10000.00",
+    total: treasurySeed.order_total,
+    face_after: "100",
+  });
+  const swapped = JSON.parse(fixture("bond-reprice")) as Publications;
+  const [replacement] = swapped.publications;
+  expect(replacement.issue_key).toBe(treasury);
+  expect(replacement.order_total).not.toBe(old.total);
   const rejected = page.waitForResponse(
     (response) => new URL(response.url()).pathname === `${t}/confirm`,
   );
@@ -228,10 +247,9 @@ test("isolated browser settles both bond categories in the chosen portfolio", as
   });
   const newQuote = await preview(page, t, "buy", "100");
   expect(newQuote).toMatchObject({
-    clean_amount: "99.43",
-    accrued_interest: "0.71",
-    total: "100.14",
-    cash_after: "9899.86",
+    cash_before: "10000.00",
+    total: replacement.order_total,
+    face_after: "100",
   });
   const measurements = await capturePreview(page, info, "bond-preview");
 
@@ -281,16 +299,39 @@ test("isolated browser settles both bond categories in the chosen portfolio", as
     .click();
   const withBond = await page.request.get(`${api}/${selected}`);
   expect(withBond.status()).toBe(200);
-  expect(await withBond.json()).toMatchObject({
-    cash: "9899.86",
-    total_value: null,
-    unvalued_bond_count: 1,
+  const portfolio = await withBond.json();
+  expect(portfolio.unvalued_bond_count ?? 0).toBe(0);
+  expect(portfolio).toMatchObject({
+    cash: saved.cash_after,
+    valuation_complete: true,
+    holdings: [
+      {
+        asset_class: "bond",
+        issue_key: treasury,
+        quantity: "100.00000000",
+        cost_basis: saved.total,
+        current_value: replacement.statement_total,
+        bond_mark: { state: "modeled", observed_on: replacement.observed_on },
+      },
+    ],
+    pending_bond_cash: [],
   });
   await nav(page, "History").click();
   await expect(page.getByRole("heading", { name: "History", exact: true })).toBeVisible();
   const history = await page.request.get(`${api}/${selected}/event-history`);
   expect(history.status()).toBe(200);
-  expect(await history.json()).toMatchObject({ items: [] });
+  expect(await history.json()).toMatchObject({
+    items: [
+      {
+        kind: "bond_trade",
+        side: "buy",
+        issue_key: treasury,
+        face: "100.00000000",
+        cash_delta: saved.cash_delta + "000000",
+        effective_on: seed.as_of.slice(0, 10),
+      },
+    ],
+  });
 
   await page.goto(bondTradeRoute(selected, treasury));
   await picker.selectOption(original);
@@ -301,11 +342,11 @@ test("isolated browser settles both bond categories in the chosen portfolio", as
   const sell = await preview(page, t, "sell", "100");
   const sold = await confirm(page, t, "sell");
   expect(sold).toMatchObject(cashEvidence(sell));
-  expect(sold).toMatchObject({ cash_after: "10000.00", cash_delta: "100.14", face_after: "0" });
+  expect(sold).toMatchObject({ cash_after: "10000.00", cash_delta: saved.total, face_after: "0" });
   fills.push(sold);
 
   await page.setViewportSize({ width: 1280, height: 900 });
-  const corporateIssuer = await market(page, corporate, "2026-11-30");
+  const corporateIssuer = await market(page, corporate, corporateSeed.observed_on);
   await picker.selectOption(selected);
   await expect(page).toHaveURL(bondTradeRoute(selected, corporate));
   await expect(
@@ -324,12 +365,7 @@ test("isolated browser settles both bond categories in the chosen portfolio", as
   const buyCorp = await preview(page, c, "buy", "2000");
   const boughtCorp = await confirm(page, c, "buy");
   expect(boughtCorp).toMatchObject(cashEvidence(buyCorp));
-  expect(boughtCorp).toMatchObject({
-    clean_amount: "1914.00",
-    accrued_interest: "4.15",
-    cash_after: "8081.85",
-    face_after: "2000",
-  });
+  expect(boughtCorp).toMatchObject({ total: corporateSeed.order_total, face_after: "2000" });
   fills.push(boughtCorp);
   await button(page, "Trade again").click();
   const sellCorp = await preview(page, c, "sell", "2000");
@@ -337,7 +373,7 @@ test("isolated browser settles both bond categories in the chosen portfolio", as
   expect(soldCorp).toMatchObject(cashEvidence(sellCorp));
   expect(soldCorp).toMatchObject({
     cash_after: "10000.00",
-    cash_delta: "1918.15",
+    cash_delta: boughtCorp.total,
     face_after: "0",
   });
   fills.push(soldCorp);
@@ -351,7 +387,8 @@ test("isolated browser settles both bond categories in the chosen portfolio", as
     fixture("bond-clock", "closed");
     await page.goto(bondTradeRoute(selected, treasury));
     await expect(page.getByText("Market closed.", { exact: true })).toBeVisible();
-    await expect(page.getByText("$99.43", { exact: true })).toBeVisible();
+    const closedMark = (await context(page, selected, treasury)).bond.price;
+    expect(closedMark?.price_kind).toBe("modeled");
     await expect(button(page, "Preview trade")).toHaveCount(0);
     fixture("bond-clock", "stale");
     await page.reload();

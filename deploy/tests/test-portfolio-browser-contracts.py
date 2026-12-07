@@ -20,7 +20,7 @@ spec.loader.exec_module(runner)
 
 class BrowserContracts(unittest.TestCase):
     def command(self, *, mutation=None, failure=False, occupied=False,
-                suite='portfolios', timed_out=None, work=None):
+                suite='portfolios', timed_out=None, work=None, bootstrap=False):
         calls = []
         def run(argv, **kwargs):
             calls.append(list(argv))
@@ -52,6 +52,7 @@ class BrowserContracts(unittest.TestCase):
                         services[name][key] = [] if value == '!reset []' else json.loads(value)
                 for service in services.values():
                     service.setdefault('environment', {}).update(ENV='dev', EMAIL_BACKEND='console', STOCK_DATA_ENABLED='false', PRICE_SOURCE='fake', STOCK_ACTIONS_ENABLED='false')
+                services['scheduler']['command'] = ["python", "-m", "app.tasks.scheduler"]
                 services['frontend']['ports'] = [{'host_ip': '127.0.0.1'}]
                 if mutation == 'mount': services['postgres']['volumes'] = ['/srv/birja:/data']
                 if mutation == 'provider': services['backend']['environment']['STOCK_DATA_ENABLED'] = 'true'
@@ -59,15 +60,23 @@ class BrowserContracts(unittest.TestCase):
                 if mutation == 'capacity': services['backend']['environment']['RL_SEND_GLOBAL_LIMIT'] = '201'
                 if mutation == 'environment': services['backend']['environment']['ENV'] = 'prod'
                 if mutation == 'project': services['backend']['environment']['COMPOSE_PROJECT_NAME'] = 'another-project'
+                if mutation == 'scheduler': services['scheduler']['environment']['DATABASE_URL'] = 'unused'
+                if mutation == 'compiled': services['frontend']['command'] = ['vite']
                 output = json.dumps({'name': runner.PROJECT, 'services': services})
             if 'bond-publish' in argv:
-                output = '{"revision":"0030","publisher":"birja_migrator"}'
+                revision = '0030' if mutation == 'revision' else '0031'
+                output = json.dumps({'revision': revision, 'publisher': 'birja_migrator'})
+            if argv[-3:] == ['ps', '-q', 'backend']:
+                output = 'a' * 64
+            if '--format' in argv and '{{.Image}}' in argv:
+                output = 'sha256:' + 'b' * 64
             if 'images' in argv and '--format' in argv:
                 output = '[{"Service":"backend","ID":"a"}]'
             code = 1 if failure and argv[0].endswith('/playwright') else 0
             return subprocess.CompletedProcess(argv, code, output)
         original_mkdtemp = runner.tempfile.mkdtemp
-        with patch.object(sys, 'argv', ['run-stock-browser.py', '--suite', suite]), \
+        flags = ['--verify-bond-bootstrap'] if bootstrap else []
+        with patch.object(sys, 'argv', ['run-stock-browser.py', '--suite', suite, *flags]), \
              patch.object(runner.tempfile, 'mkdtemp', side_effect=(lambda **kw: str(work) if work else original_mkdtemp(**kw))), \
              patch.dict(os.environ, {'ALPACA_API_KEY': 'must-not-leak', 'RESEND_API_KEY': 'must-not-leak'}), \
              patch.object(runner.socket, 'socket') as socket, \
@@ -102,7 +111,7 @@ class BrowserContracts(unittest.TestCase):
         expected = ('auth', 'csp', 'health', 'markets', 'trade', 'stocks',
                     'stock-trades', 'stock-catalog', 'stock-actions', 'dividends-history',
                     'portfolio-history', 'portfolio-ownership', 'portfolio-strategies',
-                    'portfolio-deletion', 'bond-trades')
+                    'portfolio-deletion', 'bond-trades', 'bond-payments')
         self.assertEqual(runner.browser_specs('all'),
                          ['e2e/' + name + '.spec.ts' for name in expected])
         with self.assertRaises(ValueError):
@@ -115,12 +124,24 @@ class BrowserContracts(unittest.TestCase):
                          ['e2e/stock-catalog.spec.ts'])
 
     def test_bond_journey_uses_only_the_disposable_current_schema_fixture(self):
-        calls = self.command(suite='bonds')
+        calls = self.command(suite='bonds', bootstrap=True)
         browser = next(c for c in calls if c[0].endswith('/playwright'))
         self.assertEqual([c for c in browser if c.endswith('.spec.ts')],
-                         ['e2e/bond-trades.spec.ts'])
+                         ['e2e/bond-trades.spec.ts', 'e2e/bond-payments.spec.ts'])
         self.assertTrue(any('bond-publish' in c for c in calls))
         self.assertTrue(any('images' in c and '--format' in c for c in calls))
+        enrolled = next(i for i, call in enumerate(calls) if 'bond-scheduler-enroll' in call)
+        scheduler = next(i for i, call in enumerate(calls) if 'up' in call and call[-1] == 'scheduler')
+        self.assertLess(enrolled, scheduler)
+        bootstrap = next(call for call in calls if any(arg.endswith('test-dev-bootstrap.py') for arg in call))
+        self.assertEqual(bootstrap[-2:], ['--image', 'sha256:' + 'b' * 64])
+        self.assertLess(calls.index(bootstrap), calls.index(browser))
+
+    def test_bond_runner_rejects_noncompiled_frontend_and_unrestricted_scheduler(self):
+        for mutation in ('scheduler', 'compiled', 'revision'):
+            with self.subTest(mutation=mutation):
+                calls = self.command(suite='bonds', mutation=mutation)
+                self.assertFalse(any(c[0].endswith('/playwright') for c in calls))
 
     def test_missing_or_symlinked_journey_refuses_before_collection(self):
         with tempfile.TemporaryDirectory(prefix='birja-browser-spec-contract-') as tmp:
