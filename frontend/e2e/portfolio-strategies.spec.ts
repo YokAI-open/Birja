@@ -1041,7 +1041,9 @@ test("Phase13 failed refresh suppresses expired stock proof while cash sibling r
   await page.clock.fastForward(Math.max(1, Date.parse(mark.valid_until) - Date.now() + 2000));
   const expired = openCard(page, "Expiring stock evidence");
   await expect(expired).toHaveAttribute("href", `/portfolios/${a.id}`);
-  await expect(expired.getByText("Value unavailable — refresh required")).toBeVisible();
+  await expect(
+    expired.getByText(`Known value: ${formatUsd(value.cash)} — incomplete`),
+  ).toBeVisible();
   await expect(expired.getByText("Return unavailable", { exact: true })).toBeVisible();
   await expect(expired.getByText("1 holding cannot be valued.", { exact: true })).toBeVisible();
   await expect(expired.getByText(`${formatUsd(value.cash)} cash`, { exact: true })).toBeVisible();
