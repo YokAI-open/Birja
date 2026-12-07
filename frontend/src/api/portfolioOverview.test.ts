@@ -105,9 +105,9 @@ it("preserves bond settlement facts in the selected book's overview statement", 
   const bond = row(bondPortfolio(), "1");
   const other = row(cashPortfolio(), "2");
   expect(parsePortfolioOverview([bond, other])).toEqual([bond, other]);
-  expect(() =>
-    parsePortfolioOverview([{ ...bond, pending_bond_cash: other.holdings }]),
-  ).toThrow("Unexpected portfolio overview");
+  expect(() => parsePortfolioOverview([{ ...bond, pending_bond_cash: other.holdings }])).toThrow(
+    "Unexpected portfolio overview",
+  );
 });
 
 it("retains dated/expired proof and original disclosure for later permission suppression, without renewing times", () => {

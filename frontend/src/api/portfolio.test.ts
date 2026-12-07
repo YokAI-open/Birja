@@ -1,6 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { fetchPortfolio, isPortfolio } from "./portfolio";
-import { bondPortfolio, cashPortfolio, mixedPortfolio, stockHolding } from "@/test/portfolioFixtures";
+import {
+  bondPortfolio,
+  cashPortfolio,
+  mixedPortfolio,
+  stockHolding,
+} from "@/test/portfolioFixtures";
 afterEach(() => vi.unstubAllGlobals());
 it("accepts exact complete, incomplete and dated mixed snapshots", () => {
   expect(isPortfolio(cashPortfolio())).toBe(true);
