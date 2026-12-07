@@ -49,6 +49,7 @@ class _Projection:
     money: BondProjection
     version: BondInputVersion
     valid_until: datetime
+    contract_review_id: int | None
 
 
 def _project(
@@ -99,7 +100,13 @@ def _project(
             valuation_date=price.valuation_date,
         ),
     )
-    return _Projection(details, money, version, min(valid_until, market.as_of + _PREVIEW_TTL))
+    return _Projection(
+        details,
+        money,
+        version,
+        min(valid_until, market.as_of + _PREVIEW_TTL),
+        market.contract_review_id,
+    )
 
 
 def _token(
@@ -111,18 +118,18 @@ def _token(
     elapsed = deadline - _EPOCH
     micros = (elapsed.days * 86400 + elapsed.seconds) * 1_000_000 + elapsed.microseconds
     version = projection.version
-    message = json.dumps(
-        [
-            "birja-bond-preview-v1",
-            portfolio.user_id,
-            micros,
-            version.id,
-            version.digest,
-            projection.details.model_dump(mode="json"),
-        ],
-        sort_keys=True,
-        separators=(",", ":"),
-    )
+    fields = [
+        "birja-bond-preview-v1",
+        portfolio.user_id,
+        micros,
+        version.id,
+        version.digest,
+        projection.details.model_dump(mode="json"),
+    ]
+    if projection.contract_review_id is not None:
+        fields[0] = "birja-bond-preview-v2"
+        fields.append(projection.contract_review_id)
+    message = json.dumps(fields, sort_keys=True, separators=(",", ":"))
     signature = hmac.new(
         settings.jwt_secret.get_secret_value().encode(), message.encode(), "sha256"
     )

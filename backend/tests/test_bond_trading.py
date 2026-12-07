@@ -28,12 +28,14 @@ from app.services.trade_math import TradeRefused
 from app.tasks.bond_publish import publish_bond_contract, publish_bond_input
 from tests.bond_payment_fixtures import (
     archived_contract_payload,
+    contract_for_quote,
     controlled_bond,
     controlled_quote,
     fill_bond,
     reviewed_packet,
 )
 from tests.helpers import put_price
+from tests.portfolio_fixtures import seed_portfolio_world
 from tests.stock_trade_fixtures import ownership, status_case, stock_trade_case
 from tests.test_bond_publish import (
     BOND_TEST_NOW,
@@ -46,6 +48,8 @@ from tests.test_bond_publish import (
 from tests.test_bond_publish import bond_publisher as bond_publisher
 from tests.test_migrations import install_current_test_grants, run_test_migration
 from tests.test_migrations import test_migration_url as migration_url
+from tests.test_portfolio_daily_schema import authorize_dev, run_migration
+from tests.test_portfolio_daily_schema import scratch_database as scratch_database
 from tests.test_stock_catalog_trading import (
     catalog_market,
     execution_market,
@@ -182,7 +186,7 @@ async def test_contract_hold_stops_new_trade_but_replays_an_original_receipt(
     _, completed = await confirmed_request(factory, root, TREASURY_KEY, settings)
     original, created = await submit(factory, root, TREASURY_KEY, completed, settings)
     assert created
-    _, outstanding = await confirmed_request(factory, root, TREASURY_KEY, settings)
+    draft, outstanding = await confirmed_request(factory, root, TREASURY_KEY, settings)
     proposal = archived_contract_payload("treasury")
     now = BOND_TEST_NOW + timedelta(seconds=1)
     proposal["terms"]["coupon_percent"] = "5.125"
@@ -204,6 +208,73 @@ async def test_contract_hold_stops_new_trade_but_replays_an_original_receipt(
         original.cash_after,
         [(original.face_after, original.total)],
         1,
+    )
+    resolved_at = now + timedelta(seconds=1)
+    matching = archived_contract_payload("treasury")
+    matching["terms"]["review"]["reviewed_at"] = resolved_at.isoformat()
+    matching["resolves_review_id"] = held.review_id
+    async with bond_publisher.begin() as writer:
+        resolved = await publish_bond_contract(
+            writer, reviewed_packet(matching), clock=lambda: resolved_at
+        )
+        assert not resolved.held and resolved.review_id != held.review_id
+    monkeypatch.setattr(bond_markets, "bond_clock", lambda: resolved_at)
+    assert resolved_at < draft.valid_until
+    with pytest.raises(TradeRefused) as changed:
+        await submit(factory, root, TREASURY_KEY, outstanding, settings, restricted=True)
+    assert changed.value.code == "preview_changed"
+    fresh, confirmation = await confirmed_request(factory, root, TREASURY_KEY, settings)
+    assert (fresh.price, fresh.total) == (draft.price, draft.total)
+    assert (await submit(factory, root, TREASURY_KEY, confirmation, settings, restricted=True))[1]
+    assert await submit(factory, root, TREASURY_KEY, completed, settings, restricted=True) == (
+        original,
+        False,
+    )
+
+
+async def test_retained_preview_requires_fresh_consent_after_0031_upgrade(
+    scratch_database, settings, monkeypatch
+):
+    admin, migrator = scratch_database
+    await run_migration(migrator, "0030")
+    await authorize_dev(admin, "0030")
+    async with migrator.begin() as conn:
+        world = await seed_portfolio_world(conn)
+    factory = async_sessionmaker(admin, expire_on_commit=False)
+    writer = async_sessionmaker(migrator, expire_on_commit=False)
+    root = OwnedActivePortfolio(world.first, world.owner)
+    sibling = OwnedActivePortfolio(world.sibling, world.owner)
+    quote = bond_packet(TREASURY_KEY)
+    monkeypatch.setattr(bond_markets, "bond_clock", lambda: BOND_TEST_NOW)
+    async with writer.begin() as db:
+        retained = await publish_bond_input(db, quote, clock=lambda: BOND_TEST_NOW)
+        assert retained.version_id is not None and retained.contract_review_id is None
+    _, completed = await confirmed_request(factory, sibling, TREASURY_KEY, settings)
+    original, created = await submit(factory, sibling, TREASURY_KEY, completed, settings)
+    assert created
+    draft, pending = await confirmed_request(factory, root, TREASURY_KEY, settings)
+    before = await snapshot(factory, root)
+    await run_migration(migrator, "0031")
+    await authorize_dev(admin, "0031")
+    async with writer.begin() as db:
+        review = await publish_bond_contract(
+            db, contract_for_quote(quote), clock=lambda: BOND_TEST_NOW
+        )
+        assert review.changed and not review.held
+    with pytest.raises(TradeRefused) as changed:
+        await submit(factory, root, TREASURY_KEY, pending, settings, restricted=True)
+    assert changed.value.code == "preview_changed"
+    assert await snapshot(factory, root) == before
+    fresh, confirmation = await confirmed_request(factory, root, TREASURY_KEY, settings)
+    assert (fresh.price, fresh.valid_until, fresh.total) == (
+        draft.price,
+        draft.valid_until,
+        draft.total,
+    )
+    assert (await submit(factory, root, TREASURY_KEY, confirmation, settings, restricted=True))[1]
+    assert await submit(factory, sibling, TREASURY_KEY, completed, settings, restricted=True) == (
+        original,
+        False,
     )
 
 
