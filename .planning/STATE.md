@@ -2,18 +2,16 @@
 gsd_state_version: 1.0
 milestone: v1.7
 milestone_name: U.S. Bond Trading
-current_phase: 30
-current_phase_name: Settle coupons and redemption
-status: ready_to_plan
-stopped_at: Phase 29 verified complete (8/8) — ready to plan Phase 30
-last_updated: 2026-12-07T00:35:32.867Z
-last_activity: 2026-12-07 -- Verified four bond fills on the isolated 0030 candidate
+status: executing
+stopped_at: Phase 30 planning verified — ready to execute 10 plans
+last_updated: "2026-12-07T07:02:20.724Z"
+last_activity: 2026-12-07 -- Phase 30 planning complete
 progress:
   total_phases: 4
   completed_phases: 2
-  total_plans: 10
+  total_plans: 20
   completed_plans: 10
-  percent: 100
+  percent: 50
 ---
 
 # Project State
@@ -23,16 +21,16 @@ progress:
 Core value: Make a trade at a real, recent price and see its value and
 return to the cent. [Project](PROJECT.md)
 
-Current focus: Plan Phase 30 coupon and maturity credits, bond marks and
+Current focus: Execute Phase 30 coupon and maturity posting, bond value and
 History using the verified Phase 29 shared ledger and retained fill facts.
 [Project](PROJECT.md#current-milestone-v17-us-bond-trading)
 
 ## Current Position
 
 Phase: 30 — Settle coupons and redemption
-Plan: Not started
-Status: Ready to plan
-Last activity: 2026-12-07
+Plan: 0 of 10 complete. Start with 30-01.
+Status: Ready to execute
+Last activity: 2026-12-07 -- Phase 30 planning complete
 
 Progress: 2 of 4 phases complete.
 
@@ -126,5 +124,5 @@ December 5. That test used the previous release. [Renewal recheck](phases/26-res
 ## Session
 
 Last Date: 2026-12-07
-Stopped at: Phase 29 verified complete. Phase 30 planning is next.
-Resume file: ROADMAP.md#phase-30-settle-coupons-and-redemption
+Stopped at: Phase 30 plans passed independent review and are ready to execute.
+Resume file: phases/30-settle-coupons-and-redemption/30-01-PLAN.md

@@ -118,7 +118,37 @@ check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
 4. Portfolio and new daily observations include bond holdings, value, cost and allocation alongside stocks and crypto. Accrued interest, earned unpaid coupons and paid cash each count once. Missing price marks leave known cash and holdings visible and the total marked incomplete.
 5. In the selected private portfolio, users can filter bond trades, coupons and principal payments alongside existing History entries. Each bond event shows its issue, effective date and exact cash amount. Existing entries and pagination remain readable after upgrade.
 
-**Plans**: TBD
+**Plans**: 10 plans
+
+**Wave 1**
+
+- [ ] [30-01-PLAN.md](phases/30-settle-coupons-and-redemption/30-01-PLAN.md) — Add schema 0031 and restricted coupon and principal posting.
+
+**Wave 2** *(after Wave 1)*
+
+- [ ] [30-02-PLAN.md](phases/30-settle-coupons-and-redemption/30-02-PLAN.md) — Keep existing operations and tests working on 0031.
+- [ ] [30-03-PLAN.md](phases/30-settle-coupons-and-redemption/30-03-PLAN.md) — Publish reviewed contract terms separately from prices and retain unresolved holds.
+
+**Wave 3** *(after the reviewed terms plan)*
+
+- [ ] [30-04-PLAN.md](phases/30-settle-coupons-and-redemption/30-04-PLAN.md) — Schedule due payments and prove durable replay.
+- [ ] [30-05-PLAN.md](phases/30-settle-coupons-and-redemption/30-05-PLAN.md) — Calculate owned bond values, unpaid cash and new daily observations.
+- [ ] [30-06-PLAN.md](phases/30-settle-coupons-and-redemption/30-06-PLAN.md) — Add scoped bond activity to v2 History and preserve paging.
+
+**Wave 4** *(after the corresponding Wave 3 plans)*
+
+- [ ] [30-07-PLAN.md](phases/30-settle-coupons-and-redemption/30-07-PLAN.md) — Decode bond portfolio data and preserve it during refreshes.
+- [ ] [30-09-PLAN.md](phases/30-settle-coupons-and-redemption/30-09-PLAN.md) — Add bond activity and filters to the existing History interface.
+
+**Wave 5** *(after 30-07)*
+
+- [ ] [30-08-PLAN.md](phases/30-settle-coupons-and-redemption/30-08-PLAN.md) — Show bond holdings, pending cash and valuations in Portfolio.
+
+**Wave 6** *(after schema compatibility, scheduler and both UI paths)*
+
+- [ ] [30-10-PLAN.md](phases/30-settle-coupons-and-redemption/30-10-PLAN.md) — Verify both categories on the isolated 0031 candidate and record the Phase 31 handoff.
+
+[UI specification](phases/30-settle-coupons-and-redemption/30-UI-SPEC.md) · [Validation strategy](phases/30-settle-coupons-and-redemption/30-VALIDATION.md)
 
 **UI hint**: yes
 
@@ -145,7 +175,7 @@ check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
 |---|---|---|---|
 | 28. Qualify bond sources and prices | 2/2 | Complete    | 2026-12-06 |
 | 29. Trade bonds in existing portfolios | 8/8 | Complete    | 2026-12-07 |
-| 30. Settle coupons and redemption | 0/TBD | Not started | — |
+| 30. Settle coupons and redemption | 0/10 | Ready to execute | — |
 | 31. Verify recovery and production trading | 0/TBD | Not started | — |
 
 The roadmap is approved. All 20 v1.7 requirements map once

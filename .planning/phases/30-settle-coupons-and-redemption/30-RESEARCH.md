@@ -1,7 +1,9 @@
 # Phase 30 — Settle coupons and redemption research
 
-**Researched** — 2026-12-07  
-**Domain** — Contractual bond cash, private accounting and valuation  
+**Researched** — 2026-12-07
+
+**Domain** — Contractual bond cash, private accounting and valuation
+
 **Confidence** — HIGH for the retained ledger, allocation and role boundaries. MEDIUM for the new contract review and settlement design until exercised on the pinned database.
 
 <user_constraints>
