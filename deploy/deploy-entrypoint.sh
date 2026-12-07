@@ -143,10 +143,10 @@ def activate_ops(release, *, install_launcher=False):
     base = release.parent.parent
     if install_launcher:
         configure_launcher()
-    switch = base/'current.tmp'
-    require(not switch.exists() and not switch.is_symlink())
-    switch.symlink_to(release)
-    os.replace(switch, base/'current')
+    with tempfile.TemporaryDirectory(prefix='.activate-', dir=base) as directory:
+        switch = Path(directory)/'current'
+        switch.symlink_to(release)
+        os.replace(switch, base/'current')
     fd = os.open(base, os.O_DIRECTORY)
     try:
         os.fsync(fd)

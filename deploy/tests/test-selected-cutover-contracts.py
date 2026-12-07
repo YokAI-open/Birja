@@ -108,12 +108,13 @@ class BondSupervisorContracts(unittest.TestCase):
         steps, record = self.run_stage()
         cursor = -1
         for expected in ("prepare", "fence", "verify_original", "copy_original", "migrate",
-                         "admit", "possible-writer", "start_writers", "verify_serving", "select_recovery"):
+                         "admit", "confirm_admission", "possible-writer", "start_writers",
+                         "verify_serving", "select_recovery"):
             cursor = steps.index(expected, cursor + 1)
         self.assertTrue(record["writes_may_have_started"])
 
     def test_refusal_before_first_writer_and_resume_after_first_possible_writer(self):
-        events, record = self.run_stage(fail="admit")
+        events, record = self.run_stage(fail="confirm_admission")
         self.assertNotIn("start_writers", events)
         self.assertFalse(record["writes_may_have_started"])
         self.assertIn("recover_original", events)
@@ -124,7 +125,8 @@ class BondSupervisorContracts(unittest.TestCase):
         self.assertTrue(record["writes_may_have_started"])
         self.assertIn("resume", events)
         self.assertIn("select_recovery", events)
-        self.assertTrue({"fence", "verify_original", "copy_original", "migrate", "admit"}.isdisjoint(events))
+        self.assertTrue({"fence", "verify_original", "copy_original", "migrate", "admit",
+                         "confirm_admission"}.isdisjoint(events))
 
     def test_selected_copy_mounts_existing_originals_readonly_and_compares_bytes(self):
         stage = bond_stage()
@@ -157,6 +159,71 @@ class BondSupervisorContracts(unittest.TestCase):
 
 
 class BondHostContracts(unittest.TestCase):
+    def test_expired_admission_refuses_boundary_but_can_restart_already_selected_writers(self):
+        stage = bond_stage()
+        driver = stage.ProductionCutover.__new__(stage.ProductionCutover)
+        driver.ops = Path("/fixture/ops/selected")
+        driver.runtime = "sha256:" + "a" * 64
+        driver.new_images = Path("/fixture/selected-images.json")
+        driver.source = "b" * 40
+        driver.packets = {}
+        driver.writers_stopped = mock.Mock()
+        driver.candidate_readback = mock.Mock()
+        driver.dc = mock.Mock(side_effect=[b"", b""])
+        driver.activate_ops = mock.Mock()
+        driver.shell_control = mock.Mock()
+        driver.revision = mock.Mock(return_value="0031")
+        expiry = "2000-01-03T18:00:00+00:00"
+        app = {category: {"issue_key": issue, "input_digest": "a" * 64,
+                          "contract_digest": "b" * 64, "expires_at": expiry}
+               for category, issue in stage.COHORTS.items()}
+        driver.app_admission = mock.Mock(return_value=app)
+        record = {"writes_may_have_started": False, "steps": {"admit": {"issues": app},
+            "prepare": {"frontend": "/fixture/frontend", "frontend_sha256": stage.hash_json({})}}}
+        with mock.patch.object(stage, "check_packets", return_value=app):
+            with self.assertRaises(ValueError):
+                driver.confirm_admission(record)
+        record.update(writes_may_have_started=True, writer_admission=app)
+        with mock.patch.multiple(stage, command=lambda *_: driver.source.encode(),
+                protected=lambda path, **_mode: path, filesystem_evidence=lambda _path: {}):
+            self.assertEqual(driver.start_writers(record)["revision"], "0031")
+        driver.activate_ops.assert_called_once_with(driver.ops)
+        self.assertEqual(driver.dc.call_args.args,
+            (driver.ops, "up", "-d", "--wait", "--no-build", "--no-deps", *stage.WRITERS))
+
+    def test_ops_switch_preserves_previous_release_after_interruption(self):
+        shell = (HERE.parent / "deploy-entrypoint.sh").read_text()
+        python = shell.split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+        tree = ast.parse(python)
+        activate = next(node for node in tree.body
+                        if isinstance(node, ast.FunctionDef) and node.name == "activate_ops")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            original, release = (root / "releases" / name for name in ("original", "selected"))
+            original.mkdir(parents=True)
+            release.mkdir()
+            pointer = root / "current"
+            pointer.symlink_to(original)
+            (root / "current.tmp").symlink_to(original)
+            orphan = root / ".activate-orphan"
+            orphan.mkdir()
+            (orphan / "current").symlink_to(original)
+            verify = mock.Mock()
+            os_module = mock.Mock(wraps=sys.modules["os"])
+            os_module.O_DIRECTORY = sys.modules["os"].O_DIRECTORY
+            namespace = {"verify": verify, "tempfile": tempfile, "Path": Path, "os": os_module}
+            exec(compile(ast.Module(body=[activate], type_ignores=[]), "deploy-entrypoint.sh", "exec"), namespace)
+            os_module.replace.side_effect = OSError("interrupted before pointer replacement")
+            with self.assertRaises(OSError):
+                namespace["activate_ops"](release)
+            self.assertEqual(pointer.readlink(), original)
+            os_module.replace.side_effect = None
+            namespace["activate_ops"](release)
+            namespace["activate_ops"](release)
+            self.assertEqual(pointer.readlink(), release)
+            self.assertEqual((orphan / "current").readlink(), original)
+            self.assertTrue(original.is_dir())
+
     def test_original_manifest_read_uses_refreshed_inventory_and_verified_bytes(self):
         stage = bond_stage()
         driver = stage.ProductionCutover.__new__(stage.ProductionCutover)

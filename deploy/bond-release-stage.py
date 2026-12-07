@@ -531,12 +531,14 @@ def supervise(driver, record):
             require(not record["steps"])
             for name in ("prepare", "fence", "verify_original", "copy_original", "migrate", "admit"):
                 perform(name)
-            record["writes_may_have_started"] = True
             driver.assert_lock()
+            record["writer_admission"] = driver.confirm_admission(record)
+            record["writes_may_have_started"] = True
             driver.save(record)
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             driver.assert_lock()
-            driver.recover_original(record)
+            if not record["writes_may_have_started"]:
+                driver.recover_original(record)
             raise
 
     for name in ("start_writers", "verify_serving", "select_recovery"):
@@ -890,10 +892,7 @@ class ProductionCutover:
         packet_report = check_packets(self.runtime, self.packets)
         self.dc(self.ops, "run", "--rm", "--no-deps", "-T", "--entrypoint", "python", "migrate",
                 "-c", PUBLISH_COMMAND, data=encode(self.packets), images=self.new_images)
-        app = decode(self.dc(self.ops, "run", "--rm", "--no-deps", "-T", "--entrypoint", "python",
-                             "backend", "-m", "app.tasks.bond_release_status", "check-admitted",
-                             images=self.new_images))
-        require(app["revision"] == "0031" and same_inputs(admission_evidence(app), packet_report))
+        require(same_inputs(self.app_admission(), packet_report))
         scheduler = decode(self.dc(self.ops, "run", "--rm", "--no-deps", "-T", "--entrypoint", "python",
                                    "scheduler", "-m", "app.tasks.bond_release_status", "check-scheduler",
                                    "--prestart", images=self.new_images))
@@ -905,9 +904,27 @@ class ProductionCutover:
         require(dividend == record["steps"]["prepare"]["original_dividend"] | {"revision": "0031"})
         return {"issues": packet_report, "scheduler": scheduler, "verified_epoch": int(time.time())}
 
+    def app_admission(self):
+        app = decode(self.dc(self.ops, "run", "--rm", "--no-deps", "-T", "--entrypoint", "python",
+                             "backend", "-m", "app.tasks.bond_release_status", "check-admitted",
+                             images=self.new_images))
+        require(app["revision"] == "0031")
+        return admission_evidence(app)
+
+    def confirm_admission(self, record):
+        self.writers_stopped()
+        self.candidate_readback(record)
+        packets = check_packets(self.runtime, self.packets)
+        app = self.app_admission()
+        require(same_inputs(packets, record["steps"]["admit"]["issues"]) and app == packets)
+        now = datetime.now(timezone.utc)
+        require(all(offset_datetime(issue["expires_at"]) > now for issue in app.values()))
+        return app
+
     def resume(self, record):
         steps = record["steps"]
         require({"prepare", "fence", "verify_original", "copy_original", "migrate", "admit"} <= steps.keys())
+        require(same_inputs(record["writer_admission"], steps["admit"]["issues"]))
         self.ops = OPS / "releases" / steps["prepare"]["ops_sha256"]
         self.runtime = steps["prepare"]["runtime"]
         verify_ops(self.ops, self.source)
@@ -927,9 +944,8 @@ class ProductionCutover:
                               images=self.new_images).decode().splitlines()) & set(WRITERS)
         for service in running:
             require(inspect_service(service)["Image"] == self.runtime)
-        if not (running or "start_writers" in record["steps"]):
-            require(min(offset_datetime(issue["expires_at"]) for issue in
-                        record["steps"]["admit"]["issues"].values()) > datetime.now(timezone.utc))
+        # After the writer boundary the selected ledger is authoritative.
+        # Admission is checked by the serving app for each order.
         git = ["/usr/bin/git", "-C", APP]
         current = command([*git, "rev-parse", "HEAD"]).decode().strip()
         require(current in (ORIGINAL_SOURCE, self.source))

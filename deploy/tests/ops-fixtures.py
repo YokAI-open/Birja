@@ -587,8 +587,7 @@ class BondRecoveryCampaign:
                   "-v", f"{helpers}:/run/birja-inputs/bond_payment_fixtures.py:ro"]
         prepared = json.loads(self.runtime(
             self.image["id"], "birja_migrator", "-", data=BOND_ADMISSION_PUBLISH.encode(), mounts=mounts))
-        admitted = json.loads(self.runtime(
-            self.image["id"], "birja_app", "-", data=BOND_ADMISSION_CHECK.encode(), mounts=mounts))
+        admitted = self.read_admitted_bonds()
         assert prepared == admitted and len(admitted) == 2
         prestart = json.loads(self.runtime(
             self.image["id"], "birja_scheduler", "-m", "app.tasks.bond_release_status",
@@ -596,6 +595,16 @@ class BondRecoveryCampaign:
         assert (prestart["status"], prestart["mode"], prestart["revision"]) == ("ready", "prestart", "0031")
         assert prestart["daily_capture_enabled"] is True
         return {"app_admission": admitted, "scheduler_prestart": prestart}
+
+    def read_admitted_bonds(self):
+        return json.loads(self.runtime(
+            self.image["id"], "birja_app", "-", data=BOND_ADMISSION_CHECK.encode()))
+
+    def confirm_admission(self, record):
+        self.verify_route()
+        admitted = self.read_admitted_bonds()
+        assert admitted == record["steps"]["admit"]["app_admission"]
+        return admitted
 
     def binding(self, postgres, redis, network):
         return dict(version=1, fixture_id=self.fixture_id, network=network, postgres=postgres, redis=redis,
