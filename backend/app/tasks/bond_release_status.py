@@ -3,6 +3,10 @@
 import argparse
 import asyncio
 import json
+import logging
+import os
+import stat
+import tempfile
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
@@ -10,12 +14,13 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 
+from pydantic import AwareDatetime, BaseModel, ConfigDict
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, create_async_engine
 
-from app.core.config import get_settings
+from app.core.config import SchedulerSettings, get_scheduler_settings, get_settings
 from app.db.connection import DatabaseSettings, database_connect_args
 from app.db.schema_contract import SchemaAdmissionError, require_schema
 from app.services.bond_authority import (
@@ -36,10 +41,15 @@ from app.services.bond_payment_rules import (
     schedule_fingerprint,
 )
 from app.services.bond_qualification import BondRefused, Cohort, Qualification
+from app.tasks.bond_payments import BondPaymentProgress
 from app.tasks.bond_qualification import read_evidence_json
 
 _REQUIRED_ISSUES = tuple(REGISTERED_BONDS)
 _CHECK_TIMEOUT_SECONDS = 12
+BOND_CYCLE_MARKER = Path("/tmp/birja-bond-settlement-cycle.json")  # noqa: S108 - container-local
+_MARKER_MAX_BYTES = 4096
+_MARKER_MAX_AGE = timedelta(seconds=150)
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -58,6 +68,16 @@ class BondIssueStatus:
     clean_per_100: str | None = None
     next_open_at: datetime | None = None
     expires_at: datetime | None = None
+
+
+class BondCycleMarker(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    version: Literal[1] = 1
+    process: str
+    completed_at: AwareDatetime
+    capture_enabled: bool
+    progress: BondPaymentProgress
 
 
 def _digest(payload: dict[str, object]) -> str:
@@ -218,7 +238,12 @@ async def _read_admitted_schema(conn: AsyncConnection, role: str) -> str:
     correct_role, tls = (
         await conn.execute(
             text("""
-                SELECT session_user = :role AND current_user = :role,
+                SELECT session_user = :role AND current_user = :role AND EXISTS (
+                           SELECT 1 FROM pg_catalog.pg_roles
+                           WHERE rolname = current_user AND rolcanlogin
+                             AND NOT (rolsuper OR rolcreaterole OR rolcreatedb
+                                      OR rolreplication OR rolbypassrls)
+                       ),
                        EXISTS (SELECT 1 FROM pg_catalog.pg_stat_ssl
                                WHERE pid = pg_backend_pid() AND ssl)
             """),
@@ -241,6 +266,114 @@ async def _admitted_command() -> dict[str, object]:
             async with AsyncSession(conn) as db:
                 results = await check_admitted(db, as_of=as_of)
         return _issue_report(results, as_of, revision=revision)
+    finally:
+        await engine.dispose()
+
+
+def _process_identity(pid: int) -> str:
+    proc = Path("/proc") / str(pid)
+    namespace = os.readlink(proc / "ns/pid")
+    # Field 22 is the kernel start time. The executable name may contain spaces.
+    start = (proc / "stat").read_text().rpartition(") ")[2].split()[19]
+    return f"{namespace}/{pid}/{start}"
+
+
+def record_bond_cycle(settings: SchedulerSettings, progress: BondPaymentProgress) -> None:
+    """Keep the most recent completed settlement outcome in this scheduler container."""
+    if settings.env != "prod":
+        return
+    temporary = None
+    try:
+        marker = BondCycleMarker(
+            process=_process_identity(os.getpid()),
+            completed_at=datetime.now(UTC),
+            capture_enabled=settings.portfolio_daily_capture_enabled,
+            progress=progress,
+        )
+        with tempfile.NamedTemporaryFile(dir=BOND_CYCLE_MARKER.parent, delete=False) as output:
+            temporary = Path(output.name)
+            output.write(marker.model_dump_json().encode())
+        temporary.replace(BOND_CYCLE_MARKER)
+    except OSError, ValueError, IndexError:
+        logger.warning("bond settlement cycle evidence unavailable")
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("bond settlement temporary evidence cleanup failed")
+
+
+def _read_cycle_marker(
+    *, as_of: datetime, capture_enabled: bool
+) -> tuple[str, BondCycleMarker | None]:
+    try:
+        # A scheduler exec shares the PID namespace and service user with PID 1.
+        descriptor = os.open(BOND_CYCLE_MARKER, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as stream:
+            metadata = os.fstat(stream.fileno())
+            if (
+                not stat.S_ISREG(metadata.st_mode)
+                or metadata.st_uid != os.geteuid()
+                or stat.S_IMODE(metadata.st_mode) != 0o600
+                or metadata.st_size > _MARKER_MAX_BYTES
+            ):
+                return "cycle_invalid", None
+            marker = BondCycleMarker.model_validate_json(stream.read(_MARKER_MAX_BYTES))
+        process = _process_identity(1)
+    except FileNotFoundError:
+        return "cycle_missing", None
+    except OSError, ValueError, IndexError:
+        return "cycle_invalid", None
+    if marker.process != process:
+        return "cycle_runtime_mismatch", None
+    if marker.capture_enabled != capture_enabled:
+        return "cycle_configuration_mismatch", None
+    if not timedelta(0) <= as_of - marker.completed_at < _MARKER_MAX_AGE:
+        return "cycle_stale", None
+    progress = marker.progress
+    if progress.status == "unavailable":
+        return "cycle_unavailable", marker
+    if progress.status == "source_error" or progress.retried:
+        return "cycle_error", marker
+    if progress.refused:
+        return "cycle_refused", marker
+    return "cycle_completed", marker
+
+
+async def _scheduler_command(*, prestart: bool) -> dict[str, object]:
+    settings = get_scheduler_settings()
+    engine = _runtime_engine(settings, "birja_scheduler")
+    try:
+        async with asyncio.timeout(_CHECK_TIMEOUT_SECONDS), engine.begin() as conn:
+            revision = await _read_admitted_schema(conn, "birja_scheduler")
+            due, as_of = (
+                await conn.execute(
+                    text("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM public.bond_payment_candidates(NULL, NULL, NULL, 1)
+                        ), clock_timestamp()
+                    """)
+                )
+            ).one()
+        capture_enabled = settings.portfolio_daily_capture_enabled
+        reason, marker = (
+            ("prestart_checks_passed", None)
+            if prestart
+            else _read_cycle_marker(as_of=as_of, capture_enabled=capture_enabled)
+        )
+        return {
+            "status": "ready"
+            if reason in {"prestart_checks_passed", "cycle_completed"}
+            else ("refused"),
+            "reason": reason,
+            "revision": revision,
+            "checked_at": as_of,
+            "mode": "prestart" if prestart else "serving",
+            "daily_capture_enabled": capture_enabled,
+            "queue": "due" if due else "empty",
+            "cycle_completed_at": marker.completed_at if marker else None,
+            "cycle": asdict(marker.progress) if marker else None,
+        }
     finally:
         await engine.dispose()
 
@@ -287,13 +420,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         packets.add_argument(f"--{category}-quote", type=Path, required=True)
         packets.add_argument(f"--{category}-contract", type=Path, required=True)
     commands.add_parser("check-admitted", help="Check installed inputs using the app role")
+    scheduler = commands.add_parser("check-scheduler", help="Check the restricted bond scheduler")
+    scheduler.add_argument(
+        "--prestart",
+        action="store_true",
+        help="Verify staged authority before the scheduler starts",
+    )
     args = parser.parse_args(argv)
     try:
-        result = (
-            _packet_command(args)
-            if args.command == "check-packets"
-            else asyncio.run(_admitted_command())
-        )
+        if args.command == "check-packets":
+            result = _packet_command(args)
+        elif args.command == "check-admitted":
+            result = asyncio.run(_admitted_command())
+        else:
+            result = asyncio.run(_scheduler_command(prestart=args.prestart))
     except (BondRefused, SchemaAdmissionError) as exc:
         result = {"status": "refused", "reason": exc.reason}
     except OSError, ValueError, SQLAlchemyError, TimeoutError:

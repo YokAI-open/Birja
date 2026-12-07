@@ -495,6 +495,7 @@ async def amain(stop: asyncio.Event | None = None) -> None:
 
             background_checks.append((history_cycle, HISTORY_CHECK_INTERVAL_SECONDS))
         from app.tasks.bond_payments import BondPaymentCursor, run_bond_payment_cycle
+        from app.tasks.bond_release_status import record_bond_cycle
         from app.tasks.portfolio_daily_values import (
             CHECK_INTERVAL_SECONDS,
             DailyValueCursor,
@@ -511,6 +512,7 @@ async def amain(stop: asyncio.Event | None = None) -> None:
 
         async def settlement_cycle() -> CycleResult:
             payments = await run_bond_payment_cycle(engine, payment_cursor)
+            await asyncio.to_thread(record_bond_cycle, settings, payments)
             daily = CycleResult("ok")
             if capture_daily:
                 daily = await run_portfolio_daily_capture(

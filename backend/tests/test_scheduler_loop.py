@@ -518,8 +518,8 @@ async def test_amain_admits_private_daily_cycle_only_on_supported_schema(
 
     def record_cycle(settings, progress):
         assert settings is config
-        expected = "source_error" if mode == "disabled" else (
-            "ok" if mode == "0031" else "unavailable"
+        expected = (
+            "source_error" if mode == "disabled" else ("ok" if mode == "0031" else "unavailable")
         )
         assert progress.status == expected
         calls.append("payment_status")

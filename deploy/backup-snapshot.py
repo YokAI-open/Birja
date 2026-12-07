@@ -1390,8 +1390,8 @@ BOND_SOURCE_SHA256 = {
     'backend/app/tasks/bond_payments.py': '3520e72c8e9ee1fefe947f5c3a12882013ff619c305d7dc39846a842976135f8',
     'backend/app/tasks/bond_publish.py': 'f8b7b2b3000e370ee6d05876b38c9edcdf4a48135a315231227731e5d99c47c1',
     'backend/app/tasks/bond_qualification.py': 'e691bb94b0e77f0093e2efc71d796b50141154f3023097d70092c383fdc4421d',
-    'backend/app/tasks/bond_release_status.py': 'd5a0e0cfff563d7544bd83a5b416745c6af52100ef4adfce944ef9e594b9a417',
-    'backend/app/tasks/scheduler.py': '3ab2919b896642b3b743591a80a2f0ea8092b0c0bc79e71acf1ec83dcdcbcc74',
+    'backend/app/tasks/bond_release_status.py': '71c7ee01fe1924add52929c814fad361d1a1a0aaf62f54d1f8cecb09f57cdd3a',
+    'backend/app/tasks/scheduler.py': 'f9e59bc741cec785a820b3c686b4b2b79b8eb4138f08365ff414fc066d7d47e0',
     'backend/app/tasks/stock_dividend_activation.py': '280df98520edb3c0bf8adba631dd087c6bc422de01fa747826bda32cb9756ef5',
     'deploy/db/bootstrap-roles.sql': 'f20ec71ba5d1774ee3d966d8027c3f92b7d051b14bad491e0ca5856a6cab4d76',
 }
