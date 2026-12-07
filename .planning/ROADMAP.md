@@ -167,7 +167,39 @@ check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
 3. An automated preflight on the actual production target applies the same acceptance rules as release CI. Before rollout it records the effective admission configuration, usable qualified terms and current price inputs for both categories, and runtime readiness. Failed checks prevent rollout.
 4. The serving production release reports scheduler readiness. A real-source simulated buy and sell of a qualified Treasury and a qualified corporate bond each reconcile to the recorded price basis, owned cash, position and History. Any first naturally due production coupon can be recorded when it occurs, alongside the isolated due-date results.
 
-**Plans**: TBD
+**Plans**: 9 plans
+
+**Wave 1**
+
+- [ ] [31-01-PLAN.md](phases/31-verify-recovery-and-production-trading/31-01-PLAN.md) — Define the exact 0031 snapshot and retained ledger inventory.
+- [ ] [31-02-PLAN.md](phases/31-verify-recovery-and-production-trading/31-02-PLAN.md) — Verify shared order admission and the bond scheduler's own readiness.
+
+**Wave 2** *(after the corresponding Wave 1 plans)*
+
+- [ ] [31-03-PLAN.md](phases/31-verify-recovery-and-production-trading/31-03-PLAN.md) — Seal the 0031 recovery package while retaining exact 0029 authority.
+- [ ] [31-04-PLAN.md](phases/31-verify-recovery-and-production-trading/31-04-PLAN.md) — Prove both bond categories and due cash with the production-shaped isolated runtime.
+
+**Wave 3** *(after Wave 2)*
+
+- [ ] [31-05-PLAN.md](phases/31-verify-recovery-and-production-trading/31-05-PLAN.md) — Implement and test the locked rollout, candidate copy and recovery activation.
+
+**Wave 4** *(after the protected rollout path)*
+
+- [ ] [31-06-PLAN.md](phases/31-verify-recovery-and-production-trading/31-06-PLAN.md) — Qualify the same recovery archive in the required release workflow.
+
+**Wave 5** *(after the source-bound local campaign)*
+
+- [ ] [31-07-PLAN.md](phases/31-verify-recovery-and-production-trading/31-07-PLAN.md) — Publish through approved GitHub gates and verify the exact main artifact.
+
+**Wave 6** *(after hosted main CI and authorization)*
+
+- [ ] [31-08-PLAN.md](phases/31-verify-recovery-and-production-trading/31-08-PLAN.md) — Qualify real source inputs and execute the protected VDS rollout and restore.
+
+**Wave 7** *(after the verified serving release)*
+
+- [ ] [31-09-PLAN.md](phases/31-verify-recovery-and-production-trading/31-09-PLAN.md) — Reconcile four real-source simulated fills and verify daily readiness and renewal.
+
+[Context](phases/31-verify-recovery-and-production-trading/31-CONTEXT.md) · [Research](phases/31-verify-recovery-and-production-trading/31-RESEARCH.md) · [Validation strategy](phases/31-verify-recovery-and-production-trading/31-VALIDATION.md)
 
 ## Progress
 
@@ -176,7 +208,7 @@ check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
 | 28. Qualify bond sources and prices | 2/2 | Complete    | 2026-12-06 |
 | 29. Trade bonds in existing portfolios | 8/8 | Complete    | 2026-12-07 |
 | 30. Settle coupons and redemption | 10/10 | Complete    | 2026-12-07 |
-| 31. Verify recovery and production trading | 0/TBD | Not started | — |
+| 31. Verify recovery and production trading | 0/9 | Ready to execute | — |
 
 The roadmap is approved. All 20 v1.7 requirements map once
 in [REQUIREMENTS.md](REQUIREMENTS.md). Phases 29 and 30 use

@@ -17,24 +17,24 @@ around the existing bond runtime.
 
 ### Recovery and release scope
 
-- D-01: Preserve the populated 0029 ledger through 0030 and 0031. Verify
+- **D-01:** Preserve the populated 0029 ledger through 0030 and 0031. Verify
   encrypted restore of retained data and new bond facts, and replay both
   a fill and a payment without a second financial effect.
-- D-02: Keep release CI required. Exercise the exact candidate with
+- **D-02:** Keep release CI required. Exercise the exact candidate with
   production-shaped roles and admission, both simulated round trips,
   refusals and controlled coupon and principal posting. Apply the same
   admission rules to the actual rollout configuration and verified
   source inputs before financial writers start.
-- D-03: Verify a real-source simulated buy and sell in each category
+- **D-03:** Verify a real-source simulated buy and sell in each category
   against the serving release, existing owned portfolio, exact price
   evidence, cash, face and History. Verify the running scheduler.
   Record a naturally due production coupon when eligible and use the
   isolated due-date proof for coupon and principal acceptance.
-- D-04: Keep free, reviewed Treasury and high-grade corporate price
+- **D-04:** Keep free, reviewed Treasury and high-grade corporate price
   inputs, the existing virtual USD portfolios and labelled model prices.
   Keep actual input readiness distinct from synthetic proof. Expired
   or unresolved terms and prices keep the affected orders disabled.
-- D-05: Reuse the project's retained source, selected datastores, private
+- **D-05:** Reuse the project's retained source, selected datastores, private
   operation lock and exact recovery practices. Preserve current stock,
   crypto and dividend behavior. Follow the existing authorization
   rules for publishing, merging and production changes.
