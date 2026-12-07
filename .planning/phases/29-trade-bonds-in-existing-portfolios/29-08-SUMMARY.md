@@ -34,7 +34,7 @@ key-decisions:
   - "Use the existing disposable browser wrapper and report the restricted PostgreSQL proof alongside it."
   - "Record measured 1280-to-640 CSS-pixel reflow and the native browser zoom limitation."
 requirements-completed: [BOND-03, BOND-04, BOND-05, BOND-06, BOND-07, BOND-08, BOND-09, BOND-10, BOND-11]
-duration: 23 min
+duration: 25 min
 completed: 2026-12-07
 ---
 
@@ -66,8 +66,13 @@ the original receipt after losing the server's confirmation response.
   corporate buy/sell through the ordinary selected-portfolio paths, current
   fixture input publication, invalid-lot rejection, closed and expired state,
   exact repricing rejection and post-commit response-loss recovery. The
-  read-only sibling, legacy Portfolio and History paths, and BTC/AAPL discovery
-  stayed usable. The runner verified cleanup of its disposable resources.
+  sibling balance stayed unchanged, and the legacy Portfolio and History paths
+  and BTC/AAPL discovery stayed usable. The runner verified cleanup of its
+  disposable resources.
+- `python3 deploy/tests/run-stock-browser.py --suite catalog` passed all eight
+  adjacent Chromium tests on 0030, including a catalog stock buy and sell,
+  repricing, replay, and dividend/split behavior. Its local log is
+  `/tmp/birja-phase09-browser-l7qvx952/browser-catalog.log`. Cleanup passed.
 - The three measured widths passed without horizontal overflow, and the
   receipt heading received focus after keyboard activation and recovery.
   Native browser zoom remains unverified. Exact commands, values, runtime
