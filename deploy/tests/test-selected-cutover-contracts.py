@@ -157,6 +157,87 @@ class BondSupervisorContracts(unittest.TestCase):
 
 
 class BondHostContracts(unittest.TestCase):
+    def test_prefence_identity_allows_original_recovery_after_partial_stop_or_failed_backup(self):
+        for failure in ("stop", "backup"):
+            with self.subTest(failure=failure):
+                self.check_original_recovery(failure)
+
+    def check_original_recovery(self, failure):
+        stage = bond_stage()
+        request = BondPreflightContracts().request()
+        driver = stage.ProductionCutover.__new__(stage.ProductionCutover)
+        driver.request = request
+        driver.binding = {"volumes": request["volumes"]}
+        old = copy.deepcopy(driver.binding)
+        for pair in old["volumes"].values():
+            pair["candidate"] = pair["original"]
+        driver.original_ops = Path("/fixture/ops/original")
+        driver.original_recovery = Path("/fixture/recovery/original")
+        driver.old_images = Path("/fixture/images.json")
+        driver.runtime = "unused-fixture-runtime"
+        driver.packets = {}
+        driver.assert_lock = mock.Mock()
+        driver.save = mock.Mock()
+        posture = {"backend": {"PRICE_SOURCE": "kraken"}, "scheduler": {}}
+        images = {"backend": "sha256:" + "a" * 64, "scheduler": "sha256:" + "b" * 64}
+        binding_module = mock.Mock()
+        binding_module.read_bindings.return_value = old
+        binding_module.overlay_value.return_value = {"volumes": stage.binding_overlay(old)}
+        driver.backup = mock.Mock()
+        driver.backup.config_digest.return_value = "fixture-config"
+        driver.canonical_original = mock.Mock(return_value={"revision": "0029"})
+        driver.recover_snapshot = mock.Mock(side_effect=OSError("backup does not complete"))
+        driver.prepare = mock.Mock(return_value={"original_binding": old, "issues": {},
+            "posture_sha256": stage.hash_json(posture), "original_config_sha256": "fixture-config"})
+        driver.mounted_datastores = mock.Mock(return_value={
+            name: (pair["candidate"]["name"], "fixture-" + name, True)
+            for name, pair in old["volumes"].items()})
+        record = {"steps": {}, "writes_may_have_started": False}
+        running = dict.fromkeys(stage.WRITERS, True)
+        journal = {}
+        driver.save.side_effect = lambda value: journal.update(copy.deepcopy(value))
+
+        def dc(ops, action, *options, **kwargs):
+            self.assertEqual(ops, driver.original_ops)
+            self.assertEqual(journal["fence_intent"]["writer_images"], images)
+            if action == "stop":
+                running["backend"] = False
+                if failure == "stop":
+                    raise OSError("stop interrupted between writers")
+                running["scheduler"] = False
+            else:
+                self.assertIn("--no-deps", options)
+                self.assertEqual(kwargs["images"], driver.old_images)
+                self.assertTrue(journal["original_writers_reopen_pending"])
+                running.update(dict.fromkeys(running, True))
+
+        def inspect(service, *, running: bool | None = True):
+            state = writer_running[service]
+            self.assertTrue(running is None or state is running)
+            return {"Image": images[service]}
+
+        writer_running = running
+        driver.dc = mock.Mock(side_effect=dc)
+        with mock.patch.multiple(stage,
+                check_packets=lambda *_: {}, same_inputs=lambda *_: True,
+                original_serving=mock.Mock(return_value=(old, {}, posture, images, {})),
+                current_release=lambda base: driver.original_ops if base == stage.OPS else driver.original_recovery,
+                verify_ops=mock.Mock(), verify_recovery=mock.Mock(), load_module=lambda *_: binding_module,
+                container_ids=lambda name: [name], inspect_service=inspect,
+                read_record=lambda path: {"services": {name: {"image": image, "pull_policy": "never"}
+                    for name, image in images.items()}} if path == driver.old_images
+                    else binding_module.overlay_value(old)):
+            with self.assertRaises(OSError):
+                stage.supervise(driver, record)
+            self.assertTrue(journal["original_reopened"])
+            self.assertTrue(all(running.values()))
+            self.assertNotIn("verify_original", record["steps"])
+            self.assertFalse(record["writes_may_have_started"])
+            with self.assertRaises(ValueError):
+                stage.supervise(driver, copy.deepcopy(journal))
+            self.assertTrue(all(running.values()))
+            self.assertEqual(driver.prepare.call_count, 1)
+
     def test_partial_binding_selection_replays_to_renderable_compose_overlay(self):
         stage = bond_stage()
         request = BondPreflightContracts().request()

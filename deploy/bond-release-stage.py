@@ -742,6 +742,20 @@ class ProductionCutover:
     def fence(self, record):
         require(same_inputs(check_packets(self.runtime, self.packets), record["steps"]["prepare"]["issues"]))
         epoch = int(time.time())
+        prepared = record["steps"]["prepare"]
+        binding, _, posture, writer_images, _ = original_serving(self.request, self.original_ops)
+        require(binding == prepared["original_binding"] and hash_json(posture) == prepared["posture_sha256"])
+        mounts = self.mounted_datastores(record)
+        require(set(mounts) == DATASTORES.keys() and all(
+            running and name == binding["volumes"][logical]["candidate"]["name"]
+            for logical, (name, _, running) in mounts.items()))
+        require(current_release(OPS) == self.original_ops and current_release(RECOVERY) == self.original_recovery)
+        record["fence_intent"] = {
+            "stopped_epoch": epoch, "writer_images": writer_images,
+            "datastore_ids": {logical: container for logical, (_, container, _) in mounts.items()},
+            "ops": self.original_ops.name, "recovery": self.original_recovery.name,
+        }
+        self.save(record)
         self.dc(self.original_ops, "stop", *WRITERS)
         self.writers_stopped()
         return {"stopped_epoch": epoch}
@@ -792,7 +806,10 @@ class ProductionCutover:
         for service, _ in DATASTORES.values():
             inspect_service(service, running=False)
         paths = selected_paths(self.request, volumes)
+        record["cold_originals"] = {name: filesystem_evidence(pair[0]) for name, pair in paths.items()}
+        self.save(record)
         copy = cold_copy_pair(paths, original.images()["postgres"])
+        require(copy == record["cold_originals"])
         require(volumes == original.inspect_volumes(self.binding))
         self.select_binding(record, self.binding)
         successor = load_module("successor_bindings", self.ops / "deploy/datastore-bindings.py")
@@ -960,27 +977,59 @@ class ProductionCutover:
                 "activated_epoch": int(time.time())}
 
     def recover_original(self, record):
-        # A partial prewriter operation needs fresh review and empty candidates.
-        # Reopen only when the exact original was independently restored first.
-        steps = record["steps"]
-        if not ("prepare" in steps and "verify_original" in steps):
+        require(record["writes_may_have_started"] is False)
+        if "fence_intent" not in record:
             return
-        require(record["writes_may_have_started"] is False and current_release(OPS) == self.original_ops)
-        require(current_release(RECOVERY) == self.original_recovery)
-        self.writers_stopped()
+        prepared = record["steps"]["prepare"]
+        intent = record["fence_intent"]
+        require(current_release(OPS) == self.original_ops and self.original_ops.name == intent["ops"])
+        require(current_release(RECOVERY) == self.original_recovery
+                and self.original_recovery.name == intent["recovery"])
+        verify_ops(self.original_ops, ORIGINAL_SOURCE)
+        verify_recovery(self.original_recovery, version=9)
+        module = load_module("frozen_bindings", self.original_ops / "deploy/datastore-bindings.py")
+        volumes = module.inspect_volumes(self.binding)
+        old_binding = prepared["original_binding"]
+        mounts = self.mounted_datastores(record)
+        for writer, image in intent["writer_images"].items():
+            if container_ids(writer):
+                require(inspect_service(writer, running=None)["Image"] == image)
+        require(read_record(self.old_images) == {"services": {name: {"image": image, "pull_policy": "never"}
+                for name, image in intent["writer_images"].items()}})
+        restarted = record.get("original_datastore_restart_pending", False)
+        if not restarted and "routing" not in record:
+            require({logical: container for logical, (_, container, _) in mounts.items()}
+                    == intent["datastore_ids"])
+            require(all(name == old_binding["volumes"][logical]["candidate"]["name"]
+                        for logical, (name, _, _) in mounts.items()))
         if "routing" in record:
-            for logical, (volume, container, running) in self.mounted_datastores(record).items():
+            if not restarted:
+                self.writers_stopped()
+            for logical, (volume, container, running) in mounts.items():
                 if running and volume == self.binding["volumes"][logical]["candidate"]["name"]:
+                    self.writers_stopped()
                     command([DOCKER, "stop", container], lock=self.lock, timeout=120)
-            self.select_binding(record, steps["prepare"]["original_binding"])
-        if "copy_original" in steps:
-            module = load_module("frozen_bindings", self.original_ops / "deploy/datastore-bindings.py")
-            paths = selected_paths(self.request, module.inspect_volumes(self.binding))
-            require(all(filesystem_evidence(paths[name][0]) == item
-                        for name, item in steps["copy_original"]["contents"].items()))
-        require(self.backup.config_digest(self.backup.load_config([])) == steps["prepare"]["original_config_sha256"])
-        self.dc(self.original_ops, "up", "-d", "--wait", "--no-build", "postgres", "redis")
-        require(hash_json(self.canonical_original(self.original_ops)) == steps["verify_original"]["canonical_sha256"])
+            self.select_binding(record, old_binding)
+        require(module.read_bindings() == old_binding and read_record(VOLUME_OVERLAY) == module.overlay_value(old_binding))
+        require(self.backup.config_digest(self.backup.load_config([])) == prepared["original_config_sha256"])
+        if not restarted and "cold_originals" in record:
+            paths = selected_paths(self.request, volumes)
+            for name, expected in record["cold_originals"].items():
+                require(filesystem_evidence(paths[name][0]) == expected)
+        if len(mounts) != 2 or any(
+                not running or name != old_binding["volumes"][logical]["candidate"]["name"]
+                for logical, (name, _, running) in mounts.items()):
+            self.writers_stopped()
+            record["original_datastore_restart_pending"] = True
+            self.save(record)
+            self.dc(self.original_ops, "up", "-d", "--wait", "--no-build", "postgres", "redis")
+        module.check_running(old_binding)
+        if not record.get("original_writers_reopen_pending"):
+            verified = record["steps"].get("verify_original")
+            if verified is not None:
+                require(hash_json(self.canonical_original(self.original_ops)) == verified["canonical_sha256"])
+            record["original_writers_reopen_pending"] = True
+            self.save(record)
         self.dc(self.original_ops, "up", "-d", "--wait", "--no-build", "--no-deps", *WRITERS,
                 images=self.old_images)
         original_serving(self.request, self.original_ops)
