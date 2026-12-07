@@ -338,6 +338,8 @@ jobs:
         run: |
           set -Eeuo pipefail
           python3 deploy/tests/test-ci-ops.py
+          python3 deploy/tests/test-bond-snapshot-contracts.py
+          python3 deploy/tests/test-bond-release-fixture-contracts.py
           bash deploy/tests/test-backup.sh
           bash deploy/tests/test-deploy-compatibility.sh
           sudo -- bash deploy/tests/test-rollback-db-security.sh --self-test-retained-install
@@ -369,7 +371,7 @@ jobs:
         with:
           node-version-file: frontend/.nvmrc
       - name: Bounded current-source recovery preflight
-        run: python3 deploy/tests/run-portfolio-validation.py --phase 27 --suite recovery-successor --preflight
+        run: python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --preflight
       - name: Wait for the archived recovery fixture clock window
         timeout-minutes: 126
         run: |
@@ -389,7 +391,7 @@ jobs:
           PY
       - name: Serial real PostgreSQL recovery roles TLS and old-image rollback
         timeout-minutes: 65
-        run: sudo -- python3 deploy/tests/run-portfolio-validation.py --phase 27 --suite recovery-successor
+        run: sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID,GITHUB_SHA,GITHUB_EVENT_NAME -- python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor
       - name: Stage verified recovery tooling
         if: success()
         run: |
@@ -397,16 +399,28 @@ jobs:
           umask 077
           recovery_stage="$RUNNER_TEMP/birja-verified-recovery"
           mkdir "$recovery_stage"
-          recovery_archive=/tmp/birja-backup-test-phase27-proof/recovery.tar.gz
-          verification=$(sudo -- python3 deploy/tests/run-portfolio-validation.py --phase 27 --suite recovery-successor --verify-successor-receipt "$GITHUB_SHA")
+          recovery_archive=/tmp/birja-backup-test-phase31-proof/recovery.tar.gz
+          recovery_source=${recovery_archive%/*}
+          verification=$(sudo -- python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --verify-successor-receipt "$GITHUB_SHA")
           read -r recovery_sha receipt_sha <<< "$verification"
           [[ "$recovery_sha" =~ ^[0-9a-f]{64}$ ]]
           [[ "$receipt_sha" =~ ^[0-9a-f]{64}$ ]]
           sudo -- install -m 600 -o "$(id -u)" -g "$(id -g)" "$recovery_archive" "$recovery_stage/recovery.tar.gz"
-          sudo -- install -m 600 -o "$(id -u)" -g "$(id -g)" "${recovery_archive%/*}/status.json" "$recovery_stage/recovery-receipt.json"
-          printf '%s  recovery.tar.gz\n' "$recovery_sha" > "$recovery_stage/recovery.tar.gz.sha256"
-          (cd "$recovery_stage" && sha256sum --check --strict recovery.tar.gz.sha256)
-          printf '%s  %s\n' "$receipt_sha" "$recovery_stage/recovery-receipt.json" | sha256sum --check --strict
+          for name in status.json bond-evidence.json; do
+            sudo -- install -m 600 -o "$(id -u)" -g "$(id -g)" "$recovery_source/$name" "$recovery_stage/$name"
+            sudo -- cmp -s "$recovery_source/$name" "$recovery_stage/$name"
+          done
+          bindings=$(sudo -- find "$recovery_source" -maxdepth 1 -type f -name '*-image-binding.json' -printf '%f\n')
+          while IFS= read -r name; do
+            [[ "$name" =~ ^[a-z0-9]+-image-binding\.json$ ]]
+            sudo -- install -m 600 -o "$(id -u)" -g "$(id -g)" "$recovery_source/$name" "$recovery_stage/$name"
+            sudo -- cmp -s "$recovery_source/$name" "$recovery_stage/$name"
+          done <<< "$bindings"
+          test -f "$recovery_stage/current0031-image-binding.json"
+          test -f "$recovery_stage/portfolio0029-image-binding.json"
+          printf '%s\n' "$recovery_sha" > "$recovery_stage/recovery.tar.gz.sha256"
+          printf '%s  %s\n' "$recovery_sha" "$recovery_stage/recovery.tar.gz" | sha256sum --check --strict
+          printf '%s  %s\n' "$receipt_sha" "$recovery_stage/status.json" | sha256sum --check --strict
       - name: Upload verified recovery tooling
         if: success()
         uses: actions/upload-artifact@v7
@@ -415,7 +429,9 @@ jobs:
           path: |
             ${{ runner.temp }}/birja-verified-recovery/recovery.tar.gz
             ${{ runner.temp }}/birja-verified-recovery/recovery.tar.gz.sha256
-            ${{ runner.temp }}/birja-verified-recovery/recovery-receipt.json
+            ${{ runner.temp }}/birja-verified-recovery/status.json
+            ${{ runner.temp }}/birja-verified-recovery/bond-evidence.json
+            ${{ runner.temp }}/birja-verified-recovery/*-image-binding.json
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

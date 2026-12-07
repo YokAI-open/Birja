@@ -63,11 +63,14 @@ cd frontend && npm run test -- --coverage   # Vitest
 # Build the pinned datastore images first with a recent Buildx builder.
 bash deploy/datastores/build.sh
 python3 deploy/tests/run-stock-browser.py
-# Serial retained0007–0014 recovery, restricted roles and fresh/upgraded TLS
+# Serial retained and 0031 recovery, restricted roles and fresh/upgraded TLS
 # The modes below are individual diagnostics. Final CI's ops job packages one
 # archive, checks current CORE/unit bytes after each stage, runs image transition,
 # roundtrip(archive), roles(), populated/fresh TLS with authority parity, then
 # rollback with --recovery-bundle pointing at that same checksum-pinned archive.
+python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --preflight
+sudo -- python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor
+sudo -- python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --verify-successor-receipt "$(git rev-parse HEAD)"
 python3 deploy/tests/test-stock-recovery-contracts.py --postgres
 bash deploy/tests/test-db-operations.sh --all
 bash deploy/tests/test-db-operations.sh --image-transition
