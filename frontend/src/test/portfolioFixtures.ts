@@ -72,3 +72,72 @@ export function mixedPortfolio(): Portfolio {
     holdings: [stockHolding()],
   };
 }
+
+export function bondPortfolio() {
+  const issueKey = "northern-trust-4150-2030";
+  const asOf = "2026-11-10T15:00:10Z";
+  return {
+    ...cashPortfolio(),
+    cash: "8000.00",
+    total_value: "10041.50",
+    total_pl: "41.50",
+    total_pl_percent: "0.42",
+    cash_allocation_percent: "79.67",
+    known_value: "10041.50",
+    class_values: { cash: "8000.00", stocks: "0.00", crypto: "0.00", bonds: "2041.50" },
+    class_allocation_percent: { cash: "79.67", stocks: "0.00", crypto: "0.00", bonds: "20.33" },
+    prices_as_of: asOf,
+    holdings: [
+      {
+        symbol: "NTRS 4.150%",
+        name: "Northern Trust 4.150% 2030",
+        is_active: false,
+        asset_class: "bond" as const,
+        coin_id: "39",
+        provider_asset_id: null,
+        stock_mark: null,
+        issue_key: issueKey,
+        bond_mark: {
+          state: "principal_due" as const,
+          reason: null,
+          source_id: "official-issue-terms",
+          source_version: "verified-v2",
+          observed_on: "2026-11-08",
+          valuation_date: "2026-11-10",
+          clean_per_100: null,
+          accrued_per_100: null,
+          dirty_per_100: null,
+        },
+        quantity: "2000.00000000",
+        cost_basis: "2000.00",
+        average_cost: "1.00000000",
+        mid: "1",
+        current_value: "2000.00",
+        unrealized_pl: "0.00",
+        unrealized_pl_percent: "0.00",
+        allocation_percent: "19.92",
+        as_of: asOf,
+        age_seconds: 0,
+        status: "fresh" as const,
+      },
+    ],
+    pending_bond_cash: [
+      {
+        issue_key: issueKey,
+        name: "Northern Trust 4.150% 2030",
+        kind: "coupon" as const,
+        effective_on: "2026-11-10",
+        amount: "41.50",
+        included_in_holding_value: false,
+      },
+      {
+        issue_key: issueKey,
+        name: "Northern Trust 4.150% 2030",
+        kind: "principal" as const,
+        effective_on: "2026-11-10",
+        amount: "2000.00",
+        included_in_holding_value: true,
+      },
+    ],
+  };
+}

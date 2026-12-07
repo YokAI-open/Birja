@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { fetchPortfolio, isPortfolio } from "./portfolio";
-import { cashPortfolio, mixedPortfolio, stockHolding } from "@/test/portfolioFixtures";
+import { bondPortfolio, cashPortfolio, mixedPortfolio, stockHolding } from "@/test/portfolioFixtures";
 afterEach(() => vi.unstubAllGlobals());
 it("accepts exact complete, incomplete and dated mixed snapshots", () => {
   expect(isPortfolio(cashPortfolio())).toBe(true);
@@ -72,6 +72,134 @@ it("counts unvalued bonds alongside visible holdings and accepts zero or legacy 
     expect(isPortfolio({ ...unvalued, unvalued_bond_count: invalid })).toBe(false);
   }
 });
+it("accepts 0031 par, a modeled price at full precision, and a sold-out seller's coupon", () => {
+  const due = bondPortfolio();
+  expect(isPortfolio(due)).toBe(true);
+
+  const price = "100.6601234567890123456789012345678901234567890123456789012345";
+  const modeled = {
+    ...cashPortfolio(),
+    cash: "9899.34",
+    cash_allocation_percent: "98.99",
+    class_values: { ...due.class_values, cash: "9899.34", bonds: "100.66" },
+    class_allocation_percent: { ...due.class_allocation_percent, cash: "98.99", bonds: "1.01" },
+    prices_as_of: due.valued_at,
+    pending_bond_cash: [],
+    holdings: [
+      {
+        ...due.holdings[0],
+        bond_mark: {
+          ...due.holdings[0].bond_mark,
+          state: "modeled",
+          source_id: "treasury_cmt",
+          clean_per_100: "99.1601234567890123456789012345678901234567890123456789012345",
+          accrued_per_100: "1.5",
+          dirty_per_100: price,
+        },
+        quantity: "100.00000000",
+        mid: "1.006601234567890123456789012345678901234567890123456789012345",
+        cost_basis: "100.66",
+        average_cost: "1.00660000",
+        current_value: "100.66",
+        allocation_percent: "1.01",
+      },
+    ],
+  };
+  expect(isPortfolio(modeled)).toBe(true);
+
+  const sold = {
+    ...cashPortfolio(),
+    total_value: "10041.50",
+    known_value: "10041.50",
+    total_pl: "41.50",
+    total_pl_percent: "0.42",
+    cash_allocation_percent: "99.59",
+    class_allocation_percent: { ...due.class_allocation_percent, cash: "99.59", bonds: "0.41" },
+    class_values: { ...due.class_values, cash: "10000.00", bonds: "41.50" },
+    pending_bond_cash: [due.pending_bond_cash[0]],
+  };
+  expect(isPortfolio(sold)).toBe(true);
+});
+
+it("counts a missing bond mark once and keeps separately known coupon cash", () => {
+  const due = bondPortfolio();
+  const unavailable = {
+    ...due,
+    valuation_complete: false,
+    known_value: "8041.50",
+    total_value: null,
+    total_pl: null,
+    total_pl_percent: null,
+    cash_allocation_percent: null,
+    prices_as_of: null,
+    class_values: { ...due.class_values, bonds: null },
+    class_allocation_percent: { cash: null, stocks: null, crypto: null, bonds: null },
+    pending_bond_cash: [due.pending_bond_cash[0]],
+    unvalued_holding_count: 1,
+    unvalued_bond_count: 1,
+    holdings: [
+      {
+        ...due.holdings[0],
+        bond_mark: {
+          state: "unavailable",
+          reason: "observation_expired",
+          source_id: null,
+          source_version: null,
+          observed_on: null,
+          valuation_date: null,
+          clean_per_100: null,
+          accrued_per_100: null,
+          dirty_per_100: null,
+        },
+        mid: null,
+        current_value: null,
+        unrealized_pl: null,
+        unrealized_pl_percent: null,
+        allocation_percent: null,
+        as_of: null,
+        age_seconds: null,
+        status: "unpriced",
+      },
+    ],
+  };
+  expect(isPortfolio(unavailable)).toBe(true);
+  expect(isPortfolio({ ...unavailable, holdings: [] })).toBe(true);
+  expect(isPortfolio({ ...unavailable, unvalued_holding_count: 2 })).toBe(false);
+  expect(isPortfolio({ ...unavailable, unvalued_bond_count: 0 })).toBe(false);
+});
+
+it("rejects partial bond wire shapes and inconsistent pending money or provenance", () => {
+  const due = bondPortfolio();
+  const [coupon, principal] = due.pending_bond_cash;
+  for (const change of [
+    { pending_bond_cash: null },
+    { class_values: cashPortfolio().class_values },
+    { class_allocation_percent: cashPortfolio().class_allocation_percent },
+    { known_value: "12041.50", total_value: "12041.50", total_pl: "2041.50" },
+    { pending_bond_cash: [coupon, principal, coupon] },
+    { pending_bond_cash: [{ ...coupon, issue_key: "Not an issue" }, principal] },
+    { pending_bond_cash: [{ ...coupon, effective_on: "2026-02-30" }, principal] },
+    { pending_bond_cash: [{ ...coupon, amount: 41.5 }, principal] },
+    { pending_bond_cash: [{ ...coupon, amount: "41.501" }, principal] },
+    { pending_bond_cash: [{ ...coupon, included_in_holding_value: true }, principal] },
+    { pending_bond_cash: [coupon, { ...principal, amount: "2001.00" }] },
+    { pending_bond_cash: [coupon, { ...principal, included_in_holding_value: false }] },
+    { pending_bond_cash: [coupon] },
+    { holdings: [{ ...due.holdings[0], issue_key: "other-issue" }] },
+    { holdings: [{ ...due.holdings[0], provider_asset_id: "stock-provider" }] },
+    { holdings: [{ ...due.holdings[0], quantity: "2000.01" }] },
+    {
+      holdings: [
+        {
+          ...due.holdings[0],
+          bond_mark: { ...due.holdings[0].bond_mark, source_version: null },
+        },
+      ],
+    },
+  ])
+    expect(isPortfolio({ ...due, ...change })).toBe(false);
+});
+
 it.each([
   "cash",
   "starting_cash",
