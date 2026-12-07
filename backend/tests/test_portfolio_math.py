@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal as D
 from decimal import localcontext
 
@@ -288,3 +288,38 @@ def test_uncertain_units_cannot_keep_a_supplied_price_or_timestamp():
     assert p.total_value is None and p.known_value == 9796
     assert p.holdings[0].mid is p.holdings[0].as_of is p.holdings[0].average_cost is None
     assert p.holdings[0].cost_basis == 204 and p.class_values.stocks is None
+
+
+def test_due_principal_replaces_face_mark_and_detached_coupon_counts_once():
+    from dataclasses import replace
+
+    from app.services.portfolio_math import PendingBondCash
+
+    bond = replace(
+        position("2000", "1918.15", "1", "NT"),
+        asset_class="bond",
+        coin_id="21",
+    )
+    due = date(2030, 11, 19)
+    coupon = PendingBondCash("northern-2030", "Northern Trust", "coupon", due, D("41.50"))
+    par = PendingBondCash(
+        "northern-2030", "Northern Trust", "principal", due, D("2000.00"), True
+    )
+
+    value = calculate_portfolio(D(8000), D(10000), [bond], pending_bond_cash=(coupon, par))
+    assert value.total_value == value.known_value == D("10041.50")
+    assert value.class_values.bonds == D("2041.50")
+    assert value.class_allocation_percent.bonds == D("20.33")
+    assert value.holdings[0].current_value == D("2000.00")
+    assert value.holdings[0].average_cost == D("0.95907500")
+    assert value.pending_bond_cash == (coupon, par)
+
+    absent = calculate_portfolio(
+        D(8000),
+        D(10000),
+        [replace(bond, mid=None, as_of=None)],
+        pending_bond_cash=(coupon,),
+    )
+    assert absent.known_value == D("8041.50")
+    assert absent.total_value is absent.class_values.bonds is None
+    assert absent.unvalued_holding_count == absent.unvalued_bond_count == 1
