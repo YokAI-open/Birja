@@ -1,9 +1,8 @@
 import json
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.bond_authority import BondInputPacket
 from app.tasks import bond_release_status as release
@@ -92,22 +91,67 @@ def test_packet_requires_exact_issue_standing_and_contract_lineage():
     body = contract.model_copy(update={"terms": revised}).model_dump(mode="json")
     result = release.check_packet(CORPORATE_KEY, quote, reviewed_packet(body), as_of=MONDAY_OPEN)
     assert (result.status, result.reason) == ("refused", "contract_terms_conflict")
+    body = contract.model_dump(mode="json")
+    body["banking_calendar"]["closed_dates"] = [body["terms"]["schedule"][0]["payment_date"]]
+    invalid = release.check_packet(CORPORATE_KEY, quote, reviewed_packet(body), as_of=MONDAY_OPEN)
+    assert (invalid.status, invalid.reason) == ("refused", "payment_schedule_conflict")
 
 
 async def test_active_check_uses_published_version_and_requires_both_issues(bond_publisher):
     quote = bond_packet(TREASURY_KEY)
     published = await publish_fixture(bond_publisher, quote, ARCHIVE_CLOCK)
     async with bond_publisher() as session:
-        assert isinstance(session, AsyncSession)
         first, missing = await release.check_admitted(session, as_of=MONDAY_OPEN)
         assert first.status == "ready" and missing.reason == "issue_not_admitted"
         assert first.version_id == published.version_id and first.input_digest == quote.digest()
         assert first.contract_review_id == published.contract_review_id
-        assert first.contract_digest == release.check_packet(
-            TREASURY_KEY, quote, contract_for_quote(quote), as_of=MONDAY_OPEN
-        ).contract_digest
+        assert (
+            first.contract_digest
+            == release.check_packet(
+                TREASURY_KEY, quote, contract_for_quote(quote), as_of=MONDAY_OPEN
+            ).contract_digest
+        )
     await publish_fixture(bond_publisher, bond_packet(CORPORATE_KEY), ARCHIVE_CLOCK)
     async with bond_publisher() as session:
         treasury, corporate = await release.check_admitted(session, as_of=MONDAY_CLOSE)
     assert treasury.reason == "observation_expired_before_open" and treasury.status == "refused"
     assert corporate.reason == "market_closed" and corporate.status == "ready"
+
+
+def test_packet_cli_reports_both_issues_without_echoing_malformed_files(tmp_path, capsys):
+    quote = bond_packet(TREASURY_KEY)
+    path = tmp_path / "treasury.json"
+    path.write_text(quote.model_dump_json())
+    contract_path = tmp_path / "contract.json"
+    contract_path.write_text(contract_for_quote(quote).model_dump_json())
+    invalid = tmp_path / "bad.json"
+    invalid.write_text('{"private_label": "internal-test-value"}')
+
+    outcome = release.main(
+        [
+            "check-packets",
+            "--treasury-quote",
+            str(path),
+            "--treasury-contract",
+            str(contract_path),
+            "--corporate-quote",
+            str(invalid),
+            "--corporate-contract",
+            str(invalid),
+        ]
+    )
+    response = capsys.readouterr()
+    result = json.loads(response.out)
+    assert outcome == 1 and not response.err
+    assert result["revision"] is None and result["status"] == "refused"
+    assert [item["issue_key"] for item in result["issues"]] == [TREASURY_KEY, CORPORATE_KEY]
+    assert result["issues"][1]["reason"] == "invalid_review_packet"
+    assert "internal-test-value" not in response.out and str(tmp_path) not in response.out
+
+
+def test_app_cli_keeps_dev_database_out_of_release_readback(capsys):
+    assert release.main(["check-admitted"]) == 1
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "refused",
+        "reason": "production_settings_required",
+    }

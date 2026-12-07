@@ -47,6 +47,7 @@ class BondMarketState:
     as_of: datetime
     contract_valid_until: datetime | None = None
     contract_review_id: int | None = None
+    contract_review: BondContractReview | None = None
 
     @property
     def decision(self) -> str:
@@ -218,7 +219,12 @@ def bond_market_state(
         return replace(
             state, qualification=Qualification("contract_terms_conflict"), display_price=None
         )
-    return replace(state, contract_valid_until=review.valid_until, contract_review_id=review.id)
+    return replace(
+        state,
+        contract_valid_until=review.valid_until,
+        contract_review_id=review.id,
+        contract_review=review,
+    )
 
 
 def _current_inputs() -> Select[tuple[BondIssue, BondInputVersion]]:
