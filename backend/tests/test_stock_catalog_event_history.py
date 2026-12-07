@@ -81,9 +81,11 @@ async def test_owned_catalog_fills_keep_original_ticker_after_reuse(
     assert replacement.security_id != binding.catalog_id
     async with _app(engine) as db:
         root = _portfolio(market)
-        first = await list_event_history(db, portfolio=root, limit=1)
+        first = await list_event_history(db, portfolio=root, limit=1, include_bonds=True)
         assert first.next_cursor is not None
-        second = await list_event_history(db, portfolio=root, limit=1, cursor=first.next_cursor)
+        second = await list_event_history(
+            db, portfolio=root, limit=1, cursor=first.next_cursor, include_bonds=True
+        )
         assert second.next_cursor is None
         for event, receipt in zip(first.items + second.items, (sell, buy), strict=True):
             assert isinstance(event, EventTrade)

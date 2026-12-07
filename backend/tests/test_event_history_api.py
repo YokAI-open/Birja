@@ -268,9 +268,8 @@ async def test_mixed_history_actual_paid_held_owner_lineage_and_no_mutation(
 
 
 async def test_mixed_history_openapi_has_no_owner_parameter(running_app):
-    operation = running_app.openapi()["paths"]["/api/v2/portfolios/{portfolio_id}/event-history"][
-        "get"
-    ]
+    schema = running_app.openapi()
+    operation = schema["paths"]["/api/v2/portfolios/{portfolio_id}/event-history"]["get"]
     assert {row["name"] for row in operation["parameters"]} == {
         "portfolio_id",
         "limit",
@@ -281,6 +280,30 @@ async def test_mixed_history_openapi_has_no_owner_parameter(running_app):
     assert operation["responses"]["200"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/EventHistoryPage"
     }
+    item = schema["components"]["schemas"]["EventHistoryPage"]["properties"]["items"]["items"]
+    assert set(item["discriminator"]["mapping"]) == {
+        "trade",
+        "dividend",
+        "dividend_correction",
+        "split",
+        "bond_trade",
+        "coupon",
+        "principal",
+    }
+
+
+async def test_bond_filters_do_not_reenable_legacy_history(auth_client, outbox):
+    await sign_in(auth_client, outbox, unique_email())
+    filters = {"activity": "coupon", "asset": "bond"}
+    legacy = await auth_client.get("/api/v1/history", params=filters)
+    assert legacy.status_code == 409 and legacy.headers["cache-control"] == "no-store"
+    assert legacy.json() == {"detail": {"code": "portfolio_required"}}
+    retired_mixed = await auth_client.get("/api/v1/event-history", params=filters)
+    assert retired_mixed.status_code == 404 and retired_mixed.json() == {"detail": "Not Found"}
+    current = await auth_client.get(
+        await selected_portfolio_path(auth_client, "/event-history"), params=filters
+    )
+    assert current.status_code == 200 and current.json() == {"items": [], "next_cursor": None}
 
 
 async def test_mixed_history_and_portfolio_share_actual_cash_without_recredit(

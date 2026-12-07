@@ -65,7 +65,7 @@ NonnegativeCash = Annotated[Cash, AfterValidator(_nonnegative)]
 Shares = Annotated[Nonnegative, AfterValidator(_whole)]
 Instant = Annotated[str, AfterValidator(_instant)]
 CalendarDate = Annotated[str, AfterValidator(_date)]
-BondPriceValue = Annotated[str, Field(pattern=r"^(?:0|[1-9][0-9]{0,13})(?:\.[0-9]{1,100})?\z")]
+BondPriceValue = Annotated[str, Field(pattern=r"^(?:0|[1-9][0-9]{0,13})(?:\.[0-9]{1,100})?$")]
 
 
 class WireModel(BaseModel):
@@ -277,7 +277,7 @@ class EventDividendCorrection(EventBase):
 
 class EventBondBase(EventBase):
     asset_type: Literal["bond"]
-    issue_key: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}\z")
+    issue_key: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
     effective_on: CalendarDate
     face: Shares
 
