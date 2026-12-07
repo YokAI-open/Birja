@@ -24,6 +24,12 @@ from app.db.portfolio_bootstrap import (
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 SOURCE = {
+    "alembic/versions/0031_bond_payments.py": (
+        "51d99dfda21eba9dfc8c1f3a90287bb087767add764be1848796efa3496910d2"
+    ),
+    "alembic/sql/0031_bond_payments.sql": (
+        "73f25906977a3bd70dd9dd38469d6bf4e1140c5e3bae575a12ec0a3ab9150123"
+    ),
     "alembic/versions/0030_bond_trading.py": (
         "c33ab3e50dca21e5fd6ffc9a17b4136645ba05f334ed06f5742c462a59b340e3"
     ),

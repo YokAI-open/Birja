@@ -132,6 +132,7 @@ _SUCCESSOR_REVISIONS = {
     "0028",
     "0029",
     "0030",
+    "0031",
 }
 
 
@@ -153,18 +154,18 @@ def migration_inventory(revision: str | None) -> tuple[frozenset[str], frozenset
                 "check_stock_terminal_clock()",
             }
         tables = MIGRATION_TABLES | _CLOSURE_TABLES
-        if revision in {"0025", "0026", "0027", "0028", "0029", "0030"}:
+        if revision in {"0025", "0026", "0027", "0028", "0029", "0030", "0031"}:
             tables |= STOCK_CATALOG_TABLES
-        if revision in {"0026", "0027", "0028", "0029", "0030"}:
+        if revision in {"0026", "0027", "0028", "0029", "0030", "0031"}:
             tables |= _CATALOG_FINANCE_TABLES
             functions |= _CATALOG_FINANCE_FUNCTIONS
-        if revision in {"0028", "0029", "0030"}:
+        if revision in {"0028", "0029", "0030", "0031"}:
             tables |= {"portfolio_daily_values"}
             functions |= {
                 "lock_portfolio_daily_value_root(bigint,bigint)",
                 "check_portfolio_daily_value_root()",
             }
-        if revision in {"0029", "0030"}:
+        if revision in {"0029", "0030", "0031"}:
             tables |= {"stock_dividend_launch_policy"}
             functions |= {
                 "bind_stock_dividend_launch(date)",
@@ -173,12 +174,19 @@ def migration_inventory(revision: str | None) -> tuple[frozenset[str], frozenset
                 "stock_dividend_observation(stock_action_revisions,stock_action_state,"
                 "stock_instruments,bigint,jsonb,jsonb,timestampwithtimezone)",
             }
-        if revision == "0030":
+        if revision in {"0030", "0031"}:
             tables |= {"bond_issues", "bond_input_versions", "bond_fill_facts"}
             functions |= {
                 "check_bond_issue_identity()",
                 "reject_bond_evidence_mutation()",
                 "check_bond_fill_integrity()",
+            }
+        if revision == "0031":
+            tables |= {
+                "bond_contract_reviews",
+                "bond_contract_heads",
+                "bond_obligations",
+                "bond_payment_receipts",
             }
         return tables, frozenset(functions)
     if revision is not None and revision not in {f"{n:04}" for n in range(1, 21)}:
@@ -364,6 +372,7 @@ async def ensure_dividend_test_owner() -> None:
                     "stock_status_evidence",
                     "stock_dividend_launch_policy",
                     "bond_fill_facts",
+                    "bond_contract_heads",
                 }
                 expected_sequences = {
                     f"{t}_id_seq" for t in allowed_tables - nonidentity - _CATALOG_FINANCE_TABLES
@@ -465,7 +474,7 @@ async def retained_migration_db(engine: AsyncEngine) -> AsyncIterator[AsyncEngin
         yield engine
     finally:
         await reset_disposable_schema(engine)
-        await asyncio.to_thread(run_test_migration, "head")
+        await asyncio.to_thread(run_test_migration, EXPECTED_HEAD)
         await install_current_test_grants()
 
 

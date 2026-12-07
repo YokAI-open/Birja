@@ -1,5 +1,11 @@
 from app.models.auth import AuthSession, RefreshToken
 from app.models.bond import BondFillFacts, BondInputVersion, BondIssue
+from app.models.bond_payment import (
+    BondContractHead,
+    BondContractReview,
+    BondObligation,
+    BondPaymentReceipt,
+)
 from app.models.corporate_action import (
     StockActionEvent,
     StockActionObservation,
@@ -43,6 +49,10 @@ __all__ = [
     "BondFillFacts",
     "BondInputVersion",
     "BondIssue",
+    "BondContractHead",
+    "BondContractReview",
+    "BondObligation",
+    "BondPaymentReceipt",
     "PortfolioClosureIntent",
     "PortfolioLifecycleClosure",
     "PortfolioCreation",
