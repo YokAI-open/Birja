@@ -138,6 +138,52 @@ replay passed in the same milestone using its authenticated
 `deploy-recovery-v10` archive. The current head's local `0031` logical
 restore proof lives separately in [Plan 04](30-04-SUMMARY.md).
 
+## Final source after code review
+
+The dedicated compiled run passed both Chromium journeys in 50.9 seconds
+at commit `6a4e08361261baa67af2105f5e605ef8dc41ac86`, tree
+`9656f0d325b928afb4acbf186e03e0b255b18708`. The candidate manifest matched
+all 425 source hashes to this Git tree. Its exact running backend image
+passed guarded fresh and upgraded bootstrap. The browser runner removed
+its owned resources after the run.
+
+| Component | Final image SHA-256 |
+| --- | --- |
+| Backend | `b263675edbd9147a4832b7a14ea601841da59ef74e3faffc919ebd2b54c9f260` |
+| Frontend | `f8f4113b065ece0ef432b144e1245149d9dbf5706a01053c7657e26e424e13a8` |
+| Scheduler | `1706daecdcb3efc0d73d4b683054184023ddaf7fe176e92518955649e563baca` |
+| PostgreSQL | `cfa2e71288d77dfaae646f2e34b8f8a3a0bf081118208d3f276e566684f2b13b` |
+| Redis | `0e5c99f2ed80c2011fcfa9a8b46b423c8236af90c4466ca794f2d9add4498cdd` |
+
+The restricted scheduler recorded the same three amounts. Cash rose from
+$7,969.53 to $10,013.47, the corporate holding was retired, and total
+value stayed $10,013.47. Separate principal and coupon receipts both used
+effective date November 23, 2026 and recording time
+`2026-12-07T11:07:37.125211Z`. The restarted scheduler kept the original
+records. The compiled Portfolio and History each measured no horizontal
+overflow at 1280, 640 and 375 CSS pixels. Manual inspection of the
+375px pending Portfolio and 1280px settled History matched the existing
+layout and keyboard focus. The run measured the 200%-width reflow with
+headless Chromium. Native browser zoom remains unverified.
+
+Local evidence is in `/tmp/birja-phase09-browser-38hpbd_i`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| `bond-candidate.json` | `4f1dbd92a61c485f0a710a800f7b5caabfbbd330a9850f232d193828b0108065` |
+| `bond-payment-evidence.json` | `30eb7ab479edf7f3f9e53598d742d28af9cad96a1a94f677afb4864b9b9a2db8` |
+| `bond-browser-evidence.json` | `3397bca0118b77266bc64c428c414ceeb134bff15ed538bb182eda1c9790e140` |
+| `browser-bonds.log` | `12c5d31de154d6a833b44ce479041f5ab95848c9f9bee0c27a907257859d21a6` |
+| `bond-dev-bootstrap.log` | `557a6b3e4d1a4253267c855783d9abf7be47d8dfdbfcd24512df10206e944fac` |
+
+The post-review run passed 139 targeted backend cases and 79 focused client
+cases. All four modified critical modules reached 100% branch coverage
+across 554 statements and 144 branches. The schema migration, ACL,
+frontend runtime code, dependency locks and CI workflow are unchanged
+from the broader evidence above. The 14 browser runner contracts passed
+again. The broader runs and targeted rechecks keep their respective
+source scopes. [Review fixes and independent recheck](30-REVIEW-FIX.md)
+
 ## Phase 31 handoff
 
 Phase 31 owns the successor encrypted restore, required hosted CI and

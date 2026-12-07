@@ -1,9 +1,9 @@
 ---
 phase: 30
 slug: settle-coupons-and-redemption
-status: draft
-nyquist_compliant: false
-wave_0_complete: false
+status: complete
+nyquist_compliant: true
+wave_0_complete: true
 created: 2026-12-07
 ---
 
@@ -44,44 +44,48 @@ datastores. Use the real candidate publication and scheduler paths.
 
 ## Validation sign-off
 
-- [ ] Every task refers to a guarded executable check and its test fixtures.
-- [ ] Ordinary 0031 startup and populated 0030→0031 preserve existing rows and grants.
-- [ ] One exact coupon and principal effect survive retry, concurrency and replay.
-- [ ] Mixed live/daily valuation and old and new History pages reconcile.
-- [ ] Built candidate passes private desktop/mobile and 200%-width or native zoom proof.
+- [x] Every task refers to a guarded executable check and its test fixtures.
+- [x] Ordinary 0031 startup and populated 0030→0031 preserve existing rows and grants.
+- [x] One exact coupon and principal effect survive retry, concurrency and replay.
+- [x] Mixed live/daily valuation and old and new History pages reconcile.
+- [x] Built candidate passes private desktop/mobile and 200%-width or native zoom proof.
 
 ## Task map
 
 Run commands from the repository root unless a command changes directory.
 Backend tests use the locked environment and the existing owned test guard.
 The candidate runner captures the exact runtime image for the real bootstrap
-proof. Pending tracks execution evidence.
+proof. The ten plan summaries record the observed task checks. The
+[candidate record](30-CANDIDATE.md) records the full local corpus and
+the exact post-review build. The [review recheck](30-REVIEW-FIX.md)
+records the 139 backend and 79 client checks after the four fixes.
+The browser evidence uses measured 1280-to-640 CSS pixel reflow.
 
 | Task | Wave | Requirements | Behavior | Automated command | Status |
 |---|---:|---|---|---|---|
-| 30-01-1 | 1 | BOND-12, BOND-13, BOND-14, BOND-15 | Define retained contractual and financial facts | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_payment_schema.py -k 'schema_contract or populated_0030_upgrade'` | ⬜ Pending |
-| 30-01-2 | 1 | BOND-12, BOND-13, BOND-14, BOND-15 | Settle one portfolio and issue using database authority | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_payment_schema.py -k 'eligibility or apply or rounding'` | ⬜ Pending |
-| 30-01-3 | 1 | BOND-12, BOND-13, BOND-14, BOND-15 | Bind and exercise actual 0031 runtime grants | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_payment_schema.py` | ⬜ Pending |
-| 30-02-1 | 2 | BOND-14, BOND-15 | Align ordinary backend revision checks and bootstrap tests | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_migrations.py tests/test_dev_bootstrap.py tests/test_portfolio_migrate.py tests/test_portfolio_schema_admission.py` | ⬜ Pending |
-| 30-02-2 | 2 | BOND-14, BOND-15 | Preserve ordinary accounting and deploy contract assertions | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_portfolio_closure_critical.py tests/test_portfolio_strategy_lifecycle.py tests/test_portfolio_dividends.py tests/test_portfolio_dividend_authority.py tests/test_dividend_authority.py tests/test_portfolio_splits.py tests/test_bond_schema.py` | ⬜ Pending |
-| 30-02-3 | 2 | BOND-14, BOND-15 | Update the ordinary deploy bootstrap and preflight contracts | `python3 -c "import ast, pathlib; ast.parse(pathlib.Path('deploy/tests/test-dev-bootstrap.py').read_text())" && python3 deploy/tests/test-portfolio-validation-contracts.py` | ⬜ Pending |
-| 30-03-1 | 2 | BOND-12, BOND-13, BOND-15 | Derive auditable obligations from contractual evidence | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_payment_rules.py tests/test_bond_qualification.py` | ⬜ Pending |
-| 30-03-2 | 2 | BOND-12, BOND-13, BOND-15 | Publish contract-only evidence and apply holds to trading | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_publish.py tests/test_bond_markets_api.py tests/test_bond_trading.py tests/test_bond_trade_api.py` | ⬜ Pending |
-| 30-04-1 | 3 | BOND-12, BOND-13, BOND-14, BOND-15 | Wire bounded catch-up into the ordinary scheduler loop | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_payment_scheduler.py tests/test_scheduler_loop.py` | ⬜ Pending |
-| 30-04-2 | 3 | BOND-12, BOND-13, BOND-14, BOND-15 | Prove contractual cash through accounting, races and scratch restore | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_payments.py tests/test_bond_payment_scheduler.py tests/test_bond_payment_schema.py` | ⬜ Pending |
-| 30-05-1 | 3 | BOND-12, BOND-15, BOND-16 | Integrate bond valuation from one private financial snapshot | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_portfolio_valuation.py tests/test_portfolio_math.py tests/test_bond_portfolio_compatibility.py -k 'not test_mixed_held_bond_marks_both_signed_in_views_incomplete'` | ⬜ Pending |
-| 30-05-2 | 3 | BOND-12, BOND-15, BOND-16 | Wire the same canonical value to owned responses and daily capture | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_portfolio_valuation.py tests/test_portfolio_daily_capture.py tests/test_portfolio_daily_api.py tests/test_portfolio_api.py tests/test_portfolio_overview.py tests/test_bond_portfolio_compatibility.py` | ⬜ Pending |
-| 30-06-1 | 3 | BOND-17 | Extend private v2 source selection and wire validation | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_event_history.py tests/test_event_history_cursor.py` | ⬜ Pending |
-| 30-06-2 | 3 | BOND-17 | Lock down predecessor routes, filters and cursors | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_event_history.py tests/test_event_history_api.py tests/test_bond_history_compatibility.py tests/test_event_history_cursor.py tests/test_stock_catalog_event_history.py tests/test_portfolio_scoped_history.py` | ⬜ Pending |
-| 30-07-1 | 4 | BOND-16 | Update all exact portfolio response decoders | `cd frontend && npm test -- src/api/portfolio.test.ts src/api/portfolioOverview.test.ts src/api/portfolioValueHistory.test.ts` | ⬜ Pending |
-| 30-07-2 | 4 | BOND-16 | Keep a stock-only update from corrupting bond totals | `cd frontend && npm test -- src/hooks/portfolioValuation.test.tsx src/hooks/portfolioStock.test.tsx src/hooks/usePortfolioOverview.test.tsx src/hooks/usePortfolio.test.tsx && npm run typecheck` | ⬜ Pending |
-| 30-08-1 | 5 | BOND-16 | Render bond holdings and unsettled contractual cash | `cd frontend && npm test -- src/pages/PortfolioPage.test.tsx && npm run typecheck` | ⬜ Pending |
-| 30-08-2 | 5 | BOND-16 | Verify comparison and existing daily sparkline | `cd frontend && npm test -- src/pages/PortfoliosPage.test.tsx src/pages/PortfolioPage.test.tsx src/components/PortfolioValueSparkline.test.tsx && npm run lint` | ⬜ Pending |
-| 30-09-1 | 4 | BOND-17 | Validate the exact bond events and scoped filter keys | `cd frontend && npm test -- src/api/history.test.ts src/api/eventHistory.test.ts src/hooks/useEventHistory.test.tsx` | ⬜ Pending |
-| 30-09-2 | 4 | BOND-17 | Render approved filters and reconcilable event details | `cd frontend && npm test -- src/pages/HistoryPage.test.tsx src/components/HistoryEventDetails.test.tsx && npm run typecheck && npm run lint` | ⬜ Pending |
-| 30-10-1 | 6 | BOND-12, BOND-13, BOND-14, BOND-15, BOND-16, BOND-17 | Exercise the built candidate with real payment and private browser paths | `python3 deploy/tests/test-portfolio-browser-contracts.py && python3 deploy/tests/run-stock-browser.py --suite bonds --verify-bond-bootstrap` | ⬜ Pending |
-| 30-10-2 | 6 | BOND-12, BOND-13, BOND-14, BOND-15, BOND-16, BOND-17 | Wire financial branch checks into the existing gates | `( cd backend && uv run --offline --locked --no-sync pytest -q --cov=app --cov-branch --cov-fail-under=0 tests/test_bond_payment_rules.py tests/test_bond_publish.py tests/test_bond_payments.py tests/test_bond_payment_scheduler.py tests/test_critical_coverage_config.py && uv run --offline --locked --no-sync coverage report --include=app/services/bond_payment_rules.py,app/tasks/bond_publish.py,app/tasks/bond_payments.py --fail-under=100 ) && python3 deploy/tests/test-ci-ops.py CI.test_mandatory_coverage_audits_and_aggregate_reject_omission_mutations CI.test_existing_browser_coverage_audits_are_preserved PortfolioValidation.test_actual_dry_run_binds_exact_ci_coverage_and_commands` | ⬜ Pending |
-| 30-10-3 | 6 | BOND-12, BOND-13, BOND-14, BOND-15, BOND-16, BOND-17 | Record source-bound candidate evidence and the recovery handoff | `( cd backend && uv run --offline --locked --no-sync pytest -q --cov=app --cov-branch --cov-fail-under=80 && uv run --offline --locked --no-sync python -c "import re, subprocess; from pathlib import Path; inventory=re.search(r'coverage report --include=(\\S+) --fail-under=100', Path('../CLAUDE.md').read_text())[1]; subprocess.run(['coverage', 'report', '--include='+inventory, '--fail-under=100'], check=True)" ) && ( cd frontend && npm test && npm run typecheck && npm run lint ) && git diff --check` | ⬜ Pending |
+| 30-01-1 | 1 | BOND-12, BOND-13, BOND-14, BOND-15 | Define retained contractual and financial facts | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_payment_schema.py -k 'schema_contract or populated_0030_upgrade'` | ✓ Verified |
+| 30-01-2 | 1 | BOND-12, BOND-13, BOND-14, BOND-15 | Settle one portfolio and issue using database authority | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_payment_schema.py -k 'eligibility or apply or rounding'` | ✓ Verified |
+| 30-01-3 | 1 | BOND-12, BOND-13, BOND-14, BOND-15 | Bind and exercise actual 0031 runtime grants | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_payment_schema.py` | ✓ Verified |
+| 30-02-1 | 2 | BOND-14, BOND-15 | Align ordinary backend revision checks and bootstrap tests | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_migrations.py tests/test_dev_bootstrap.py tests/test_portfolio_migrate.py tests/test_portfolio_schema_admission.py` | ✓ Verified |
+| 30-02-2 | 2 | BOND-14, BOND-15 | Preserve ordinary accounting and deploy contract assertions | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_portfolio_closure_critical.py tests/test_portfolio_strategy_lifecycle.py tests/test_portfolio_dividends.py tests/test_portfolio_dividend_authority.py tests/test_dividend_authority.py tests/test_portfolio_splits.py tests/test_bond_schema.py` | ✓ Verified |
+| 30-02-3 | 2 | BOND-14, BOND-15 | Update the ordinary deploy bootstrap and preflight contracts | `python3 -c "import ast, pathlib; ast.parse(pathlib.Path('deploy/tests/test-dev-bootstrap.py').read_text())" && python3 deploy/tests/test-portfolio-validation-contracts.py` | ✓ Verified |
+| 30-03-1 | 2 | BOND-12, BOND-13, BOND-15 | Derive auditable obligations from contractual evidence | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_payment_rules.py tests/test_bond_qualification.py` | ✓ Verified |
+| 30-03-2 | 2 | BOND-12, BOND-13, BOND-15 | Publish contract-only evidence and apply holds to trading | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_publish.py tests/test_bond_markets_api.py tests/test_bond_trading.py tests/test_bond_trade_api.py` | ✓ Verified |
+| 30-04-1 | 3 | BOND-12, BOND-13, BOND-14, BOND-15 | Wire bounded catch-up into the ordinary scheduler loop | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_payment_scheduler.py tests/test_scheduler_loop.py` | ✓ Verified |
+| 30-04-2 | 3 | BOND-12, BOND-13, BOND-14, BOND-15 | Prove contractual cash through accounting, races and scratch restore | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_payments.py tests/test_bond_payment_scheduler.py tests/test_bond_payment_schema.py` | ✓ Verified |
+| 30-05-1 | 3 | BOND-12, BOND-15, BOND-16 | Integrate bond valuation from one private financial snapshot | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_portfolio_valuation.py tests/test_portfolio_math.py tests/test_bond_portfolio_compatibility.py -k 'not test_mixed_held_bond_marks_both_signed_in_views_incomplete'` | ✓ Verified |
+| 30-05-2 | 3 | BOND-12, BOND-15, BOND-16 | Wire the same canonical value to owned responses and daily capture | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_portfolio_valuation.py tests/test_portfolio_daily_capture.py tests/test_portfolio_daily_api.py tests/test_portfolio_api.py tests/test_portfolio_overview.py tests/test_bond_portfolio_compatibility.py` | ✓ Verified |
+| 30-06-1 | 3 | BOND-17 | Extend private v2 source selection and wire validation | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_event_history.py tests/test_event_history_cursor.py` | ✓ Verified |
+| 30-06-2 | 3 | BOND-17 | Lock down predecessor routes, filters and cursors | `cd backend && uv run --offline --locked --no-sync pytest -q tests/test_bond_event_history.py tests/test_event_history_api.py tests/test_bond_history_compatibility.py tests/test_event_history_cursor.py tests/test_stock_catalog_event_history.py tests/test_portfolio_scoped_history.py` | ✓ Verified |
+| 30-07-1 | 4 | BOND-16 | Update all exact portfolio response decoders | `cd frontend && npm test -- src/api/portfolio.test.ts src/api/portfolioOverview.test.ts src/api/portfolioValueHistory.test.ts` | ✓ Verified |
+| 30-07-2 | 4 | BOND-16 | Keep a stock-only update from corrupting bond totals | `cd frontend && npm test -- src/hooks/portfolioValuation.test.tsx src/hooks/portfolioStock.test.tsx src/hooks/usePortfolioOverview.test.tsx src/hooks/usePortfolio.test.tsx && npm run typecheck` | ✓ Verified |
+| 30-08-1 | 5 | BOND-16 | Render bond holdings and unsettled contractual cash | `cd frontend && npm test -- src/pages/PortfolioPage.test.tsx && npm run typecheck` | ✓ Verified |
+| 30-08-2 | 5 | BOND-16 | Verify comparison and existing daily sparkline | `cd frontend && npm test -- src/pages/PortfoliosPage.test.tsx src/pages/PortfolioPage.test.tsx src/components/PortfolioValueSparkline.test.tsx && npm run lint` | ✓ Verified |
+| 30-09-1 | 4 | BOND-17 | Validate the exact bond events and scoped filter keys | `cd frontend && npm test -- src/api/history.test.ts src/api/eventHistory.test.ts src/hooks/useEventHistory.test.tsx` | ✓ Verified |
+| 30-09-2 | 4 | BOND-17 | Render approved filters and reconcilable event details | `cd frontend && npm test -- src/pages/HistoryPage.test.tsx src/components/HistoryEventDetails.test.tsx && npm run typecheck && npm run lint` | ✓ Verified |
+| 30-10-1 | 6 | BOND-12, BOND-13, BOND-14, BOND-15, BOND-16, BOND-17 | Exercise the built candidate with real payment and private browser paths | `python3 deploy/tests/test-portfolio-browser-contracts.py && python3 deploy/tests/run-stock-browser.py --suite bonds --verify-bond-bootstrap` | ✓ Verified |
+| 30-10-2 | 6 | BOND-12, BOND-13, BOND-14, BOND-15, BOND-16, BOND-17 | Wire financial branch checks into the existing gates | `( cd backend && uv run --offline --locked --no-sync pytest -q --cov=app --cov-branch --cov-fail-under=0 tests/test_bond_payment_rules.py tests/test_bond_publish.py tests/test_bond_payments.py tests/test_bond_payment_scheduler.py tests/test_critical_coverage_config.py && uv run --offline --locked --no-sync coverage report --include=app/services/bond_payment_rules.py,app/tasks/bond_publish.py,app/tasks/bond_payments.py --fail-under=100 ) && python3 deploy/tests/test-ci-ops.py CI.test_mandatory_coverage_audits_and_aggregate_reject_omission_mutations CI.test_existing_browser_coverage_audits_are_preserved PortfolioValidation.test_actual_dry_run_binds_exact_ci_coverage_and_commands` | ✓ Verified |
+| 30-10-3 | 6 | BOND-12, BOND-13, BOND-14, BOND-15, BOND-16, BOND-17 | Record source-bound candidate evidence and the recovery handoff | `( cd backend && uv run --offline --locked --no-sync pytest -q --cov=app --cov-branch --cov-fail-under=80 && uv run --offline --locked --no-sync python -c "import re, subprocess; from pathlib import Path; inventory=re.search(r'coverage report --include=(\\S+) --fail-under=100', Path('../CLAUDE.md').read_text())[1]; subprocess.run(['coverage', 'report', '--include='+inventory, '--fail-under=100'], check=True)" ) && ( cd frontend && npm test && npm run typecheck && npm run lint ) && git diff --check` | ✓ Verified |
 
 ## Dependency graph
 
