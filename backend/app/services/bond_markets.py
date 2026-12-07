@@ -23,7 +23,7 @@ from app.services.bond_authority import (
     evaluate_bond_input,
     registered_bond,
 )
-from app.services.bond_payment_rules import schedule_fingerprint
+from app.services.bond_payment_rules import ContractReviewPacket, schedule_fingerprint
 from app.services.bond_qualification import BondPrice, Qualification
 
 SessionState = Literal["open", "market_closed", "order_calendar_unavailable"]
@@ -149,6 +149,17 @@ def contract_refusal(
     return None
 
 
+def contract_price_refusal(issue: BondIssue, review: BondContractReview) -> str | None:
+    """Use current standing for corporate model marks independently of cash authority."""
+    if issue.category != "corporate":
+        return None
+    try:
+        packet = ContractReviewPacket.model_validate_json(json.dumps(review.payload))
+    except ValueError:
+        return "contract_review_unavailable"
+    return None if packet.terms.review.high_grade else "terms_unsupported"
+
+
 def _price_state(
     issue: BondIssue, version: BondInputVersion | None, as_of: datetime
 ) -> BondMarketState:
@@ -197,6 +208,8 @@ def bond_market_state(
             qualification=Qualification(refusal or "contract_review_unavailable"),
             display_price=None,
         )
+    if price_refusal := contract_price_refusal(issue, review):
+        return replace(state, qualification=Qualification(price_refusal), display_price=None)
     if (
         state.packet
         and schedule_fingerprint(state.packet.issue.terms) != review.schedule_fingerprint

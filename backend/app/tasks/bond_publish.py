@@ -32,7 +32,7 @@ from app.services.bond_authority import (
     lock_bond_issue,
     registered_bond,
 )
-from app.services.bond_markets import contract_refusal, retained_bond_input
+from app.services.bond_markets import contract_price_refusal, contract_refusal, retained_bond_input
 from app.services.bond_payment_rules import (
     ContractReviewPacket,
     ContractSchedule,
@@ -350,6 +350,8 @@ async def publish_bond_input(
             refusal = contract_refusal(head, review, as_of)
             if review is None or refusal is not None:
                 raise BondRefused(refusal or "contract_review_unavailable")
+            if price_refusal := contract_price_refusal(issue, review):
+                raise BondRefused(price_refusal)
             if schedule_fingerprint(packet.issue.terms) != review.schedule_fingerprint:
                 raise BondRefused("contract_terms_conflict")
             review_id = review.id

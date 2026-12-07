@@ -14,6 +14,7 @@ from app.models.bond import BondIssue
 from app.schemas.portfolio import PortfolioOut
 from app.services import portfolio as read_model
 from app.services.bond_authority import NEW_YORK
+from app.services.bond_markets import load_bond_market_state
 from app.services.portfolio import load_portfolio_snapshots
 from app.services.portfolio_daily_values import capture_portfolio_daily_value
 from app.services.portfolios import OwnedActivePortfolio
@@ -159,7 +160,7 @@ async def test_retained_projection_omits_successor_fields_and_rejects_unknown_he
 
 
 @pytest.mark.parametrize(
-    "payment_state", ["before_cutoff", "detached", "after_due", "expired_quote"]
+    "payment_state", ["before_cutoff", "detached", "after_due", "expired_quote", "downgraded"]
 )
 async def test_market_mark_and_detached_coupon_reconcile(scratch_database, settings, payment_state):
     admin, migrator = scratch_database
@@ -170,9 +171,13 @@ async def test_market_mark_and_detached_coupon_reconcile(scratch_database, setti
         now = await conn.scalar(text("SELECT clock_timestamp()"))
     assert now is not None
     # Shift the reviewed fixture, leaving the snapshot and settlement clocks real.
-    offset = {"before_cutoff": 25, "detached": 8, "after_due": 0, "expired_quote": 25}[
-        payment_state
-    ]
+    offset = {
+        "before_cutoff": 25,
+        "detached": 8,
+        "after_due": 0,
+        "expired_quote": 25,
+        "downgraded": 0,
+    }[payment_state]
     cohort = "treasury" if payment_state in {"before_cutoff", "expired_quote"} else "corporate"
     bond = controlled_bond(cohort, now + timedelta(days=offset))
     coupon = bond.schedule.obligations[0]
@@ -211,6 +216,17 @@ async def test_market_mark_and_detached_coupon_reconcile(scratch_database, setti
                 assert result.version_id is None and result.refusal == "entitlement_window"
             else:
                 assert result.version_id is not None, result
+    if payment_state == "downgraded":
+        async with operator.begin() as db:
+            changed_at = await db.scalar(text("SELECT clock_timestamp()"))
+            before = await load_bond_market_state(db, bond.issue_key, as_of=changed_at)
+            assert before is not None and before.qualification.allowed
+            payload = current_contract.model_dump(mode="json")
+            payload["terms"]["review"].update(high_grade=False, reviewed_at=changed_at.isoformat())
+            downgrade = await publish_bond_contract(
+                db, reviewed_packet(payload), clock=lambda: changed_at
+            )
+            assert downgrade.changed and not downgrade.held
     async with factory.begin() as db:
         await db.execute(text("SET LOCAL ROLE birja_app"))
         (snapshot,) = await load_portfolio_snapshots(
@@ -224,10 +240,13 @@ async def test_market_mark_and_detached_coupon_reconcile(scratch_database, setti
         assert holding.current_value is None and snapshot.known_value == snapshot.cash
         assert snapshot.pending_bond_cash == () and snapshot.unvalued_bond_count == 1
         return
-    if payment_state == "detached":
+    if payment_state in {"detached", "downgraded"}:
         assert holding.current_value is None
         assert snapshot.class_values.bonds is None and snapshot.unvalued_bond_count == 1
         assert snapshot.known_value == snapshot.cash + D("41.50")
+        if payment_state == "downgraded":
+            assert holding.bond_mark.reason == "terms_unsupported"
+            assert not holding.is_active
     else:
         assert holding.bond_mark.state == "modeled"
         assert holding.bond_mark.valuation_date == now.astimezone(NEW_YORK).date()
@@ -250,7 +269,7 @@ async def test_market_mark_and_detached_coupon_reconcile(scratch_database, setti
         if payment_state == "after_due":
             assert coupon.payable_at <= now and holding.current_value is not None
             assert snapshot.known_value == snapshot.cash + holding.current_value + earned.amount
-    if payment_state == "after_due":
+    if payment_state in {"after_due", "downgraded"}:
         async with factory.begin() as db:
             await db.execute(text("SET LOCAL ROLE birja_scheduler"))
             applied = (

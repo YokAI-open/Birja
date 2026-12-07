@@ -291,6 +291,24 @@ async def test_conflicting_contract_holds_only_its_issue_until_linked_resolution
         assert current is not None and current.decision == "open"
 
 
+async def test_corporate_downgrade_blocks_retained_price_and_quote_publication(bond_publisher):
+    quote = bond_packet(CORPORATE_KEY)
+    initial = await publish_fixture(bond_publisher, quote)
+    now = BOND_TEST_NOW + timedelta(minutes=5)
+    payload = contract_for_quote(quote).model_dump(mode="json")
+    payload["terms"]["review"].update(high_grade=False, reviewed_at=now.isoformat())
+    async with bond_publisher.begin() as writer:
+        current = await publish_bond_contract(writer, reviewed_packet(payload), clock=lambda: now)
+        assert current.changed and not current.held
+    async with bond_publisher() as db:
+        market = await bond_markets.load_bond_market_state(db, CORPORATE_KEY, as_of=now)
+        assert market is not None and market.decision == "terms_unsupported"
+        assert market.display_price is None
+        assert market.version is not None and market.version.id == initial.version_id
+        with pytest.raises(BondRefused, match="terms_unsupported"):
+            await publish_bond_input(db, quote, clock=lambda: now)
+
+
 async def test_contract_renews_from_retained_0030_while_price_is_stale(retained_migration_db):
     await asyncio.to_thread(run_test_migration, "0030")
     async with retained_migration_db.begin() as conn:
