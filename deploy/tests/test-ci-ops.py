@@ -1082,7 +1082,12 @@ class PortfolioValidation(unittest.TestCase):
         scan = commands[-1][1]
         self.assertEqual(scan[0:4], ["python3", "deploy/scan-images.py", "--output", "image-reports"])
         self.assertEqual(scan[4::2], ["--runtime", "--builder", "--postgres", "--redis", "--node"])
-        self.assertEqual(len(backend[4][4].split(",")), 65)
+        strict_coverage = backend[4][4].removeprefix("--include=").split(",")
+        self.assertEqual(len(strict_coverage), 67)
+        self.assertEqual(backend[4][-1], "--fail-under=100")
+        self.assertEqual(strict_coverage[-2:], [
+            "app/services/bond_trade_math.py", "app/services/bond_trading.py",
+        ])
         recovery = json.loads(subprocess.check_output([sys.executable, str(ROOT / "deploy/tests/run-portfolio-validation.py"),
             "--suite", "recovery", "--dry-run"]))
         self.assertEqual(recovery, {"phase": 14, "suite": "recovery", "archive": "/tmp/birja-phase14-proof/recovery.tar.gz", "stages": list(runner.STAGES)})
