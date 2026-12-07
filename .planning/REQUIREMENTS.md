@@ -57,26 +57,26 @@ virtual USD balance. [Project](PROJECT.md#current-milestone-v17-us-bond-trading)
 
 ## Coupons, redemption, Portfolio and History
 
-- [ ] **BOND-12** — A coupon credits exact virtual USD on or after the verified
+- [x] **BOND-12** — A coupon credits exact virtual USD on or after the verified
   payment date based on settled face at the issue's entitlement cutoff. A
   qualifying seller retains the coupon. Trades between cutoff and payment
   include the verified settlement adjustment or are held for that interval.
-- [ ] **BOND-13** — At verified maturity, Birja retires the eligible remaining
+- [x] **BOND-13** — At verified maturity, Birja retires the eligible remaining
   face and cost basis and credits principal once. The last coupon and principal
   remain distinct History events even when due together.
-- [ ] **BOND-14** — The restricted scheduler catches up on unpaid eligible bond
+- [x] **BOND-14** — The restricted scheduler catches up on unpaid eligible bond
   obligations after interruption. Concurrent workers, attempts after a lost
   response, and reprocessing after restore cannot duplicate a credit or a
   principal retirement.
-- [ ] **BOND-15** — Deleting a portfolio freezes its retained records and stops
+- [x] **BOND-15** — Deleting a portfolio freezes its retained records and stops
   future bond effects there. Verified coupon obligations can be processed during
   a quote outage. Unresolved contract events hold the affected operations and
   preserve the evidence for review.
-- [ ] **BOND-16** — Portfolio and new daily observations include bond holdings,
+- [x] **BOND-16** — Portfolio and new daily observations include bond holdings,
   value, cost and allocation alongside stocks and crypto. Accrued interest,
   earned unpaid coupons and paid amounts are counted once. When a mark is
   missing, known cash and holdings stay visible and the total is incomplete.
-- [ ] **BOND-17** — Private portfolio History lists and filters bond trades,
+- [x] **BOND-17** — Private portfolio History lists and filters bond trades,
   coupon credits and principal repayments alongside existing entries. Each
   entry has the issue, effective date and exact cash amount. Existing entries
   and their pagination remain readable after upgrade.
@@ -136,12 +136,12 @@ structured instruments, and automated call, default or restructuring payouts.
 | BOND-09 | 29 | Complete |
 | BOND-10 | 29 | Complete |
 | BOND-11 | 29 | Complete |
-| BOND-12 | 30 | Pending |
-| BOND-13 | 30 | Pending |
-| BOND-14 | 30 | Pending |
-| BOND-15 | 30 | Pending |
-| BOND-16 | 30 | Pending |
-| BOND-17 | 30 | Pending |
+| BOND-12 | 30 | Complete |
+| BOND-13 | 30 | Complete |
+| BOND-14 | 30 | Complete |
+| BOND-15 | 30 | Complete |
+| BOND-16 | 30 | Complete |
+| BOND-17 | 30 | Complete |
 | BOND-18 | 31 | Pending |
 | BOND-19 | 31 | Pending |
 | BOND-20 | 31 | Pending |

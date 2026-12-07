@@ -2,16 +2,16 @@
 gsd_state_version: 1.0
 milestone: v1.7
 milestone_name: U.S. Bond Trading
-status: executing
-stopped_at: Phase 30 plans 01–09 passed scoped verification. The compiled candidate and complete coverage gates are next.
-last_updated: "2026-12-07T09:43:22Z"
-last_activity: 2026-12-07 -- Phase 30 plans 01–09 verified
+status: ready_to_plan
+stopped_at: Phase 30 verified locally. Phase 31 is ready to plan.
+last_updated: 2026-12-07T11:14:18.967Z
+last_activity: 2026-12-07 -- Phase 30 completed and verified locally
 progress:
   total_phases: 4
-  completed_phases: 2
+  completed_phases: 3
   total_plans: 20
-  completed_plans: 19
-  percent: 95
+  completed_plans: 20
+  percent: 100
 ---
 
 # Project State
@@ -21,18 +21,18 @@ progress:
 Core value: Make a trade at a real, recent price and see its value and
 return to the cent. [Project](PROJECT.md)
 
-Current focus: Execute Phase 30 coupon and maturity posting, bond value and
-History using the verified Phase 29 shared ledger and retained fill facts.
+Current focus: Plan Phase 31 release recovery through schema 0031 and
+verify both bond categories on the actual serving release.
 [Project](PROJECT.md#current-milestone-v17-us-bond-trading)
 
 ## Current Position
 
-Phase: 30 (Settle coupons and redemption) — EXECUTING
-Plan: 10 of 10 (9 plans verified)
-Status: Executing Phase 30
-Last activity: 2026-12-07 -- Phase 30 plans 01–09 verified
+Phase: 31 (Verify recovery and production trading)
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-12-07
 
-Progress: 2 of 4 phases complete.
+Progress: 3 of 4 phases complete.
 
 ## Bond source qualification
 
@@ -49,12 +49,21 @@ preview and fill under the applicable calendar and entitlement rules.
 Phase 29 verified BOND-03 through BOND-11. The compiled Chromium candidate
 at `3a6f35c1` made four simulated fills on schema `0030`, recovered an
 original receipt after response loss, and preserved shared cash and existing
-screens. Phase 30 can read retained post-lock fill timestamps and exact
-face, basis and price facts. Phase 31 must replace the current CI recovery
-profile that matches retained `0029` source with the verified successor
-recovery and confirm readiness on the serving host.
+screens. Phase 30 uses retained post-lock fill timestamps and exact face, basis
+and price facts to calculate ownership and show exact History.
 [Candidate](phases/29-trade-bonds-in-existing-portfolios/29-CANDIDATE.md) ·
 [Verification](phases/29-trade-bonds-in-existing-portfolios/29-VERIFICATION.md)
+
+## Bond settlement candidate
+
+Phase 30 verified BOND-12 through BOND-17 at `6a4e0836` on schema `0031`.
+The ordinary scheduler posted coupons and principal once, and the compiled
+Portfolio, daily value and History reconciled the results. A logical restore
+preserved the receipts, and replay did not add cash. Phase 31 must verify the
+successor encrypted recovery from retained `0029` through `0031`, required
+hosted CI and readiness with real inputs on the serving host.
+[Candidate](phases/30-settle-coupons-and-redemption/30-CANDIDATE.md#final-source-after-code-review) ·
+[Verification](phases/30-settle-coupons-and-redemption/30-VERIFICATION.md)
 
 ## Previous dividend milestone
 
@@ -124,5 +133,5 @@ December 5. That test used the previous release. [Renewal recheck](phases/26-res
 ## Session
 
 Last Date: 2026-12-07
-Stopped at: Phase 30 plans 01–09 passed scoped verification. The compiled candidate and complete coverage gates are next.
-Resume file: phases/30-settle-coupons-and-redemption/30-10-PLAN.md
+Stopped at: Phase 30 verified locally. Phase 31 is ready to plan.
+Resume file: phases/30-settle-coupons-and-redemption/30-VERIFICATION.md

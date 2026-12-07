@@ -422,9 +422,12 @@ with clear source and date labels on 2026-12-06. Numbering starts at Phase
 
 Phase 28 completed the source and pricing checks for Treasury `91282CRQ6`
 and Northern Trust `US665859AY02`. Phase 29 verified simulated buy and sell
-orders in existing portfolios on an isolated candidate. Phase 30 adds coupon
-and maturity credits, bond portfolio marks, and History.
-[Phase 28 qualification](phases/28-qualify-bond-sources-and-prices/28-QUALIFICATION.md)
+orders in existing portfolios on an isolated candidate. Phase 30 verified
+coupon and maturity credits, bond portfolio and daily values, and private
+History on the isolated 0031 candidate. Phase 31 owns encrypted recovery,
+release CI and production acceptance.
+[Phase 28 qualification](phases/28-qualify-bond-sources-and-prices/28-QUALIFICATION.md) ·
+[Phase 30 verification](phases/30-settle-coupons-and-redemption/30-VERIFICATION.md)
 
 ## Constraints
 
@@ -479,4 +482,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-07 after Phase 29 verification.*
+*Last updated: 2026-12-07 after Phase 30 verification.*

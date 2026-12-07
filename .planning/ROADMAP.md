@@ -26,7 +26,7 @@ check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
 
 - [x] **Phase 28: Qualify bond sources and prices** - Qualify real terms, affordable issues and reproducible prices for Treasuries and U.S. corporate bonds. (completed 2026-12-06)
 - [x] **Phase 29: Trade bonds in existing portfolios** - Find supported issues and buy or sell with exact virtual USD previews and receipts. (completed 2026-12-07)
-- [ ] **Phase 30: Settle coupons and redemption** - Credit contractual cash and show bond holdings and payments in Portfolio and History.
+- [x] **Phase 30: Settle coupons and redemption** - Credit contractual cash and show bond holdings and payments in Portfolio and History. (completed 2026-12-07)
 - [ ] **Phase 31: Verify recovery and production trading** - Prove exact upgrade and recovery in release CI and reconcile both categories on the serving release.
 
 ## Phase Details
@@ -146,9 +146,9 @@ check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
 
 **Wave 6** *(after schema compatibility, scheduler and both UI paths)*
 
-- [ ] [30-10-PLAN.md](phases/30-settle-coupons-and-redemption/30-10-PLAN.md) — Verify both categories on the isolated 0031 candidate and record the Phase 31 handoff.
+- [x] [30-10-PLAN.md](phases/30-settle-coupons-and-redemption/30-10-PLAN.md) — Verify both categories on the isolated 0031 candidate and record the Phase 31 handoff.
 
-[UI specification](phases/30-settle-coupons-and-redemption/30-UI-SPEC.md) · [Validation strategy](phases/30-settle-coupons-and-redemption/30-VALIDATION.md)
+[UI specification](phases/30-settle-coupons-and-redemption/30-UI-SPEC.md) · [Validation strategy](phases/30-settle-coupons-and-redemption/30-VALIDATION.md) · [Verification](phases/30-settle-coupons-and-redemption/30-VERIFICATION.md)
 
 **UI hint**: yes
 
@@ -175,7 +175,7 @@ check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
 |---|---|---|---|
 | 28. Qualify bond sources and prices | 2/2 | Complete    | 2026-12-06 |
 | 29. Trade bonds in existing portfolios | 8/8 | Complete    | 2026-12-07 |
-| 30. Settle coupons and redemption | 9/10 | In progress | — |
+| 30. Settle coupons and redemption | 10/10 | Complete    | 2026-12-07 |
 | 31. Verify recovery and production trading | 0/TBD | Not started | — |
 
 The roadmap is approved. All 20 v1.7 requirements map once
