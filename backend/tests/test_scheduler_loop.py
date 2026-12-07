@@ -182,7 +182,9 @@ async def test_amain_installs_signal_handlers_when_no_stop_given(
     handlers: dict[int, Any] = {}
     monkeypatch.setattr(loop, "add_signal_handler", lambda sig, cb: handlers.__setitem__(sig, cb))
 
-    async def stub_run(*, cycle: Any, interval: float, stop: asyncio.Event) -> None:
+    async def stub_run(
+        *, cycle: Any, interval: float, stop: asyncio.Event, heartbeat: Path | None = None
+    ) -> None:
         handlers[scheduler.signal.SIGTERM]()
         assert stop.is_set()
 
@@ -207,7 +209,8 @@ def test_main_runs_amain(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _with_heartbeat(real_run: Any, path: Path) -> Any:
     async def wrapped(**kw: Any) -> None:
-        await real_run(heartbeat=path, **kw)
+        kw.setdefault("heartbeat", path)
+        await real_run(**kw)
 
     return wrapped
 
@@ -466,14 +469,15 @@ def test_shared_valuation_threshold_environment(monkeypatch):
         assert (config.price_fresh_seconds, config.price_stale_seconds) == (37, 45)
 
 
-@pytest.mark.parametrize("mode", ["disabled", "0027", "0028", "0029", "unavailable"])
+@pytest.mark.parametrize("mode", ["disabled", "0027", "0028", "0029", "0031", "unavailable"])
 async def test_amain_admits_private_daily_cycle_only_on_supported_schema(
     monkeypatch, scratch_database, mode
 ):
+    from app.tasks import bond_payments as payments
     from app.tasks import portfolio_daily_values as daily
 
     admin, migrator = scratch_database
-    if mode in {"0027", "0028", "0029"}:
+    if mode in {"0027", "0028", "0029", "0031"}:
         await run_migration(migrator, mode)
         await authorize_dev(admin, mode)
     config = SchedulerSettings(
@@ -493,6 +497,17 @@ async def test_amain_admits_private_daily_cycle_only_on_supported_schema(
         calls.append("current")
         return CycleResult("ok")
 
+    run_payments = payments.run_bond_payment_cycle
+
+    async def payment_cycle(engine, cursor):
+        assert cursor == payments.BondPaymentCursor()
+        calls.append("payments")
+        if mode == "disabled":
+            return payments.BondPaymentProgress("source_error", retried=1)
+        progress = await run_payments(engine, cursor)
+        assert progress.status == ("ok" if mode == "0031" else "unavailable")
+        return progress
+
     async def daily_cycle(**kwargs):
         assert set(kwargs) == {"sessionmaker", "settings", "cursor"}
         assert kwargs["settings"] is config
@@ -501,17 +516,22 @@ async def test_amain_admits_private_daily_cycle_only_on_supported_schema(
         return CycleResult("ok")
 
     async def one_cycle(*, cycle, interval, stop, heartbeat=scheduler.HEARTBEAT_PATH):
-        if cycle.__name__ == "daily_capture_cycle":
+        if cycle.__name__ == "settlement_cycle":
             assert interval == 60 and heartbeat is None
-        await cycle()
+        outcome = await cycle()
+        if cycle.__name__ == "settlement_cycle" and mode == "disabled":
+            assert outcome == CycleResult("source_error", rejected=1)
 
     monkeypatch.setattr(scheduler, "get_scheduler_settings", lambda: config)
     monkeypatch.setattr(scheduler, "run", one_cycle)
     monkeypatch.setattr(scheduler, "run_cycle", current_cycle)
+    monkeypatch.setattr(payments, "run_bond_payment_cycle", payment_cycle)
     monkeypatch.setattr(daily, "daily_capture_schema_available", check)
     monkeypatch.setattr(daily, "run_portfolio_daily_capture", daily_cycle)
     await scheduler.amain(asyncio.Event())
-    assert calls == (["current", "daily"] if mode in {"0028", "0029"} else ["current"])
+    assert calls == ["current", "payments"] + (
+        ["daily"] if mode in {"0028", "0029", "0031"} else []
+    )
     assert len(schema_checks) == int(mode != "disabled")
 
 

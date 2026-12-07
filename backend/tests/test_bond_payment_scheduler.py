@@ -72,3 +72,33 @@ async def test_cancelled_group_remains_discoverable(monkeypatch):
     monkeypatch.setattr(payments, "_apply_group", AsyncMock(return_value=["posted"]))
     restarted = await payments.run_bond_payment_cycle(sentinel.engine, payments.BondPaymentCursor())
     assert restarted.posted == 1
+
+
+async def test_cycle_deadline_preserves_unvisited_work(monkeypatch, caplog):
+    from app.tasks import bond_payments as payments
+
+    first, second = [payments.BondPaymentKey(date(2026, 12, 4), 1, n) for n in (1, 2)]
+
+    async def apply(_, key):
+        if key == second:
+            await asyncio.Event().wait()
+        return ["posted"]
+
+    monkeypatch.setattr(payments, "TICK_TIMEOUT_SECONDS", 0.02)
+    monkeypatch.setattr(payments, "_candidate_page", AsyncMock(return_value=[first, second]))
+    monkeypatch.setattr(payments, "_apply_group", apply)
+    cursor = payments.BondPaymentCursor()
+    progress = await payments.run_bond_payment_cycle(sentinel.engine, cursor)
+    assert progress.status == "source_error" and progress.posted == progress.attempted == 1
+    assert cursor.after == first
+    assert "bond payment sweep interrupted: TimeoutError" in caplog.text
+
+
+@pytest.mark.parametrize("size", [0, 101])
+async def test_page_size_bound(size):
+    from app.tasks import bond_payments as payments
+
+    with pytest.raises(ValueError, match="invalid bond payment page size"):
+        await payments.run_bond_payment_cycle(
+            sentinel.engine, payments.BondPaymentCursor(), page_size=size
+        )

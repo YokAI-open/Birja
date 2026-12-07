@@ -494,23 +494,39 @@ async def amain(stop: asyncio.Event | None = None) -> None:
                 )
 
             background_checks.append((history_cycle, HISTORY_CHECK_INTERVAL_SECONDS))
-        if settings.portfolio_daily_capture_enabled:
-            from app.tasks.portfolio_daily_values import (
-                CHECK_INTERVAL_SECONDS,
-                DailyValueCursor,
-                daily_capture_schema_available,
-                run_portfolio_daily_capture,
+        from app.tasks.bond_payments import (
+            CHECK_INTERVAL_SECONDS,
+            BondPaymentCursor,
+            run_bond_payment_cycle,
+        )
+        from app.tasks.portfolio_daily_values import (
+            DailyValueCursor,
+            daily_capture_schema_available,
+            run_portfolio_daily_capture,
+        )
+
+        payment_cursor = BondPaymentCursor()
+        daily_cursor = DailyValueCursor()
+        capture_daily = (
+            settings.portfolio_daily_capture_enabled
+            and await daily_capture_schema_available(engine)
+        )
+
+        async def settlement_cycle() -> CycleResult:
+            payments = await run_bond_payment_cycle(engine, payment_cursor)
+            daily = CycleResult("ok")
+            if capture_daily:
+                daily = await run_portfolio_daily_capture(
+                    sessionmaker=sessionmaker, settings=settings, cursor=daily_cursor
+                )
+            status = "source_error" if payments.status == "source_error" else daily.status
+            return CycleResult(
+                status,
+                accepted=payments.posted + daily.accepted,
+                rejected=payments.refused + payments.retried + daily.rejected,
             )
 
-            if await daily_capture_schema_available(engine):
-                daily_cursor = DailyValueCursor()
-
-                async def daily_capture_cycle() -> CycleResult:
-                    return await run_portfolio_daily_capture(
-                        sessionmaker=sessionmaker, settings=settings, cursor=daily_cursor
-                    )
-
-                background_checks.append((daily_capture_cycle, CHECK_INTERVAL_SECONDS))
+        background_checks.append((settlement_cycle, CHECK_INTERVAL_SECONDS))
         async with asyncio.TaskGroup() as group:
             for callback, interval in loops:
                 group.create_task(run(cycle=callback, interval=interval, stop=stop))
