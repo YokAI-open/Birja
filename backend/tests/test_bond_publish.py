@@ -14,10 +14,18 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.models.bond import BondInputVersion, BondIssue
+from app.models.bond_payment import BondContractHead, BondContractReview, BondObligation
+from app.services import bond_markets
 from app.services.bond_authority import BondInputPacket, lock_bond_issue
 from app.services.bond_qualification import BondRefused, qualify_replay_issue
 from app.tasks import bond_publish
-from app.tasks.bond_publish import BondPublication, publish_bond_input, review_bond_input
+from app.tasks.bond_publish import (
+    BondPublication,
+    publish_bond_contract,
+    publish_bond_input,
+    review_bond_input,
+)
+from tests.test_bond_payment_rules import archived_contract_payload, reviewed_packet
 from tests.test_migrations import test_migration_url as migration_url
 
 TREASURY_KEY = "us-treasury-note-2029-10-15-4875"
@@ -195,3 +203,71 @@ def test_normalized_operator_review_command(
     result = json.loads(capsys.readouterr().out)
     assert (result["issue_key"], result["digest"]) == (CORPORATE_KEY, packet.digest())
     assert result["price_kind"] == "modeled"
+
+
+async def test_contract_renews_during_quote_outage_and_retains_obligation_slots(bond_publisher):
+    packet = reviewed_packet(archived_contract_payload("treasury"))
+    async with bond_publisher.begin() as writer:
+        first = await publish_bond_contract(writer, packet, clock=lambda: BOND_TEST_NOW)
+    async with bond_publisher() as db:
+        slots = (await db.scalars(select(BondObligation.id).order_by(BondObligation.id))).all()
+        assert len(slots) == 7
+        issue = await db.scalar(select(BondIssue))
+        assert issue is not None and issue.active_input_version_id is None
+
+    updated = packet.model_dump(mode="json")
+    now = datetime(2026, 12, 8, 23, tzinfo=UTC)
+    updated["terms"]["review"].update(
+        reviewed_at=now.isoformat(), valid_until=(now + timedelta(days=30)).isoformat()
+    )
+    updated["terms_sources"][0]["source_version"] = "verified terms-only renewal"
+    renewal = reviewed_packet(updated)
+    async with bond_publisher.begin() as writer:
+        second = await publish_bond_contract(writer, renewal, clock=lambda: now)
+    async with bond_publisher.begin() as writer:
+        duplicate = await publish_bond_contract(writer, renewal, clock=lambda: now)
+    async with bond_publisher() as db:
+        assert second.review_id != first.review_id and second.changed and not second.held
+        assert duplicate.review_id == second.review_id and not duplicate.changed
+        assert await db.scalar(select(BondContractHead.review_id)) == second.review_id
+        assert (await db.scalars(select(BondObligation.id).order_by(BondObligation.id))).all() == slots
+        assert await db.scalar(select(func.count()).select_from(BondInputVersion)) == 0
+
+
+async def test_conflicting_contract_holds_only_its_issue_until_linked_resolution(bond_publisher):
+    treasury = bond_packet(TREASURY_KEY)
+    await publish_fixture(bond_publisher, treasury)
+    await publish_fixture(bond_publisher, bond_packet(CORPORATE_KEY))
+    changed = archived_contract_payload("treasury")
+    now = BOND_TEST_NOW + timedelta(minutes=5)
+    changed["terms"]["coupon_percent"] = "5.00"
+    for row in changed["terms"]["treasury_rows"]:
+        row["coupon_percent"] = "5.00"
+    changed["terms"]["review"]["reviewed_at"] = now.isoformat()
+    conflict = reviewed_packet(changed)
+    async with bond_publisher.begin() as writer:
+        held = await publish_bond_contract(writer, conflict, clock=lambda: now)
+    assert held.held and held.changed
+    async with bond_publisher() as db:
+        state = await bond_markets.load_bond_market_state(db, TREASURY_KEY, as_of=now)
+        neighbor = await bond_markets.load_bond_market_state(db, CORPORATE_KEY, as_of=now)
+        assert state is not None and state.decision == "contract_review_hold"
+        assert state.display_price is None
+        assert neighbor is not None and neighbor.decision == "open"
+
+    matching = archived_contract_payload("treasury")
+    later = now + timedelta(minutes=5)
+    matching["terms"]["review"]["reviewed_at"] = later.isoformat()
+    renewal = reviewed_packet(matching)
+    async with bond_publisher.begin() as writer:
+        no_resolution = await publish_bond_contract(writer, renewal, clock=lambda: later)
+    assert no_resolution == type(held)(held.issue_key, held.review_id, False, True)
+    matching["resolves_review_id"] = held.review_id
+    resolution = reviewed_packet(matching)
+    async with bond_publisher.begin() as writer:
+        cleared = await publish_bond_contract(writer, resolution, clock=lambda: later)
+    async with bond_publisher() as db:
+        assert cleared.changed and not cleared.held
+        assert await db.get(BondContractReview, held.review_id) is not None
+        current = await bond_markets.load_bond_market_state(db, TREASURY_KEY, as_of=later)
+        assert current is not None and current.decision == "open"
