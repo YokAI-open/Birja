@@ -627,9 +627,9 @@ async def prepare_catalog(reused, traded_reused=False):
 
 
 @asynccontextmanager
-async def enrolled_catalog_migrator(admin):
-    """Enroll only the existing migrator in the disposable catalog database."""
-    catalog_guard()
+async def enrolled_fixture_migrator(admin, *, revisions):
+    """Authenticate the existing restricted migrator for a disposable fixture."""
+    guard()
     from sqlalchemy import text
     from sqlalchemy.engine import make_url
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -640,12 +640,12 @@ async def enrolled_catalog_migrator(admin):
             text("""
             SELECT current_database()='birja' AND session_user='birja'
                 AND NOT role.rolcanlogin AND NOT role.rolsuper
-                AND (SELECT version_num FROM alembic_version)='0029'
+                AND (SELECT version_num FROM alembic_version)=ANY(:revisions)
             FROM pg_roles role WHERE role.rolname='birja_migrator'
-            """)
+            """), {"revisions": revisions}
         )
         if verified is not True:
-            raise RuntimeError("Requires the migrated disposable catalog role")
+            raise RuntimeError("Requires the migrated disposable fixture role")
         statement = await conn.scalar(
             text("SELECT format('ALTER ROLE birja_migrator LOGIN PASSWORD %L', CAST(:password AS text))"),
             {"password": password},
@@ -661,6 +661,98 @@ async def enrolled_catalog_migrator(admin):
             await migrator.dispose()
         async with admin.begin() as conn:
             await conn.execute(text("ALTER ROLE birja_migrator NOLOGIN PASSWORD NULL"))
+
+
+@asynccontextmanager
+async def enrolled_catalog_migrator(admin):
+    catalog_guard()
+    async with enrolled_fixture_migrator(admin, revisions=["0029", "0030"]) as migrator:
+        yield migrator
+
+
+BOND_CONTROL = Path("/tmp/birja-e2e-bond-clock")
+BOND_INPUTS = Path("/phase29-bond-inputs.json")
+BOND_CLOCKS = {
+    "open": "2026-12-07T16:00:00+00:00",
+    "closed": "2026-12-07T22:00:00+00:00",
+    "stale": "2026-12-09T16:00:00+00:00",
+}
+
+
+def bond_guard():
+    guard()
+    if os.environ.get("BIRJA_E2E_BONDS") != "1":
+        raise RuntimeError("Requires the bond browser fixture")
+
+
+def bond_clock():
+    return datetime.fromisoformat(
+        BOND_CLOCKS[BOND_CONTROL.read_text() if BOND_CONTROL.exists() else "open"]
+    )
+
+
+def set_bond_clock(state):
+    bond_guard()
+    if state not in BOND_CLOCKS:
+        raise ValueError("Unknown bond fixture clock")
+    staged = BOND_CONTROL.with_suffix(".pending")
+    staged.write_text(state)
+    staged.replace(BOND_CONTROL)
+
+
+async def prepare_bonds(*, reprice):
+    bond_guard()
+    from app.services.bond_authority import BondInputPacket
+    from app.tasks.bond_publish import publish_bond_input
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    archive = json.loads(BOND_INPUTS.read_bytes())
+    calendar = {
+        "version": "sifma-us-2026-2027-browser-fixture",
+        "source_url": "https://www.sifma.org/resources/guidelines/holiday-schedule",
+        "reviewed_at": "2026-12-06T19:46:18Z",
+        "valid_until": "2027-01-05T00:00:00Z",
+        "coverage_start": "2026-12-06",
+        "coverage_end": "2027-01-04",
+        "closed_dates": ["2026-12-25", "2027-01-01"],
+        "early_closes": [
+            {"day": day, "at": "14:00:00"} for day in ("2026-12-24", "2026-12-31")
+        ],
+    }
+    engine = create_async_engine(os.environ["DATABASE_URL"])
+    try:
+        async with enrolled_fixture_migrator(engine, revisions=["0030"]) as owner, owner.begin() as db:
+            identity = (await db.execute(text("SELECT session_user, current_user"))).one()
+            assert tuple(identity) == ("birja_migrator", "birja_migrator")
+            publications = []
+            for issue in archive["issues"]:
+                if reprice:
+                    if issue["terms"]["cohort"] != "treasury":
+                        continue
+                    observation = issue["observation"]
+                    for point in observation["points"]:
+                        point["rate_percent"] = str(Decimal(point["rate_percent"]) + Decimal("0.20"))
+                    observation.update(
+                        observed_on="2026-12-04", acquired_at="2026-12-07T14:00:00Z",
+                        digest=digest(json.dumps(observation["points"], sort_keys=True)),
+                    )
+                    issue["benchmark"].update(
+                        sha256=observation["digest"], locator="Synthetic browser replacement",
+                    )
+                packet = BondInputPacket.model_validate_json(json.dumps({
+                    "schema_version": 1, "issue": issue, "order_calendar": calendar,
+                }))
+                publications.append(asdict(await publish_bond_input(db, packet, clock=bond_clock)))
+        async with engine.connect() as conn:
+            runtime_session_user = await conn.scalar(text("SELECT session_user"))
+        print(json.dumps({
+            "publisher": identity[0], "browser_db_session_user": runtime_session_user,
+            "revision": "0030", "as_of": bond_clock().isoformat(),
+            "publications": publications,
+        }))
+    finally:
+        await engine.dispose()
 
 
 async def traded_listing(db, symbol=CATALOG_TRADED):
@@ -1291,10 +1383,19 @@ if __name__ == "__main__":
     if sys.argv[1] == "serve":
         import uvicorn
 
+        if os.environ.get("BIRJA_E2E_BONDS") == "1":
+            from app.services import bond_markets
+
+            bond_guard()
+            bond_markets.bond_clock = bond_clock
         if os.environ.get("BIRJA_E2E_CATALOG") == "1":
             uvicorn.run(catalog_app(), host="0.0.0.0", port=8000)
         else:
             uvicorn.run("app.main:create_app", factory=True, host="0.0.0.0", port=8000)
+    elif sys.argv[1] in {"bond-publish", "bond-reprice"}:
+        asyncio.run(prepare_bonds(reprice=sys.argv[1] == "bond-reprice"))
+    elif sys.argv[1] == "bond-clock":
+        set_bond_clock(sys.argv[2])
     elif sys.argv[1].startswith("catalog-"):
         catalog_command(*sys.argv[1:])
     else:

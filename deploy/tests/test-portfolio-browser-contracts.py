@@ -60,6 +60,10 @@ class BrowserContracts(unittest.TestCase):
                 if mutation == 'environment': services['backend']['environment']['ENV'] = 'prod'
                 if mutation == 'project': services['backend']['environment']['COMPOSE_PROJECT_NAME'] = 'another-project'
                 output = json.dumps({'name': runner.PROJECT, 'services': services})
+            if 'bond-publish' in argv:
+                output = '{"revision":"0030","publisher":"birja_migrator"}'
+            if 'images' in argv and '--format' in argv:
+                output = '[{"Service":"backend","ID":"a"}]'
             code = 1 if failure and argv[0].endswith('/playwright') else 0
             return subprocess.CompletedProcess(argv, code, output)
         original_mkdtemp = runner.tempfile.mkdtemp
