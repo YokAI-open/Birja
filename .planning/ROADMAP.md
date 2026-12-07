@@ -137,12 +137,12 @@ check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
 
 **Wave 4** *(after the corresponding Wave 3 plans)*
 
-- [ ] [30-07-PLAN.md](phases/30-settle-coupons-and-redemption/30-07-PLAN.md) — Decode bond portfolio data and preserve it during refreshes.
-- [ ] [30-09-PLAN.md](phases/30-settle-coupons-and-redemption/30-09-PLAN.md) — Add bond activity and filters to the existing History interface.
+- [x] [30-07-PLAN.md](phases/30-settle-coupons-and-redemption/30-07-PLAN.md) — Decode bond portfolio data and preserve it during refreshes.
+- [x] [30-09-PLAN.md](phases/30-settle-coupons-and-redemption/30-09-PLAN.md) — Add bond activity and filters to the existing History interface.
 
 **Wave 5** *(after 30-07)*
 
-- [ ] [30-08-PLAN.md](phases/30-settle-coupons-and-redemption/30-08-PLAN.md) — Show bond holdings, pending cash and valuations in Portfolio.
+- [x] [30-08-PLAN.md](phases/30-settle-coupons-and-redemption/30-08-PLAN.md) — Show bond holdings, pending cash and valuations in Portfolio.
 
 **Wave 6** *(after schema compatibility, scheduler and both UI paths)*
 
@@ -175,7 +175,7 @@ check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
 |---|---|---|---|
 | 28. Qualify bond sources and prices | 2/2 | Complete    | 2026-12-06 |
 | 29. Trade bonds in existing portfolios | 8/8 | Complete    | 2026-12-07 |
-| 30. Settle coupons and redemption | 6/10 | In progress | — |
+| 30. Settle coupons and redemption | 9/10 | In progress | — |
 | 31. Verify recovery and production trading | 0/TBD | Not started | — |
 
 The roadmap is approved. All 20 v1.7 requirements map once
