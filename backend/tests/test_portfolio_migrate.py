@@ -525,6 +525,8 @@ def test_successor_source_authentication_pins_every_current_and_retained_asset()
         "alembic/sql/0028_portfolio_daily_values.sql",
         "alembic/versions/0030_bond_trading.py",
         "alembic/sql/0030_bond_trading.sql",
+        "alembic/versions/0031_bond_payments.py",
+        "alembic/sql/0031_bond_payments.sql",
         "alembic/versions/0029_stock_dividend_launch.py",
         "alembic/sql/0029_stock_dividend_launch.sql",
         "alembic/sql/0026_stock_catalog_finance.sql",
@@ -541,6 +543,7 @@ async def test_successor_authenticated_migrator_accepts_complete_closure_revisio
     """Migration authentication supports the declared successor, not arbitrary head."""
     import asyncio
 
+    from app.tasks import stock_catalog_import, stock_dividend_activation
     from tests.test_migrations import run_test_migration
 
     for revision in (
@@ -555,6 +558,7 @@ async def test_successor_authenticated_migrator_accepts_complete_closure_revisio
         "0028",
         "0029",
         "0030",
+        "0031",
     ):
         await asyncio.to_thread(run_test_migration, revision)
         async with portfolio_migration_db.begin() as conn:
@@ -563,6 +567,14 @@ async def test_successor_authenticated_migrator_accepts_complete_closure_revisio
         try:
             async with child.connect() as conn:
                 assert await migration.require_migrator(conn) == revision
+                if revision == "0031":
+                    await stock_catalog_import._check_connection(conn, False, for_finance=True)
+                    today = await conn.scalar(
+                        text("SELECT (clock_timestamp() AT TIME ZONE 'America/New_York')::date")
+                    )
+                    assert await stock_dividend_activation._bind_launch(conn, today) == (
+                        stock_dividend_activation.DividendActivation("bound", "0031", today, today)
+                    )
         finally:
             await child.dispose()
     # A familiar name on an unexpected function or table is not an admitted
@@ -686,12 +698,12 @@ async def test_child_finalization_and_failure_cleanup(outcome, capsys):
     identity = AsyncMock(
         side_effect=ValueError("identity")
         if outcome == "identity"
-        else ["0014", "0016" if outcome == "revision" else "0030"]
+        else ["0014", "0016" if outcome == "revision" else "0031"]
     )
     if outcome == "preflight":
 
         async def execute(statement):
-            if str(statement) == migration.PORTFOLIO_PREFLIGHT_SQL["0030"]:
+            if str(statement) == migration.PORTFOLIO_PREFLIGHT_SQL["0031"]:
                 raise ValueError("preflight")
 
         conn.execute.side_effect = execute
@@ -708,7 +720,7 @@ async def test_child_finalization_and_failure_cleanup(outcome, capsys):
             await migration.migrate(settings)
             assert (
                 capsys.readouterr().out
-                == "portfolio_migration_to_final=true source_revision=0014 final=0030\n"
+                == "portfolio_migration_to_final=true source_revision=0014 final=0031\n"
             )
             conn.rollback.assert_awaited_once()
         else:
@@ -726,7 +738,7 @@ async def test_child_finalization_and_failure_cleanup(outcome, capsys):
         assert statements[0] == "SELECT pg_advisory_lock(1026016017)"
         assert statements[-1] == "SELECT pg_advisory_unlock(1026016017)"
         assert conn.commit.await_count == 2
-        assert spawn.call_args.args[-2:] == ("upgrade", "0030")
+        assert spawn.call_args.args[-2:] == ("upgrade", "0031")
         assert spawn.call_args.kwargs["cwd"] == migration.BACKEND_DIR
     assert child.kill.call_count == (outcome == "timeout")
     assert child.wait.await_count == (outcome == "timeout")
