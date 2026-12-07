@@ -6,7 +6,12 @@ import { render, cleanup } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import PortfolioPage from "./PortfolioPage";
 import { PortfolioAllocation } from "@/components/PortfolioAllocation";
-import { cashPortfolio, mixedPortfolio, stockHolding } from "@/test/portfolioFixtures";
+import {
+  bondPortfolio,
+  cashPortfolio,
+  mixedPortfolio,
+  stockHolding,
+} from "@/test/portfolioFixtures";
 import type { Portfolio } from "@/api/portfolio";
 import { portfolioGuardFor, projectPortfolio } from "@/hooks/usePortfolio";
 import { PortfolioTargetBoundary } from "@/components/PortfolioTargetBoundary";
@@ -567,6 +572,168 @@ function withUnvaluedBond(portfolio: Portfolio): Portfolio {
     holdings: portfolio.holdings.map((holding) => ({ ...holding, allocation_percent: null })),
   };
 }
+
+it("shows a modeled bond's face, cost, dated price and owned trade link", async () => {
+  const portfolio = bondPortfolio();
+  const holding = portfolio.holdings[0];
+  const priced: Portfolio = {
+    ...portfolio,
+    total_value: "9920.00",
+    known_value: "9920.00",
+    total_pl: "-80.00",
+    total_pl_percent: "-0.80",
+    cash_allocation_percent: "80.65",
+    class_values: { ...portfolio.class_values, bonds: "1920.00" },
+    class_allocation_percent: {
+      ...portfolio.class_allocation_percent,
+      cash: "80.65",
+      bonds: "19.35",
+    },
+    pending_bond_cash: [],
+    holdings: [
+      {
+        ...holding,
+        is_active: true,
+        current_value: "1920.00",
+        mid: "0.96",
+        unrealized_pl: "-80.00",
+        unrealized_pl_percent: "-4.00",
+        allocation_percent: "19.35",
+        bond_mark: {
+          ...holding.bond_mark,
+          state: "modeled",
+          source_id: "treasury_hqm_eom",
+          clean_per_100: "95.94322468",
+          accrued_per_100: "0.05677532",
+          dirty_per_100: "96",
+        },
+      },
+    ],
+  };
+  const { user } = show(priced);
+  const filter = await screen.findByRole("combobox", { name: "Filter holdings" });
+  await user.selectOptions(filter, "bond");
+  const card = within(screen.getByRole("list", { name: "Holdings" })).getByRole("listitem");
+  expect(within(card).getByRole("heading", { name: holding.name })).toBeVisible();
+  expect(within(card).getByText(/\$2,000 face · Cost \$2,000\.00/)).toBeVisible();
+  expect(within(card).getByText("$1,920.00")).toBeVisible();
+  expect(within(card).getByRole("link", { name: "Trade " + holding.name })).toHaveAttribute(
+    "href",
+    "/portfolios/1/trade/bonds/" + holding.issue_key,
+  );
+  const details = within(card).getByText("Cost and price");
+  details.focus();
+  await user.keyboard("{Enter}");
+  expect(details.closest("details")).toHaveAttribute("open");
+  expect(within(card).getByText("Accrued interest per $100")).toBeVisible();
+  expect(within(card).getByText(/Treasury HQM/)).toBeVisible();
+  expect(document.querySelector('[data-allocation-fill="bonds"]')).toHaveStyle({ width: "19.35%" });
+});
+
+it("shows co-due payments in the holding and replaces them with cash after refresh", async () => {
+  let state: Portfolio = bondPortfolio();
+  vi.stubGlobal("fetch", () => Promise.resolve(new Response(JSON.stringify(state))));
+  const { user } = mount();
+  expect(await screen.findByText("$10,041.50")).toBeVisible();
+  const heldPayments = screen.getByLabelText("Pending payments for Northern Trust 4.150% 2030");
+  expect(within(heldPayments).getByText(/Coupon due Nov 10/)).toBeVisible();
+  expect(within(heldPayments).getByText("$41.50")).toBeVisible();
+  expect(within(heldPayments).getByText(/Principal due Nov 10/)).toBeVisible();
+  expect(within(heldPayments).getByText("$2,000.00")).toBeVisible();
+  expect(screen.queryByRole("link", { name: /Trade Northern Trust/ })).toBeNull();
+  state = {
+    ...state,
+    cash: "10041.50",
+    cash_allocation_percent: "100.00",
+    class_values: { cash: "10041.50", stocks: "0.00", crypto: "0.00", bonds: "0.00" },
+    class_allocation_percent: { cash: "100.00", stocks: "0.00", crypto: "0.00", bonds: "0.00" },
+    prices_as_of: null,
+    holdings: [],
+    pending_bond_cash: [],
+  };
+  await user.click(screen.getByRole("button", { name: "Update portfolio" }));
+  await waitFor(() => {
+    expect(screen.getByRole("region", { name: "Cash" })).toHaveTextContent("$10,041.50");
+    expect(screen.queryByText(/Coupon due/)).toBeNull();
+    expect(screen.queryByText(/Principal due/)).toBeNull();
+  });
+});
+
+it("groups the verified coupon of an issue sold entirely out of the selected portfolio", async () => {
+  const portfolio = bondPortfolio();
+  show({
+    ...portfolio,
+    ...cashPortfolio(),
+    total_value: "10041.50",
+    known_value: "10041.50",
+    total_pl: "41.50",
+    total_pl_percent: "0.42",
+    cash_allocation_percent: "99.59",
+    class_values: { ...portfolio.class_values, cash: "10000.00", bonds: "41.50" },
+    class_allocation_percent: {
+      ...portfolio.class_allocation_percent,
+      cash: "99.59",
+      bonds: "0.41",
+    },
+    pending_bond_cash: [portfolio.pending_bond_cash[0]],
+  });
+  const pending = await screen.findByRole("region", { name: "Pending bond cash" });
+  expect(pending).toHaveTextContent("Northern Trust 4.150% 2030");
+  expect(pending).toHaveTextContent("$41.50");
+  expect(screen.getByRole("region", { name: "Cash" })).toHaveTextContent("$10,000.00");
+  expect(screen.queryByText(/Principal due/)).toBeNull();
+});
+
+it("keeps face, cost and a known coupon visible when the bond mark is out of date", async () => {
+  const portfolio = bondPortfolio();
+  const holding = portfolio.holdings[0];
+  show({
+    ...portfolio,
+    total_value: null,
+    known_value: "8041.50",
+    total_pl: null,
+    total_pl_percent: null,
+    valuation_complete: false,
+    unvalued_holding_count: 1,
+    unvalued_bond_count: 1,
+    cash_allocation_percent: null,
+    class_values: { ...portfolio.class_values, bonds: null },
+    class_allocation_percent: { cash: null, stocks: null, crypto: null, bonds: null },
+    pending_bond_cash: [portfolio.pending_bond_cash[0]],
+    prices_as_of: null,
+    holdings: [
+      {
+        ...holding,
+        mid: null,
+        current_value: null,
+        unrealized_pl: null,
+        unrealized_pl_percent: null,
+        allocation_percent: null,
+        as_of: null,
+        age_seconds: null,
+        status: "unpriced",
+        bond_mark: {
+          state: "unavailable",
+          reason: "observation_expired",
+          source_id: null,
+          source_version: null,
+          observed_on: null,
+          valuation_date: null,
+          clean_per_100: null,
+          accrued_per_100: null,
+          dirty_per_100: null,
+        },
+      },
+    ],
+  });
+  expect(await screen.findByText("Known value: $8,041.50 — incomplete")).toBeVisible();
+  const holdings = screen.getByRole("list", { name: "Holdings" });
+  expect(holdings).toHaveTextContent("Bond price is out of date");
+  expect(holdings).toHaveTextContent("$2,000 face · Cost $2,000.00");
+  expect(holdings).toHaveTextContent("$41.50");
+  expect(screen.queryByText("Valuation excludes bond holdings.")).toBeNull();
+  expect(document.querySelector("[data-allocation-fill]")).toBeNull();
+});
 
 it.each([false, true])(
   "keeps exact known values with unvalued bonds (mixed: %s)",
