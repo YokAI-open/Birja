@@ -262,6 +262,30 @@ class RevisionContracts(unittest.TestCase):
         with self.assertRaises(ValueError):
             restore.closure_evidence_matches(changed, source)
 
+    def test_bond_restore_compares_receipts_sequences_and_inherited_policy(self):
+        restore = load('verify-restore')
+        source = dict.fromkeys(('financial', 'schema', 'portfolio_state',
+                                'management_state', 'closure_state', 'stock_invalid',
+                                'catalog_active_generation', 'catalog_finance_invalid',
+                                'daily_value_state'))
+        source.update(
+            revision='0031', bond_invalid=0,
+            tables={'bond_payment_receipts': {'count': 1, 'sha256': 'a' * 64}},
+            identity_state=[['bond_payment_receipts', 1, True]],
+            dividend_launch_policy={
+                'launch_date': '2026-12-01', 'bound_at': '2026-12-02T03:04:05.000000Z',
+            },
+        )
+        restore.closure_evidence_matches(copy.deepcopy(source), source)
+        for key, wrong in (
+            ('tables', {'bond_payment_receipts': {'count': 2, 'sha256': 'b' * 64}}),
+            ('identity_state', [['bond_payment_receipts', 2, True]]),
+            ('bond_invalid', 1),
+            ('dividend_launch_policy', None),
+        ):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                restore.closure_evidence_matches(source | {key: wrong}, source)
+
     def test_dividend_pregrant_structure_refuses_ambiguous_query(self):
         restore=load('verify-restore')
         producer=load('backup-snapshot')

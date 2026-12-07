@@ -852,6 +852,25 @@ class PortfolioRecoveryContracts(unittest.TestCase):
             with self.assertRaises((ValueError, KeyError)):
                 consumer.verify_portfolio_inventory(damaged, hashes)
 
+    def test_bond_successor_resolves_dividend_authority_from_released_archive(self):
+        consumer = load('verify-restore')
+        sources = load('tests/portfolio-sources')
+        with tempfile.TemporaryDirectory(prefix='birja-retained-0029-authority-') as name:
+            root = Path(name)
+            archive = root / 'sources/portfolio0029.tar'
+            archive.parent.mkdir()
+            inventory = root / 'INVENTORY.json'
+            inventory.write_text(json.dumps({'recovery_profile': 'deploy-recovery-v11'}))
+            inventory.chmod(0o600)
+            with mock.patch.object(consumer, 'HERE', root / 'deploy'):
+                with self.assertRaises(ValueError):
+                    consumer.recovery_contract('0029')
+                archive.write_bytes(sources.source_archive('portfolio0029'))
+                contract = consumer.recovery_contract('0029')
+                self.assertNotIn('0031', contract.SUPPORTED_REVISIONS)
+                self.assertEqual(contract.HERE.parent.joinpath('backend/app/db/portfolio_bootstrap.py').read_bytes(),
+                                 self.retained_0029.joinpath('backend/app/db/portfolio_bootstrap.py').read_bytes())
+
     def test_final_columns_have_complete_owned_lineage_and_global_marker(self):
         producer = load("backup-snapshot")
         columns = producer.contract_columns("0017")
