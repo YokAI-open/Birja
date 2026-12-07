@@ -107,6 +107,7 @@ class RevisionContracts(unittest.TestCase):
             (8, '0028', producer.DAILY_VALUE_SOURCE_SHA256),
             (8, '0028', producer.DIVIDEND_ELIGIBILITY_SOURCE_SHA256),
             (9, '0029', producer.DIVIDEND_LAUNCH_SOURCE_SHA256),
+            (10, '0031', producer.BOND_SOURCE_SHA256),
         ):
             with self.subTest(revision=revision):
                 profile = 'deploy-recovery-v' + str(version + 1)
@@ -143,6 +144,38 @@ class RevisionContracts(unittest.TestCase):
                     forged['portfolio_payload']['sha256'][service] = altered[service]
                     with self.assertRaises(ValueError):
                         restore.verify_portfolio_inventory(forged, altered)
+
+    def test_bond_payload_uses_exact_predecessor_and_patched_image_profile(self):
+        producer = load('backup-snapshot')
+        restore = load('verify-restore')
+        sources = load('tests/portfolio-sources')
+        self.assertEqual(producer.PORTFOLIO_PAYLOAD_V10, restore.PORTFOLIO_PAYLOAD_V10)
+        self.assertTrue(producer.BOND_SOURCE_SHA256.keys() <= set(restore.PORTFOLIO_PAYLOAD_V10))
+        self.assertTrue({
+            'deploy/tests/bond-release-fixture.py', 'deploy/bond-release-stage.py',
+        } <= set(restore.PORTFOLIO_PAYLOAD_V10))
+        retained = restore.retained_closure_sources(10)
+        self.assertEqual(retained, restore.retained_closure_sources(9) | {
+            'sources/portfolio0029.tar': '840cbc2837ca25eb225205569da3e940f9c90e083bd1c5104324ad34c67569c4',
+        })
+        self.assertEqual(hashlib.sha256(sources.source_archive('portfolio0029')).hexdigest(),
+                         retained['sources/portfolio0029.tar'])
+        self.assertEqual(sources.profile_for('0031')['profile'], 'deploy-recovery-v11')
+        with self.assertRaises(ValueError):
+            sources.profile_for('0030')
+        inventory = {
+            'recovery_profile': 'deploy-recovery-v11',
+            'portfolio_payload': {'version': 10, 'revision': '0031'},
+            'postgres_profile': restore.SUCCESSOR_POSTGRES_PROFILE,
+        }
+        self.assertTrue(restore.successor_postgres(inventory))
+        for wrong in (
+            {key: value for key, value in inventory.items() if key != 'postgres_profile'},
+            inventory | {'recovery_profile': 'deploy-recovery-v10'},
+            inventory | {'portfolio_payload': {'version': 10, 'revision': '0030'}},
+        ):
+            with self.assertRaises(ValueError):
+                restore.successor_postgres(wrong)
 
     def test_catalog_nyse_payload_carries_every_pinned_source(self):
         producer = load('backup-snapshot')

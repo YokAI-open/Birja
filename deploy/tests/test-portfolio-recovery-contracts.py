@@ -732,6 +732,108 @@ class PortfolioRecoveryContracts(unittest.TestCase):
                         producer.closure_bootstrap(revision)
                     path.write_bytes(original)
 
+    def test_bond_recovery_stage_and_locked_activation(self):
+        producer = load('backup-snapshot')
+        consumer = load('verify-restore')
+        with tempfile.TemporaryDirectory(prefix='birja-backup-test-bond-bundle-') as name:
+            fixture = Path(name)
+            host = fixture / 'host'
+            old_sha = '1' * 64
+            old = host / 'var/lib/birja/recovery/releases' / old_sha
+            old.mkdir(mode=0o700, parents=True)
+            old.parent.chmod(0o700)
+            old.parent.parent.chmod(0o700)
+            current = old.parent.parent / 'current'
+            current.symlink_to(old)
+            old_inventory = old / 'INVENTORY.json'
+            old_inventory.write_text(json.dumps({
+                'recovery_profile': 'deploy-recovery-v10',
+                'portfolio_payload': {'version': 9, 'revision': '0029'},
+            }))
+            old_inventory.chmod(0o600)
+            launcher = host / 'usr/local/sbin/birja-backup'
+            launcher.parent.mkdir(parents=True)
+            launcher.write_text('fixture launcher pointing to recovery/current\n')
+            old_launcher = launcher.read_bytes()
+
+            data = b'isolated archive image bytes\n'
+            member = 'images/postgres.tar'
+            inventory = {
+                'recovery_profile': 'deploy-recovery-v11',
+                'portfolio_payload': {'version': 10, 'revision': '0031'},
+                'postgres_profile': consumer.SUCCESSOR_POSTGRES_PROFILE,
+                'files': [member],
+            }
+            serialized = json.dumps(inventory).encode()
+            checksums = ''.join(
+                f'{hashlib.sha256(value).hexdigest()}  {path}\n'
+                for path, value in ((member, data), ('INVENTORY.json', serialized))
+            ).encode()
+            archive = fixture / 'successor.tar'
+            with tarfile.open(archive, 'w') as bundle:
+                for path, value in ((member, data), ('INVENTORY.json', serialized), ('SHA256SUMS', checksums)):
+                    info = tarfile.TarInfo(path)
+                    info.size = len(value)
+                    info.mode = 0o600
+                    bundle.addfile(info, io.BytesIO(value))
+            archive.chmod(0o600)
+            sha = consumer.digest(archive)
+            bindings_path = host / 'etc/birja/datastore-bindings.json'
+            bindings_path.parent.mkdir(parents=True)
+            selected = {
+                key: {'name': f'owned-fixture-{key}', 'created_at': '2026-12-07T04:00:00Z',
+                      'driver': 'local', 'scope': 'local'}
+                for key in ('pgdata', 'redisdata')
+            }
+            bindings_path.write_text(json.dumps({
+                'format': 1, 'project': 'birja-ops-test',
+                'volumes': {key: {'candidate': value, 'original': value | {'name': 'old-' + key}}
+                            for key, value in selected.items()},
+            }))
+            bindings_path.chmod(0o600)
+            config = {'release': 'd' * 40, 'source_project': 'birja-ops-test',
+                      'recovery_files': [str(bindings_path)], 'quota': {}}
+            receipt = {'source_release': config['release'], 'source_revision': '0031',
+                       'serving_ready': True, 'writes_may_have_started': True, 'volumes': selected,
+                       'backup_config_sha256': producer.config_digest(config)}
+            lock_path = fixture / 'birja-deploy.lock'
+            with mock.patch.object(consumer, 'bundle_verify', return_value=inventory), \
+                    mock.patch.object(consumer, 'bind_recovery_image', return_value='fixture-image'), \
+                    mock.patch.object(consumer.subprocess, 'run', return_value=mock.Mock(returncode=0)), \
+                    mock.patch.object(producer, 'load_config', return_value=config), \
+                    mock.patch.object(consumer, 'backup_module', return_value=producer):
+                with self.assertRaises(ValueError):
+                    consumer.bundle_install(archive, sha, host, 'deploy-recovery-v11')
+                release = consumer.bundle_stage(archive, sha, host)
+                self.assertEqual(release, old.parent / sha)
+                self.assertEqual(consumer.bundle_stage(archive, sha, host), release)
+                self.assertEqual(current.readlink(), old)
+                self.assertEqual(launcher.read_bytes(), old_launcher)
+                with producer.acquire_operation_lock(lock_path) as lock:
+                    options = dict(previous_sha=old_sha, source_root=ROOT, transition=receipt,
+                                   inherited_fd=str(lock.fileno()), synthetic_root=host)
+                    for wrong in (
+                        {'previous_sha': '2' * 64},
+                        {'transition': receipt | {'source_revision': '0029'}},
+                        {'transition': receipt | {'serving_ready': False}},
+                        {'transition': receipt | {'backup_config_sha256': '3' * 64}},
+                        {'transition': receipt | {'volumes': selected | {'pgdata': selected['redisdata']}}},
+                    ):
+                        with self.subTest(wrong=wrong.keys()), self.assertRaises(ValueError):
+                            consumer.activate_staged(archive, sha, **(options | wrong))
+                        self.assertEqual(current.readlink(), old)
+                    (release / member).write_bytes(b'different fixture bytes\n')
+                    with self.assertRaises(ValueError):
+                        consumer.activate_staged(archive, sha, **options)
+                    (release / member).write_bytes(data)
+                    self.assertEqual(consumer.activate_staged(archive, sha, **options), release)
+                    self.assertEqual(consumer.activate_staged(archive, sha, **options), release)
+                with self.assertRaises((OSError, ValueError)):
+                    consumer.activate_staged(archive, sha, **options)
+            self.assertEqual(current.readlink(), release)
+            self.assertEqual(launcher.read_bytes(), old_launcher)
+            self.assertTrue(old_inventory.is_file())
+
     def test_v1_inventory_remains_explicit_and_cannot_inherit_current_revision(self):
         consumer = load("verify-restore")
         hashes = {name: "a" * 64 for name in consumer.PORTFOLIO_PAYLOAD_V1}
