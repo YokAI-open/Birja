@@ -77,6 +77,56 @@ class BondPreflightContracts(unittest.TestCase):
                 stage.validate_request(request | change, "b" * 40, "birja-host")
 
 
+class BondSupervisorContracts(unittest.TestCase):
+    def run_stage(self, fail=None, record=None):
+        stage = bond_stage()
+        events = []
+        record = record if record is not None else {"writes_may_have_started": False, "steps": {}}
+
+        class Driver:
+            def assert_lock(self):
+                events.append("lock")
+
+            def save(self, value):
+                events.append("possible-writer" if value["writes_may_have_started"] else "saved")
+
+            def __getattr__(self, step):
+                def task(_record):
+                    events.append(step)
+                    if step == fail:
+                        raise ValueError("synthetic refusal")
+                    return {"step": step}
+                return task
+
+        try:
+            stage.supervise(Driver(), record)
+        except ValueError:
+            self.assertIsNotNone(fail)
+        return events, record
+
+    def test_initial_cutover_orders_authority_and_copy_before_any_writer(self):
+        steps, record = self.run_stage()
+        cursor = -1
+        for expected in ("prepare", "fence", "verify_original", "copy_original", "migrate",
+                         "admit", "possible-writer", "start_writers", "verify_serving", "select_recovery"):
+            cursor = steps.index(expected, cursor + 1)
+        self.assertTrue(record["writes_may_have_started"])
+
+    def test_refusal_before_first_writer_and_resume_after_first_possible_writer(self):
+        events, record = self.run_stage(fail="admit")
+        self.assertNotIn("start_writers", events)
+        self.assertFalse(record["writes_may_have_started"])
+        self.assertIn("recover_original", events)
+
+        events, record = self.run_stage(fail="select_recovery")
+        self.assertNotIn("recover_original", events)
+        events, record = self.run_stage(record=record)
+        self.assertTrue(record["writes_may_have_started"])
+        self.assertIn("resume", events)
+        self.assertIn("select_recovery", events)
+        self.assertTrue({"fence", "verify_original", "copy_original", "migrate", "admit"}.isdisjoint(events))
+
+
 class Contracts(unittest.TestCase):
     def test_retained_cutover_reads_its_authenticated_release_control(self):
         tree = ast.parse((HERE / 'selected-cutover.py').read_text())
