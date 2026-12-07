@@ -48,3 +48,17 @@ containing a space is refused. Replaying the corrected staging step with
 the previously verified local archive and receipt preserved all eight
 binding records and passed both checksum checks. All 121 CI contracts
 passed. The hosted release still requires its own successful artifact upload.
+
+### Browser sign-out synchronization
+
+The [next browser job](https://github.com/YokAI-open/Birja/actions/runs/47918367463/job/146974692786)
+passed 115 cases and timed out in the returning portfolio identity case.
+The Playwright trace shows a navigation immediately after clicking Sign out.
+The logout request was interrupted and the test then loaded an authenticated
+page without the Email field it expected.
+
+Both portfolio strategy tests that sign in immediately after sign-out now
+wait for the actual signed-out Email field before navigating. The targeted
+Chromium run passed both cases on the isolated stack. Prettier, TypeScript
+and independent review passed. The tests retain the original OTP,
+portfolio balance and identity isolation assertions.
