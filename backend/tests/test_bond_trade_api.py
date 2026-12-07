@@ -1,6 +1,6 @@
 """Exercise scoped bond tickets through normal signed-in v2 HTTP routes."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
@@ -153,3 +153,23 @@ async def test_refusals_return_precise_repreview_and_missing_receipt(
     closed = await client.post(url + "/preview", json=buy, headers=headers)
     assert closed.status_code == 409 and closed.json()["detail"]["code"] == "market_closed"
     assert (await client.get(url)).json()["held_face"] == "100"
+
+
+async def test_exact_retry_after_maturity_reports_no_fill(ticket, monkeypatch):
+    client, headers, _, selected, _ = ticket
+    url = trade_path(selected, TREASURY_KEY)
+    buy = {"side": "buy", "face": "100"}
+    preview = await client.post(url + "/preview", json=buy, headers=headers)
+    assert preview.status_code == 200
+    attempt = original(buy, preview.json())
+    receipt_url = url + "/receipts/" + attempt["idempotency_key"]
+    assert (await client.get(receipt_url)).status_code == 404
+
+    maturity = datetime(2029, 10, 15, 15, tzinfo=UTC)
+    monkeypatch.setattr(bond_markets, "bond_clock", lambda: maturity)
+    retry = await client.post(url + "/confirm", json=attempt, headers=headers)
+    assert retry.status_code == 409
+    assert retry.json() == {"detail": {"code": "terms_matured", "outcome": "not_filled"}}
+    assert (await client.get(receipt_url)).status_code == 404
+    context = (await client.get(url)).json()
+    assert (context["cash"], context["held_face"]) == ("10000.00", "0")

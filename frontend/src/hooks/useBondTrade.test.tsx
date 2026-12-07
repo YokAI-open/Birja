@@ -112,7 +112,10 @@ it("requires a fresh explicit confirmation after the server changes the order", 
   const { result } = setup();
   await prepare(result);
   vi.mocked(bonds.confirmBondOrder).mockRejectedValueOnce(
-    new ApiError(409, "preview_changed", "Changed", null),
+    new ApiError(409, "preview_changed", "Changed", null, {
+      code: "preview_changed",
+      outcome: "not_filled",
+    }),
   );
   await act(async () => result.current.confirm());
   await waitFor(() => expect(result.current.quote).toBeNull());

@@ -178,7 +178,10 @@ it("requires a new review after price changes and checks rather than resubmittin
     if (path.endsWith("/preview")) return Response.json(preview("2", "buy"));
     if (path.endsWith("/confirm")) {
       if (confirmations++ === 0)
-        return Response.json({ detail: { code: "preview_changed" } }, { status: 409 });
+        return Response.json(
+          { detail: { code: "preview_changed", outcome: "not_filled" } },
+          { status: 409 },
+        );
       originalKey = body!.idempotency_key;
       return Promise.reject(new TypeError("disconnected"));
     }
@@ -199,6 +202,35 @@ it("requires a new review after price changes and checks rather than resubmittin
   await user.click(await screen.findByRole("button", { name: "Confirm buy" }));
   await user.click(await screen.findByRole("button", { name: "Check trade" }));
   expect(await screen.findByRole("heading", { name: "Bought" })).toBeVisible();
+  expect(confirmations).toBe(2);
+});
+
+it("leaves recovery when retrying the original order returns a definitive maturity refusal", async () => {
+  let original: Record<string, unknown> | null = null;
+  let confirmations = 0;
+  const { user } = setup((path, body) => {
+    if (path.endsWith("/preview")) return Response.json(preview("2", "buy"));
+    if (path.endsWith("/confirm")) {
+      if (confirmations++ === 0) {
+        original = body;
+        return Promise.reject(new TypeError("disconnected"));
+      }
+      expect(body).toEqual(original);
+      return Response.json(
+        { detail: { code: "terms_matured", outcome: "not_filled" } },
+        { status: 409 },
+      );
+    }
+    expect(path).toBe(apiPath("2") + "/receipts/" + original?.idempotency_key);
+    return Response.json({ detail: { code: "receipt_not_found" } }, { status: 404 });
+  });
+  await requestPreview(user);
+  await user.click(await screen.findByRole("button", { name: "Confirm buy" }));
+  await user.click(await screen.findByRole("button", { name: "Check trade" }));
+  await user.click(await screen.findByRole("button", { name: "Retry original trade" }));
+  expect(await screen.findByText("This bond has matured.")).toBeVisible();
+  expect(screen.queryByRole("heading", { name: "Trade result" })).not.toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "Face value" })).toHaveValue("2000");
   expect(confirmations).toBe(2);
 });
 

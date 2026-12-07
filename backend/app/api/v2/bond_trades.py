@@ -38,8 +38,12 @@ _RANGE_CODES = {
 _STATUS = dict.fromkeys(_RANGE_CODES, 422) | {"bond_not_found": 404, "receipt_unavailable": 503}
 
 
-def _refusal(exc: TradeRefused) -> HTTPException:
-    return HTTPException(_STATUS.get(exc.code, 409), detail={"code": exc.code})
+def _refusal(exc: TradeRefused, *, confirming: bool = False) -> HTTPException:
+    status = _STATUS.get(exc.code, 409)
+    detail = {"code": exc.code}
+    if confirming and status < 500:
+        detail["outcome"] = "not_filled"
+    return HTTPException(status, detail=detail)
 
 
 @router.get("", response_model=BondTradeContext, summary="Read an owned portfolio's bond ticket")
@@ -97,7 +101,7 @@ async def post_confirm(
             db, portfolio=portfolio, issue_key=issue_key, order=body, settings=settings
         )
     except TradeRefused as exc:
-        raise _refusal(exc) from None
+        raise _refusal(exc, confirming=True) from None
     if not created:
         response.status_code = 200
     return receipt

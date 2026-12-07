@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { ApiError } from "@/api/client";
 import {
+  bondConfirmationRefusal,
   confirmBondOrder,
   fetchBondReceipt,
   fetchBondTradeContext,
@@ -71,27 +72,6 @@ function matchingQuote(quote: BondPreview, context: TimedContext | undefined) {
 
 const locked = (phase: TradeState["phase"]) =>
   phase === "submitting" || phase === "unknown" || phase === "filled";
-
-const refusals = new Set([
-  "bond_not_found",
-  "entitlement_window",
-  "idempotency_conflict",
-  "insufficient_cash",
-  "insufficient_face",
-  "invalid_face",
-  "invalid_remaining_face",
-  "market_closed",
-  "matured",
-  "numeric_range",
-  "observation_expired",
-  "order_calendar_unavailable",
-  "preview_changed",
-  "preview_expired",
-  "quote_unavailable",
-  "source_use_expired",
-  "terms_review_expired",
-  "terms_unreviewed",
-]);
 
 const initialized = new WeakSet<QueryClient>();
 
@@ -307,8 +287,9 @@ export function useBondTrade(target: PortfolioTarget, issueKey: string) {
         return;
       }
       const code = error instanceof ApiError ? error.code : null;
-      if (action === "confirm" && code !== null && refusals.has(code)) {
-        update({ phase: "draft", error: code, attempt: null });
+      const refusal = action === "confirm" ? bondConfirmationRefusal(error) : null;
+      if (refusal !== null) {
+        update({ phase: "draft", error: refusal, attempt: null });
         void contextQuery.refetch();
       } else {
         unknown(action === "receipt" && code === "receipt_not_found" ? code : undefined);

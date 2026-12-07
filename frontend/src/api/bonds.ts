@@ -1,5 +1,5 @@
 import type { Side } from "./trades";
-import { apiFetch, guardedJsonRequest } from "./client";
+import { ApiError, apiFetch, guardedJsonRequest } from "./client";
 import { isPortfolioId } from "./portfolios";
 
 export type BondCategory = "treasury" | "corporate";
@@ -261,6 +261,22 @@ export async function fetchBondTradeContext(
 
 const sameFace = (left: string, right: string) => left.split(".")[0] === right.split(".")[0];
 
+function isNoFillDetail(status: number, detail: Record<string, unknown>) {
+  return (
+    (status === 404 || status === 409 || status === 422) &&
+    Object.keys(detail).length === 2 &&
+    matches(detail.code, stateCode) &&
+    detail.outcome === "not_filled"
+  );
+}
+
+export function bondConfirmationRefusal(error: unknown): string | null {
+  if (error instanceof ApiError && error.detail && isNoFillDetail(error.status, error.detail)) {
+    return error.code;
+  }
+  return null;
+}
+
 export async function previewBondOrder(
   portfolioId: string,
   issueKey: string,
@@ -295,7 +311,7 @@ export async function confirmBondOrder(
     tradePath(portfolioId, issueKey) + "/confirm",
     { ...noStore, method: "POST", body: JSON.stringify(attempt) },
     isCurrent,
-    { successStatuses: [200, 201] },
+    { successStatuses: [200, 201], validateErrorDetail: isNoFillDetail },
   );
   const received = parseReceipt(body, portfolioId, issueKey, attempt.idempotency_key);
   if (received.side !== attempt.side || !sameFace(received.face, attempt.face)) throw unexpected();
@@ -355,8 +371,7 @@ export function bondStateMessage(state: string) {
       return "The modeled price is out of date.";
     case "entitlement_window":
       return "Trading is paused until the coupon is paid.";
-    case "matured":
-    case "issue_matured":
+    case "terms_matured":
       return "This bond has matured.";
     case "terms_review_expired":
       return "The review of this bond’s terms is out of date.";
