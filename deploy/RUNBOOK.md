@@ -1007,6 +1007,9 @@ private receipt with the recovery evidence. Prepare the new request and empty
 pair before starting a fresh attempt with no active maintenance receipt.
 After the marker, re-run the exact protected command with the same checkout,
 request and retained artifacts to finish the selected `0031` activation.
+The source handoff records its intent before removing the sparse checkout's
+managed launcher. A retry verifies the checkout and restores that launcher
+when the interrupted handoff left it absent.
 This restart can finish and activate v11 after bond inputs expire. The
 maintenance verifier reports runtime readiness, the matched rollout admission,
 and current trading readiness separately. It exits unsuccessfully if the

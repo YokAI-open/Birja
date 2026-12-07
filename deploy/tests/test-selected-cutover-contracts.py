@@ -5,6 +5,7 @@ import copy
 import contextlib
 import importlib.util
 import io
+import os
 import shutil
 import subprocess
 import sys
@@ -257,6 +258,7 @@ class BondHostContracts(unittest.TestCase):
         driver.candidate_readback = mock.Mock()
         driver.dc = mock.Mock(side_effect=[b"", b""])
         driver.activate_ops = mock.Mock()
+        driver.checkout_selected_source = mock.Mock()
         driver.shell_control = mock.Mock()
         driver.revision = mock.Mock(return_value="0031")
         expiry = "2000-01-03T18:00:00+00:00"
@@ -269,9 +271,10 @@ class BondHostContracts(unittest.TestCase):
         with mock.patch.object(stage, "check_packets", return_value=app), self.assertRaises(ValueError):
             driver.confirm_admission(record)
         record.update(writes_may_have_started=True, writer_admission=app)
-        with mock.patch.multiple(stage, command=lambda *_: driver.source.encode(),
-                protected=lambda path, **_mode: path, filesystem_evidence=lambda _path: {}):
+        with mock.patch.multiple(stage, protected=lambda path, **_mode: path,
+                                 filesystem_evidence=lambda _path: {}):
             self.assertEqual(driver.start_writers(record)["revision"], "0031")
+        driver.checkout_selected_source.assert_called_once_with(record)
         driver.activate_ops.assert_called_once_with(driver.ops)
         self.assertEqual(driver.dc.call_args.args,
             (driver.ops, "up", "-d", "--wait", "--no-build", "--no-deps", *stage.WRITERS))
@@ -309,6 +312,107 @@ class BondHostContracts(unittest.TestCase):
             self.assertEqual(pointer.readlink(), release)
             self.assertEqual((orphan / "current").readlink(), original)
             self.assertTrue(original.is_dir())
+
+    def test_selected_source_retries_interruption_on_either_git_head(self):
+        stage = bond_stage()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            origin = root / "exact"
+            origin.mkdir()
+
+            def git(repo, *args):
+                result = stage.command(["/usr/bin/git", "-C", repo, *args])
+                return result.decode().strip()
+
+            git(origin, "init", "-b", "main")
+            git(origin, "config", "user.name", "Fixture")
+            git(origin, "config", "user.email", "fixture@example.invalid")
+            (origin / "deploy").mkdir()
+            for name in ("old", "new"):
+                (origin / "tracked").write_text(name + "\n")
+                (origin / "deploy/deploy.sh").write_text(name + " tracked fixture\n")
+                git(origin, "add", "--", "tracked", "deploy/deploy.sh")
+                git(origin, "commit", "-m", name)
+            old = git(origin, "rev-parse", "HEAD^")
+            new = git(origin, "rev-parse", "HEAD")
+            tree = git(origin, "rev-parse", "HEAD^{tree}")
+            for after_checkout in (False, True):
+                with self.subTest(after_checkout=after_checkout):
+                    app = root / str(after_checkout)
+                    git(origin, "clone", "--no-hardlinks", str(origin), str(app))
+                    git(app, "checkout", "--detach", old)
+                    git(app, "sparse-checkout", "set", "--no-cone", "/*", "!/deploy/")
+                    with (app / ".git/info/exclude").open("a") as stream:
+                        stream.write("\n/deploy/\n")
+                    launcher = app / "deploy/deploy.sh"
+                    launcher.parent.mkdir(exist_ok=True)
+                    launcher.write_bytes(stage.LEGACY_LAUNCHER)
+                    launcher.chmod(0o500)
+                    stale = launcher.with_suffix(".sh.handoff")
+                    stale.write_bytes(b"fixture temporary file\n")
+                    orphan = launcher.parent / ".source-handoff-orphan"
+                    orphan.mkdir()
+                    (orphan / "deploy.sh").write_bytes(b"fixture orphan\n")
+                    driver = stage.ProductionCutover.__new__(stage.ProductionCutover)
+                    driver.assert_lock = mock.Mock()
+                    driver.lock, driver.source, driver.tree = None, new, tree
+                    driver.ops = root / "ops-sealed"
+                    driver.receipt = root / f"journal-{after_checkout}.json"
+                    driver.backup = SimpleNamespace(atomic=lambda path, value: path.write_bytes(stage.encode(value)))
+                    record = {"source": new, "tree": tree, "writes_may_have_started": True,
+                              "steps": {"prepare": {"ops_sha256": driver.ops.name}}}
+
+                    def fixture_protected(path, *, directory=False, **_mode):
+                        self.assertEqual(path.resolve(strict=True), path)
+                        self.assertEqual(path.is_dir(), directory)
+                        return path
+
+                    actual_command = stage.command
+
+                    def interrupt(args, **kwargs):
+                        if args[3:5] == ["checkout", "--detach"]:
+                            self.assertFalse(launcher.exists())
+                            self.assertFalse(stage.decode(driver.receipt.read_bytes())["source_handoff"]["completed"])
+                            if after_checkout:
+                                actual_command(args, **kwargs)
+                            os._exit(75)
+                        return actual_command(args, **kwargs)
+
+                    with mock.patch.multiple(stage, APP=app, ROOT=origin, ORIGINAL_SOURCE=old,
+                                             protected=fixture_protected):
+                        if not after_checkout:
+                            launcher.unlink()
+                            with self.assertRaises(ValueError):
+                                driver.checkout_selected_source(record)
+                            launcher.write_bytes(stage.LEGACY_LAUNCHER)
+                            launcher.chmod(0o500)
+                        child = os.fork()
+                        if child == 0:
+                            try:
+                                with mock.patch.object(stage, "command", side_effect=interrupt):
+                                    driver.checkout_selected_source(record)
+                            finally:
+                                os._exit(1)
+                        _, status = os.waitpid(child, 0)
+                        self.assertEqual(os.waitstatus_to_exitcode(status), 75)
+                        self.assertFalse(launcher.exists())
+                        self.assertEqual(git(app, "rev-parse", "HEAD"), new if after_checkout else old)
+                        saved = stage.decode(driver.receipt.read_bytes())
+                        self.assertFalse(saved["source_handoff"]["completed"])
+                        driver.checkout_selected_source(saved)
+                        self.assertEqual(git(app, "rev-parse", "HEAD"), new)
+                        self.assertEqual(launcher.read_bytes(), stage.LEGACY_LAUNCHER)
+                        self.assertEqual(launcher.stat().st_mode & 0o777, 0o500)
+                        inode = launcher.stat().st_ino
+                        driver.checkout_selected_source(saved)
+                        self.assertEqual(launcher.stat().st_ino, inode)
+                        self.assertTrue(stage.decode(driver.receipt.read_bytes())["source_handoff"]["completed"])
+                        self.assertTrue(stale.exists())
+                        self.assertTrue(orphan.exists())
+                        (app / "tracked").write_text("unapproved fixture edit\n")
+                        with self.assertRaises(ValueError):
+                            driver.checkout_selected_source(saved)
+                        self.assertEqual(launcher.read_bytes(), stage.LEGACY_LAUNCHER)
 
     def test_original_manifest_read_uses_refreshed_inventory_and_verified_bytes(self):
         stage = bond_stage()

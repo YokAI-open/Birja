@@ -35,6 +35,7 @@ BACKUP_CONFIG = Path("/etc/birja/backup.env")
 DOCKER = "/usr/bin/docker"
 ENV = {"PATH": "/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "LANG": "C.UTF-8"}
 ORIGINAL_SOURCE = "c558d7d4deb2e13d005013033c6ae74d3ddffe4e"
+LEGACY_LAUNCHER = b'#!/bin/bash\nexec /usr/local/sbin/birja-deploy "$@"\n'
 COHORTS = {
     "treasury": "us-treasury-note-2029-10-15-4875",
     "corporate": "northern-trust-note-2030-11-19-4150",
@@ -398,11 +399,51 @@ def binding_overlay(binding):
             for name, pair in binding["volumes"].items()}
 
 
+def serving_checkout(lock=None, *, launcher_may_be_absent=False):
+    protected(APP, directory=True)
+    protected(APP / ".git/info/sparse-checkout")
+    git = ["/usr/bin/git", "-C", APP]
+    patterns = command([*git, "sparse-checkout", "list"], lock=lock).decode().splitlines()
+    require(patterns == ["/*", "!/deploy/"])
+    launcher = APP / "deploy/deploy.sh"
+    if launcher.parent.exists() or launcher.parent.is_symlink():
+        protected(launcher.parent, directory=True)
+    present = launcher.exists() or launcher.is_symlink()
+    if present:
+        info = protected(launcher).stat()
+        require(stat.S_IMODE(info.st_mode) == 0o500 and info.st_size == len(LEGACY_LAUNCHER))
+        require(launcher.read_bytes() == LEGACY_LAUNCHER)
+    else:
+        require(launcher_may_be_absent)
+    status = command([*git, "status", "--porcelain=v1", "-z", "--untracked-files=all"], lock=lock)
+    require(status in (b"", b" M deploy/deploy.sh\x00" if present else b" D deploy/deploy.sh\x00"))
+    head = command([*git, "rev-parse", "--verify", "HEAD^{commit}"], lock=lock).decode().strip()
+    return git, head, present
+
+
+def install_legacy_launcher(launcher):
+    require(not launcher.exists() and not launcher.is_symlink())
+    launcher.parent.mkdir(mode=0o755, exist_ok=True)
+    protected(launcher.parent, directory=True)
+    with tempfile.TemporaryDirectory(prefix=".source-handoff-", dir=launcher.parent) as directory:
+        pending = Path(directory) / "deploy.sh"
+        with pending.open("xb") as stream:
+            stream.write(LEGACY_LAUNCHER)
+            stream.flush()
+            os.fchmod(stream.fileno(), 0o500)
+            os.fsync(stream.fileno())
+        os.replace(pending, launcher)
+    descriptor = os.open(launcher.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def original_serving(request, release):
     verify_ops(release, ORIGINAL_SOURCE)
-    git = ["/usr/bin/git", "-C", APP]
-    require(command([*git, "rev-parse", "HEAD"]).decode().strip() == ORIGINAL_SOURCE)
-    require(command([*git, "status", "--porcelain", "-z"]) in (b"", b" M deploy/deploy.sh\x00"))
+    _, head, _ = serving_checkout()
+    require(head == ORIGINAL_SOURCE)
     live = protected(STATE / "deploys.log").read_text().splitlines()[-1].split()
     require(len(live) == 4 and live[1] == ORIGINAL_SOURCE)
     module = load_module("original_bindings", release / "deploy/datastore-bindings.py")
@@ -943,6 +984,50 @@ class ProductionCutover:
         self.restore = load_module("successor_restore", ROOT / "deploy/verify-restore.py")
         self.candidate_readback(record)
 
+    def checkout_selected_source(self, record):
+        self.assert_lock()
+        require(record["writes_may_have_started"] is True)
+        require(record["source"] == self.source and record["tree"] == self.tree)
+        require(record["steps"]["prepare"]["ops_sha256"] == self.ops.name)
+        intent = {"old": ORIGINAL_SOURCE, "new": self.source, "tree": self.tree,
+                  "ops": self.ops.name, "launcher_sha256": hashlib.sha256(LEGACY_LAUNCHER).hexdigest()}
+        pending = intent | {"completed": False}
+        complete = intent | {"completed": True}
+        existing = record.get("source_handoff")
+        require(existing in (None, pending, complete))
+        launcher = APP / "deploy/deploy.sh"
+        git, current, present = serving_checkout(self.lock, launcher_may_be_absent=existing == pending)
+        require(current in (ORIGINAL_SOURCE, self.source) and (existing != complete or current == self.source))
+        if current == self.source and present:
+            require(command([*git, "rev-parse", "HEAD^{tree}"], lock=self.lock).decode().strip() == self.tree)
+            if existing == pending:
+                record["source_handoff"] = complete
+                self.save(record)
+            return
+        if existing is None:
+            record["source_handoff"] = pending
+            self.save(record)
+        try:
+            if current == ORIGINAL_SOURCE:
+                command([*git, "fetch", "--no-tags", ROOT, self.source], lock=self.lock, timeout=120)
+                tree = command([*git, "rev-parse", self.source + "^{tree}"], lock=self.lock).decode().strip()
+                require(tree == self.tree)
+                if present:
+                    launcher.unlink()
+                command([*git, "checkout", "--detach", self.source], lock=self.lock, timeout=120)
+        finally:
+            _, head, present = serving_checkout(self.lock, launcher_may_be_absent=True)
+            require(head in (ORIGINAL_SOURCE, self.source))
+            if head == self.source:
+                require(command([*git, "rev-parse", "HEAD^{tree}"], lock=self.lock).decode().strip() == self.tree)
+            if not present:
+                install_legacy_launcher(launcher)
+            _, restored_head, _ = serving_checkout(self.lock)
+            require(restored_head == head)
+        require(restored_head == self.source)
+        record["source_handoff"] = complete
+        self.save(record)
+
     def start_writers(self, record):
         require(record["writes_may_have_started"] is True)
         self.candidate_readback(record)
@@ -952,12 +1037,7 @@ class ProductionCutover:
             require(inspect_service(service)["Image"] == self.runtime)
         # After the writer boundary the selected ledger is authoritative.
         # Admission is checked by the serving app for each order.
-        git = ["/usr/bin/git", "-C", APP]
-        current = command([*git, "rev-parse", "HEAD"]).decode().strip()
-        require(current in (ORIGINAL_SOURCE, self.source))
-        if current == ORIGINAL_SOURCE:
-            command([*git, "fetch", "--no-tags", ROOT, self.source], timeout=120)
-            self.shell_control(self.ops, 'checkout_source "$1"', self.source)
+        self.checkout_selected_source(record)
         self.activate_ops(self.ops)
         self.dc(self.ops, "up", "-d", "--wait", "--no-build", "--no-deps", *WRITERS,
                 images=self.new_images, timeout=240)
