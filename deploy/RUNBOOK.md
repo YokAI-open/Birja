@@ -947,3 +947,111 @@ Phase7's deferred live-data obligations and stock activation gates remain separa
 ## Out of scope here
 
 Backups (Phase 6), CI auto-deploy (deferred in D-02) and monitoring.
+# Bond release cutover (0031)
+
+Use the protected initial `0031` lane once the exact main source has passed
+the hosted successor recovery job. Use a separate root-owned mode `0700`
+full checkout at the exact released commit, with its matching `origin/main`
+and clean working tree. The approved production request, reviewed inputs and
+CI receipt directory are described in [Bond inputs](BOND-INPUTS.md#first-production-admission).
+The serving checkout at `/srv/birja` stays sparse.
+
+Run the free preflight from the protected checkout before scheduling downtime.
+It checks the predecessor v10 package and `0029` authority, running datastores
+and TLS roles, the selected empty targets and both reviewed packets on the
+host-built runtime. Production configuration and financial rows stay private.
+
+```bash
+python3 deploy/bond-release-stage.py --bond-preflight --tested-source "$BIRJA_RELEASE_SHA"
+```
+
+With production rollout authorization, run the single maintenance command
+from that same checkout. The command keeps one operation lock through every
+handoff. The timer, release wrappers and inventory are prepared through the
+existing recovery procedure.
+
+```bash
+bash deploy/deploy-entrypoint.sh --bond-cutover \
+  --approved-operation bond-0031-cutover --tested-source "$BIRJA_RELEASE_SHA"
+```
+
+The supervisor stages exact retained deploy tooling and the v11 recovery
+package alongside v10. It checks the original routes, host-built runtime
+images, private stock/dividend and daily-capture configuration and hashed
+frontend build. It fences both writers, takes a fresh encrypted `0029`
+backup with the active v10 tools and verifies that snapshot in the approved
+isolated restore clone. It checks the original canonical state and sequence
+positions against the verified snapshot before stopping PostgreSQL and Redis.
+The cold copy reads the measured originals through read-only mounts, uses
+existing empty local targets and compares content and ownership for both data
+directories. The candidate starts with the same PostgreSQL state and Redis
+persistence. Role, TLS and collation checks precede candidate-only migration
+to `0030` and `0031`.
+
+The candidate admits both reviewed packets using the restricted migrator.
+The app and scheduler independently check schema, inputs, current eligibility
+and permissions before the supervisor writes the private durable
+`writes_may_have_started` marker and starts either writer. The supervisor
+checks the selected live volumes, same runtime image and real scheduler
+cycle, updates the backup source and replaces the superseded retained
+`MANIFEST.json` reference. It then activates v11 using the same operation lock.
+
+If the run fails before that marker, inspect `/var/lib/birja/ops/bond-cutover/maintenance.json`
+privately. The supervisor can reopen the verified frozen original on the old
+`0029` stack after a matching independent restore. An interrupted or partial
+copy requires a renewed consistent handoff and approved empty candidates.
+Once the verified original is serving again, retain the stopped attempt's
+private receipt with the recovery evidence. Prepare the new request and empty
+pair before starting a fresh attempt with no active maintenance receipt.
+After the marker, re-run the exact protected command with the same checkout,
+request and retained artifacts to finish the selected `0031` activation.
+The selected candidate pair and original data both remain available for the
+documented compatible recovery paths. Use the independent restore clone for
+backup verification.
+
+```bash
+python3 /var/lib/birja/ops/current/deploy/bond-release-stage.py \
+  --verify-maintenance-receipt /var/lib/birja/ops/bond-cutover/maintenance.json
+bash /var/lib/birja/ops/current/deploy/smoke-prod.sh
+bash /var/lib/birja/ops/current/deploy/smoke-prod.sh --public
+/usr/local/sbin/birja-deploy --bond-status
+/usr/local/sbin/birja-backup
+/usr/local/sbin/birja-backup-status
+/usr/local/sbin/birja-restore-check --snapshot "$BIRJA_POSTROLLOUT_SNAPSHOT_ID" --approved-clone
+```
+
+## Bond source review and live acceptance
+
+At the existing daily backup review, observe the actual `birja-backup.timer`
+trigger after 03:00 UTC and check the matching service invocation and backup
+status. Use the owner as the recipient in the operator review record. On New
+York trading days finish the review by 08:30 local time. Record the observed
+trigger, check time, service invocation, exact serving source, owner and
+result, next eligible opening and earliest exclusive source, agreement or
+calendar deadline. Set the response deadline to the earlier of that opening
+and that expiry. Use the bounded official-source collection, independent
+packet review and restricted publisher in [Bond inputs](BOND-INPUTS.md). Review
+daily CMT at its reviewed publication slot and monthly HQM at its reviewed
+month-end publication slot. If suitable evidence is unavailable at the
+deadline, record the affected issue's held or unavailable result and the next
+eligible review. The ordinary running status reports the exact observed
+reason. An empty legitimate payment queue still permits scheduler readiness.
+
+The live evidence file is root-owned mode `0600` in `/etc/birja/bond-inputs`.
+It contains `format: 1`, `scope: production-bond-0031`, `hostname`, `source`,
+`archive_sha256`, `portfolio_id`, `user_id`, `fills`, `replay`, `recovery` and
+`daily_review`. See `validate_live_pass` in the retained helper for the exact
+receipt fields. Save four normal confirmation receipts in execution order,
+one buy and one matching sell for each issue, with the original accepted
+preview times, exact Decimal cash, face and basis data, linked signed-in
+History and input-version evidence. Record the matching original IDs and
+equal before/after hashes for the replay. Use the fresh post-action `0031`
+snapshot and independently verified isolated restore when setting `recovery`.
+Verify the receipt while its associated timer and recovery evidence is
+current. The verifier checks the actual ledger and prints only scope, source,
+count and receipt digest.
+
+```bash
+python3 /var/lib/birja/ops/current/deploy/bond-release-stage.py \
+  --verify-live-receipt /etc/birja/bond-inputs/live-receipt.json
+```

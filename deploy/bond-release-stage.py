@@ -3,6 +3,7 @@
 
 import argparse
 from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP, localcontext
 import hashlib
 import importlib.util
 import json
@@ -16,6 +17,8 @@ import sys
 import tempfile
 import time
 from urllib.parse import urlsplit
+from uuid import UUID
+from zoneinfo import ZoneInfo
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -440,6 +443,48 @@ def selected_paths(request, volumes):
     return paths
 
 
+ROLE_PROBE = """import asyncio, json, sys
+from types import SimpleNamespace
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
+from app.db.connection import database_connect_args
+
+async def check():
+    settings = SimpleNamespace(env='prod', database_url=json.load(sys.stdin),
+                               database_ssl_ca_file='/run/birja/db-ca.crt')
+    engine = create_async_engine(settings.database_url, hide_parameters=True,
+                                 connect_args=database_connect_args(settings, migration=True))
+    try:
+        async with asyncio.timeout(12), engine.begin() as conn:
+            await conn.exec_driver_sql('SET TRANSACTION READ ONLY')
+            role, verified, revision = (await conn.execute(text('''
+                SELECT session_user, current_user = session_user AND EXISTS(
+                    SELECT 1 FROM pg_roles WHERE rolname = current_user AND rolcanlogin AND NOT (
+                    rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)) AND EXISTS(
+                    SELECT 1 FROM pg_stat_ssl WHERE pid = pg_backend_pid() AND ssl),
+                    (SELECT version_num FROM public.alembic_version)
+            '''))).one()
+            print(json.dumps([role, verified, revision]))
+    finally:
+        await engine.dispose()
+
+asyncio.run(check())
+"""
+
+
+def probe_original_roles(ops, runtime):
+    _, _, config = render(ops)
+    ca = protected(Path("/etc/birja/db-tls/ca.crt"))
+    for service, role in ROLES.items():
+        environment = config["services"][service]["environment"]
+        role_binding(environment, service)
+        outcome = command([DOCKER, "run", "--rm", "--pull", "never", "--network", "birja-prod_data",
+                           "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                           "--mount", f"type=bind,source={ca},target={SSL_CA},readonly", "-i", "--entrypoint",
+                           "python", runtime, "-c", ROLE_PROBE], data=encode(environment["DATABASE_URL"]))
+        require(decode(outcome) == [role, True, "0029"])
+
+
 def read_request(tested_source):
     return validate_request(read_record(INPUTS / "cutover.json"), tested_source, socket.gethostname())
 
@@ -458,6 +503,7 @@ def preflight(request):
     require(str(old_ops / "MANIFEST.json") in config["recovery_files"])
     archive, tree, context_sha = verify_hosted(ROOT, request["release"], request)
     runtime = build_runtime(ROOT, request["release"], context_sha)
+    probe_original_roles(old_ops, runtime)
     issues = check_packets(runtime, packet_bytes(request))
     return {"source": request["release"], "tree": tree, "archive_sha256": digest(archive),
             "runtime_image": runtime, "original_images": old_images, "issues": issues,
@@ -662,6 +708,7 @@ class ProductionCutover:
         require(str(self.original_ops / "MANIFEST.json") in original_config["recovery_files"])
         config_sha = self.backup.config_digest(original_config)
         self.runtime = build_runtime(ROOT, self.source, self.context)
+        probe_original_roles(self.original_ops, self.runtime)
         self.packets = packet_bytes(self.request)
         issues = check_packets(self.runtime, self.packets)
         self.ops = self.stage_ops(ROOT, self.source, bond=True)
@@ -971,17 +1018,265 @@ def serving_evidence(ops, release, runtime, lock):
             "checked_at": datetime.now(timezone.utc).isoformat()}
 
 
+def with_active_stage(action):
+    recovery = current_release(RECOVERY)
+    verify_recovery(recovery, version=10)
+    backup = load_module("active_backup", recovery / "deploy/backup-snapshot.py")
+    require("BIRJA_BACKUP_LOCK_FD" not in os.environ)
+    with backup.acquire_operation_lock(LOCK) as lock:
+        ops = current_release(OPS)
+        record = read_record(OPS / "bond-cutover/maintenance.json")
+        verify_ops(ops, record["source"])
+        require(record["writes_may_have_started"] is True and record["scope"] == "production-bond-0031")
+        require(record["hostname"] == socket.gethostname() and current_release(RECOVERY) == recovery)
+        require(record["archive_sha256"] == recovery.name)
+        require(ops.name == record["steps"]["prepare"]["ops_sha256"])
+        config = backup.load_config([])
+        require(config["release"] == record["source"] and str(ops / "MANIFEST.json") in config["recovery_files"])
+        selection = record["steps"]["select_recovery"]
+        require(selection["archive_sha256"] == recovery.name
+                and selection["backup_config_sha256"] == backup.config_digest(config))
+        report = serving_evidence(ops, record["source"], record["steps"]["prepare"]["runtime"], lock)
+        return action(record, report, backup, config, lock)
+
+
+def status(*, dividend=False):
+    print(encode(with_active_stage(lambda _record, report, *_: report["dividends"] if dividend else report)).decode())
+
+
+def verify_maintenance(file):
+    def verified(record, status_report, *_):
+        require(file == OPS / "bond-cutover/maintenance.json" and read_record(file) == record)
+        steps = record["steps"]
+        require(set(steps) == {"prepare", "fence", "verify_original", "copy_original", "migrate",
+                               "admit", "start_writers", "verify_serving", "select_recovery"})
+        require(steps["migrate"]["revision"] == steps["start_writers"]["revision"] == "0031")
+        require(steps["prepare"]["runtime"] == steps["migrate"]["runtime_image"] ==
+                steps["start_writers"]["writer_image"] == status_report["runtime"])
+        copy = steps["copy_original"]
+        require(copy["canonical_verified"] is True and set(copy["contents"]) == DATASTORES.keys())
+        require(all(copy["volumes"][name]["candidate"] == value for name, value in status_report["volumes"].items()))
+        require(all(hex_id(steps["verify_original"][key]) for key in
+                    ("snapshot_id", "manifest_sha256", "dump_sha256", "canonical_sha256")))
+        return {"ready": True, "release": record["source"], "revision": "0031",
+                "archive_sha256": record["archive_sha256"], "maintenance_sha256": digest(file)}
+
+    print(encode(with_active_stage(verified)).decode())
+
+
+MONEY_FIELDS = ("face", "clean_amount", "accrued_interest", "total", "cash_before", "cash_delta",
+                "cash_after", "face_before", "face_after", "basis_before", "basis_after")
+CENT = Decimal("0.01")
+
+
+def decimal_value(value):
+    require(isinstance(value, str) and re.fullmatch(r"-?\d{1,12}(?:\.\d{1,64})?", value))
+    return Decimal(value)
+
+
+def money_value(value):
+    amount = decimal_value(value)
+    require(amount == amount.quantize(CENT))
+    return amount
+
+
+def identifier(value):
+    require(type(value) is int and 0 < value <= 9223372036854775807)
+    return value
+
+
+def validate_live_pass(value, source, archive):
+    require(set(value) == {"format", "scope", "hostname", "source", "archive_sha256", "portfolio_id",
+                           "user_id", "fills", "recovery", "daily_review", "replay"})
+    require(type(value["format"]) is int and value["format"] == 1)
+    require(value["scope"] == "production-bond-0031" and value["hostname"] == socket.gethostname())
+    require(value["source"] == source and value["archive_sha256"] == archive)
+    identifier(value["portfolio_id"])
+    identifier(value["user_id"])
+    fills = value["fills"]
+    require(isinstance(fills, list) and len(fills) == 4)
+    trade_ids, keys, confirmations, categories = set(), set(), set(), set()
+    prior_by_issue, previous = {}, None
+    for leg in fills:
+        require(set(leg) == set(MONEY_FIELDS) | {"trade_id", "idempotency_key", "side", "issue_key",
+                "preview_at", "preview_expires_at", "opens_at", "closes_at", "executed_at", "history",
+                "confirmation_digest", "input_digest", "history_sha256", "source_id", "model_version"})
+        trade_ids.add(identifier(leg["trade_id"]))
+        keys.add(UUID(leg["idempotency_key"]))
+        confirmations.add(leg["confirmation_digest"])
+        require(all(hex_id(leg[key]) for key in ("input_digest", "confirmation_digest", "history_sha256")))
+        require(leg["issue_key"] in COHORTS.values() and leg["side"] in {"buy", "sell"})
+        categories.add((leg["issue_key"], leg["side"]))
+        require(all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", leg[key])
+                    for key in ("source_id", "model_version")))
+        executed = offset_datetime(leg["executed_at"])
+        require(offset_datetime(leg["opens_at"]) <= offset_datetime(leg["preview_at"]) <= executed)
+        require(executed < min(offset_datetime(leg["closes_at"]), offset_datetime(leg["preview_expires_at"])))
+        numbers = {key: money_value(leg[key]) for key in MONEY_FIELDS}
+        face, delta = numbers["face"], numbers["cash_delta"]
+        require(face == face.to_integral_value() and face > 0)
+        require(numbers["clean_amount"] > 0 and numbers["accrued_interest"] >= 0)
+        require(numbers["total"] == numbers["clean_amount"] + numbers["accrued_interest"])
+        require(numbers["cash_after"] == numbers["cash_before"] + delta and numbers["cash_after"] >= 0)
+        if leg["side"] == "buy":
+            require(delta == -numbers["total"] and numbers["face_after"] == numbers["face_before"] + face)
+            require(numbers["basis_after"] == numbers["basis_before"] - delta)
+        else:
+            require(delta == numbers["total"] and numbers["face_after"] == numbers["face_before"] - face >= 0)
+            with localcontext() as context:
+                context.prec = 50
+                removed = (numbers["basis_before"] * face / numbers["face_before"]
+                           ).quantize(CENT, rounding=ROUND_HALF_UP)
+            require(numbers["basis_before"] - removed == numbers["basis_after"])
+        prior = prior_by_issue.get(leg["issue_key"])
+        if prior is not None:
+            require(prior["side"] == "buy" and leg["side"] == "sell")
+            require(money_value(prior["face_after"]) == numbers["face_before"])
+            require(money_value(prior["basis_after"]) == numbers["basis_before"])
+            require(money_value(prior["face_before"]) == numbers["face_after"])
+        else:
+            require(leg["side"] == "buy")
+        if previous is not None:
+            require(offset_datetime(previous["executed_at"]) <= executed)
+            require(money_value(previous["cash_after"]) == numbers["cash_before"])
+        history = leg["history"]
+        require(history == {"trade_id": leg["trade_id"], "portfolio_id": value["portfolio_id"],
+                            "issue_key": leg["issue_key"], "side": leg["side"],
+                            "face": leg["face"], "cash_delta": leg["cash_delta"]})
+        require(leg["history_sha256"] == hash_json(history))
+        previous = leg
+        prior_by_issue[leg["issue_key"]] = leg
+    require(len(trade_ids) == len(keys) == len(confirmations) == len(categories) == 4)
+    replay = value["replay"]
+    require(set(replay) == {"trade_ids", "before_sha256", "after_sha256"}
+            and replay["trade_ids"] == [leg["trade_id"] for leg in fills])
+    require(hex_id(replay["before_sha256"]) and replay["before_sha256"] == replay["after_sha256"])
+    return fills
+
+
+def reconcile_database(record, lock):
+    # Each interpolated value is an already validated positive integer. No
+    # session secrets, user text, or driver settings enter the query.
+    user, portfolio = identifier(record["user_id"]), identifier(record["portfolio_id"])
+    ids = ",".join(str(identifier(leg["trade_id"])) for leg in record["fills"])
+    query = f"""BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET LOCAL statement_timeout = '10s';
+SET LOCAL TIME ZONE 'UTC';
+SELECT to_jsonb(e) FROM (
+ SELECT t.id AS trade_id, t.idempotency_key::text, t.side, i.issue_key,
+        t.quantity::text AS face, (round(f.clean_per_100 * t.quantity / 100, 2))::text AS clean_amount,
+        (abs(t.cash_delta) - round(f.clean_per_100 * t.quantity / 100, 2))::text AS accrued_interest,
+        abs(t.cash_delta)::text AS total, t.cash_delta::text, f.cash_before::text, t.cash_after::text,
+        f.face_before::text, f.face_after::text, f.basis_before::text, f.basis_after::text,
+        f.confirmation_digest, f.executed_at::text, v.digest AS input_digest, v.source_id, v.model_version
+ FROM public.trades t JOIN public.bond_fill_facts f ON f.trade_id = t.id
+ JOIN public.bond_issues i ON i.id = f.issue_id
+ JOIN public.bond_input_versions v ON v.id = f.input_version_id
+ JOIN public.accounts a ON a.id = t.portfolio_id AND a.user_id = t.user_id
+ WHERE a.id = {portfolio} AND a.user_id = {user} AND a.closed_at IS NULL AND t.id IN ({ids})
+) AS e ORDER BY trade_id;
+SELECT json_build_object('cash', cash::text) FROM public.accounts
+WHERE id = {portfolio} AND user_id = {user} AND closed_at IS NULL;
+SELECT json_build_object('issue_key', i.issue_key, 'quantity', h.quantity::text, 'basis', h.cost_basis::text)
+FROM public.holdings h JOIN public.bond_issues i ON i.coin_id = h.coin_id
+WHERE h.portfolio_id = {portfolio} AND h.user_id = {user};
+ROLLBACK;"""
+    postgres = inspect_service("postgres")["Id"]
+    rows = command([DOCKER, "exec", "-i", postgres, "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
+                    "-U", "birja", "-d", "birja"], lock=lock, data=query.encode()).splitlines()
+    results = [decode(row) for row in rows]
+    db_fills = {item["trade_id"]: item for item in results if "trade_id" in item}
+    require(len(db_fills) == 4)
+    latest = {}
+    for leg in record["fills"]:
+        row = db_fills[leg["trade_id"]]
+        require(all(money_value(leg[key]) == money_value(row[key]) for key in MONEY_FIELDS))
+        require(offset_datetime(leg["executed_at"]) == offset_datetime(row["executed_at"]))
+        require(all(leg[key] == row[key] for key in ("issue_key", "side", "idempotency_key", "input_digest",
+                                                    "confirmation_digest", "source_id", "model_version")))
+        latest[leg["issue_key"]] = leg
+    cash, = (item["cash"] for item in results if "cash" in item)
+    require(money_value(cash) == money_value(record["fills"][-1]["cash_after"]))
+    holdings = {item["issue_key"]: item for item in results if "quantity" in item}
+    for issue, leg in latest.items():
+        item = holdings.get(issue, {"quantity": "0", "basis": "0"})
+        require(money_value(item["quantity"]) == money_value(leg["face_after"]))
+        require(money_value(item["basis"]) == money_value(leg["basis_after"]))
+
+
+def daily_review(value, release):
+    require(set(value) == {"trigger", "checked_at", "service_invocation", "source", "owner",
+                           "next_open_at", "evidence_deadline", "response_by", "result", "next_review_at"})
+    require(value["source"] == release and value["owner"] == "operator")
+    require(value["result"] in {"ready", "closed", "held"} and hex_id(value["service_invocation"], 32))
+    trigger, checked, opening, deadline, response, followup = (
+        offset_datetime(value[key]) for key in ("trigger", "checked_at", "next_open_at", "evidence_deadline",
+                                                 "response_by", "next_review_at"))
+    local = checked.astimezone(ZoneInfo("America/New_York"))
+    require(trigger < checked <= datetime.now(timezone.utc) and local.weekday() < 5
+            and (local.hour, local.minute) <= (8, 30))
+    require(trigger.astimezone(timezone.utc).date() == checked.astimezone(timezone.utc).date())
+    require((trigger.astimezone(timezone.utc).hour, trigger.astimezone(timezone.utc).minute) >= (3, 0))
+    require(response == min(opening, deadline) and followup >= checked)
+    if value["result"] in {"ready", "closed"}:
+        require(response > checked)
+    return trigger
+
+
+def verify_live(file):
+    require(file.parent == INPUTS and os.geteuid() == 0)
+
+    def verified(maintenance, report, backup, config, lock):
+        value = read_record(file)
+        fills = validate_live_pass(value, maintenance["source"], maintenance["archive_sha256"])
+        reconcile_database(value, lock)
+        trigger = daily_review(value["daily_review"], maintenance["source"])
+        timer = command(["/usr/bin/systemctl", "show", "birja-backup.timer", "--timestamp=unix",
+                         "--property=LastTriggerUSec", "--value"], lock=lock).decode().strip()
+        require(timer.startswith("@") and abs(float(timer[1:]) - trigger.timestamp()) < 1)
+        invocation = command(["/usr/bin/systemctl", "show", "birja-backup.service", "--property=InvocationID",
+                              "--value"], lock=lock).decode().strip()
+        require(invocation == value["daily_review"]["service_invocation"])
+        finished = backup.read_state(STATE / "backup", "last-success.json")
+        restored = backup.read_state(STATE / "backup", "restore-last-success.json")
+        require(finished == backup.read_state(STATE / "backup", "last-attempt.json"))
+        require(restored == backup.read_state(STATE / "backup", "restore-last-attempt.json"))
+        require(finished["ok"] is True and restored["ok"] is True)
+        require(all(restored[key] == item for key, item in backup.recovery_binding(config).items()))
+        require(restored["source_release"] == maintenance["source"] and restored["source_revision"] == "0031")
+        require(restored["snapshot_id"] == finished["snapshot_id"])
+        require(value["recovery"] == {key: restored[key] for key in ("snapshot_id", "manifest_sha256", "dump_sha256")})
+        backup.data_time(finished, config)
+        require(finished["data_epoch"] > max(offset_datetime(leg["executed_at"]).timestamp() for leg in fills))
+        require(finished["epoch"] <= restored["started_epoch"] <= restored["completed_epoch"] <= time.time())
+        require(report["ready"] is True and report["revision"] == "0031")
+        return {"ready": True, "release": maintenance["source"], "revision": "0031", "fills": 4,
+                "live_receipt_sha256": digest(file)}
+
+    print(encode(with_active_stage(verified)).decode())
+
+
 def main(argv=None):
     os.umask(0o077)
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("--bond-preflight", action="store_true", required=True)
-    parser.add_argument("--tested-source", required=True)
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--bond-preflight", action="store_true")
+    modes.add_argument("--verify-maintenance-receipt", type=Path)
+    modes.add_argument("--verify-live-receipt", type=Path)
+    parser.add_argument("--tested-source")
     args = parser.parse_args(argv)
-    print(encode(preflight(read_request(args.tested_source))).decode())
+    if args.bond_preflight:
+        print(encode(preflight(read_request(args.tested_source))).decode())
+    elif args.verify_maintenance_receipt:
+        require(args.tested_source is None)
+        verify_maintenance(args.verify_maintenance_receipt)
+    else:
+        require(args.tested_source is None)
+        verify_live(args.verify_live_receipt)
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+    except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError):
         sys.exit("bond release verification failed (diagnostics redacted)")

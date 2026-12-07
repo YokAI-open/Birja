@@ -203,9 +203,10 @@ def main():
     require(release.parent == Path('/var/lib/birja/ops/releases'))
     manifest = verify(release)
     require(Path('/var/lib/birja/ops/current').resolve() == release)
-    if args == ['--bond-status']:
-        require('deploy/bond-release-stage.py' in manifest['files'])
-        bond_stage(release/'deploy/bond-release-stage.py').status()
+    has_bonds = 'deploy/bond-release-stage.py' in manifest['files']
+    if args == ['--bond-status'] or (has_bonds and args == ['--dividend-status']):
+        require(has_bonds)
+        bond_stage(release/'deploy/bond-release-stage.py').status(dividend=args == ['--dividend-status'])
         return
     require(os.environ.get('DEPLOY_REF','main') in {'main','v0.3.1',verify(release)['tested_source']})
     # No caller-controlled bundle/Compose/service routing. Only the supported
@@ -232,7 +233,7 @@ def main():
 
 try:
     main()
-except (ValueError, OSError, KeyError, TypeError, subprocess.TimeoutExpired):
+except (ValueError, OSError, KeyError, TypeError, IndexError, subprocess.SubprocessError):
     print('retained_deploy_failed=true diagnostics=redacted', file=sys.stderr)
     sys.exit(1)
 PY

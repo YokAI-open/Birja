@@ -13,6 +13,30 @@ and reviewed scope. [Phase 28 qualification](../.planning/phases/28-qualify-bond
 Use the displayed issue key when looking up an issue. The normalized packet
 keeps the matched instrument identifier for controlled evidence replay.
 
+## First production admission
+
+On the approved host, protect `/etc/birja/bond-inputs` and its `ci` directory
+as root-owned mode `0700`. Store `treasury-quote.json`, `treasury-contract.json`,
+`corporate-quote.json`, `corporate-contract.json` and `cutover.json` as root-owned
+mode `0600`. The protected CI receipt directory includes the exact verified
+`recovery.tar.gz` and the associated hosted verification records.
+
+The cutover request contains `format: 1`, `approved_host` equal to the host
+name, the full `release` commit, `hosted_run_id`, `archive_sha256`,
+`receipt_sha256`, `previous_archive_sha256`, `previous_ops_sha256` and
+`packet_sha256`. The last object maps the four packet basenames to their
+reviewed SHA-256 values. `volumes` maps `pgdata` and `redisdata` to distinct
+`original` and `candidate` records. Each record contains `name`, `created_at`,
+`driver: local` and `scope: local`. Use the measured running originals and
+the authorized existing empty candidate pair. [Protected cutover](RUNBOOK.md#bond-release-cutover-0031)
+
+The preflight compares protected packet hashes, reviewed input expiry and the
+next covered trading session. The candidate publisher runs once against the
+verified TLS migrator on selected schema `0031`. It compares the committed
+input and contract digests using the application role before writer startup.
+Read `birja-deploy --bond-status` after rollout for the current accepted
+observations, hold reasons, next covered opens and exclusive deadlines.
+
 ## Collect and normalize
 
 1. Review the current issue status, terms and source use. Prepare a local

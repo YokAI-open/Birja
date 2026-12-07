@@ -156,6 +156,48 @@ class BondSupervisorContracts(unittest.TestCase):
                 self.assertEqual(copy_data.call_count, 2)
 
 
+class BondReceiptContracts(unittest.TestCase):
+    def evidence(self, stage):
+        value = {"format": 1, "scope": "production-bond-0031", "hostname": "test-host",
+                 "source": "a" * 40, "archive_sha256": "b" * 64, "portfolio_id": 21, "user_id": 8,
+                 "fills": [], "daily_review": {}, "recovery": {}}
+        for count, (issue, side) in enumerate(((issue, side) for issue in stage.COHORTS.values()
+                                               for side in ("buy", "sell")), start=1):
+            buying = side == "buy"
+            leg = {"trade_id": count, "idempotency_key": f"00000000-0000-0000-0000-{count:012d}",
+                   "side": side, "issue_key": issue, "face": "100.00", "clean_amount": "98.00",
+                   "accrued_interest": "1.00", "total": "99.00", "cash_before": "1000.00" if buying else "901.00",
+                   "cash_delta": "-99.00" if buying else "99.00", "cash_after": "901.00" if buying else "1000.00",
+                   "face_before": "0.00" if buying else "100.00", "face_after": "100.00" if buying else "0.00",
+                   "basis_before": "0.00" if buying else "99.00", "basis_after": "99.00" if buying else "0.00",
+                   "opens_at": "2026-12-07T14:30:00Z", "closes_at": "2026-12-07T21:00:00Z",
+                   "preview_at": f"2026-12-07T15:0{count}:00Z", "executed_at": f"2026-12-07T15:0{count}:01Z",
+                   "preview_expires_at": f"2026-12-07T15:0{count}:45Z", "confirmation_digest": str(count) * 64,
+                   "input_digest": "c" * 64, "source_id": "test-source", "model_version": "test-model"}
+            leg["history"] = {key: leg[key] for key in ("trade_id", "issue_key", "side", "face", "cash_delta")}
+            leg["history"]["portfolio_id"] = value["portfolio_id"]
+            leg["history_sha256"] = stage.hash_json(leg["history"])
+            value["fills"].append(leg)
+        value["replay"] = {"trade_ids": [1, 2, 3, 4], "before_sha256": "f" * 64, "after_sha256": "f" * 64}
+        return value
+
+    def test_receipt_requires_four_original_fills_and_scoped_history(self):
+        stage = bond_stage()
+        with mock.patch.object(stage.socket, "gethostname", return_value="test-host"):
+            value = self.evidence(stage)
+            self.assertEqual(stage.validate_live_pass(value, "a" * 40, "b" * 64), value["fills"])
+            for alteration in ({"cash_delta": "-98.00"}, {"trade_id": 2}, {"history_sha256": "a" * 64},
+                               {"executed_at": "2026-12-07T21:00:00Z"}, {"basis_after": "100.00"}):
+                value = self.evidence(stage)
+                value["fills"][0].update(alteration)
+                with self.subTest(alteration=alteration), self.assertRaises(ValueError):
+                    stage.validate_live_pass(value, "a" * 40, "b" * 64)
+            value = self.evidence(stage)
+            value["replay"]["after_sha256"] = "4" * 64
+            with self.assertRaises(ValueError):
+                stage.validate_live_pass(value, "a" * 40, "b" * 64)
+
+
 class Contracts(unittest.TestCase):
     def test_retained_cutover_reads_its_authenticated_release_control(self):
         tree = ast.parse((HERE / 'selected-cutover.py').read_text())
