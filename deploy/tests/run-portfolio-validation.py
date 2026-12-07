@@ -961,4 +961,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # Staging verifies every directory, including implicit parents made by mkdir.
+    os.umask(0o077)
     main()

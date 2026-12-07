@@ -3,9 +3,9 @@ gsd_state_version: 1.0
 milestone: v1.7
 milestone_name: U.S. Bond Trading
 status: executing
-stopped_at: Phase 31 plans 01–06 passed locally. Plan 07 awaits GitHub publication approval.
-last_updated: "2026-12-07T17:27:28Z"
-last_activity: 2026-12-07 -- Phase 31 plans 01–06 verified locally
+stopped_at: Phase 31 plans 01–06 passed locally. Plan 07 is monitoring CI for PR #67.
+last_updated: "2026-12-07T20:26:21Z"
+last_activity: 2026-12-07 -- Opened bond feature PR #67 and diagnosed recovery CI fixture permissions
 progress:
   total_phases: 4
   completed_phases: 3
@@ -29,8 +29,8 @@ validate the exact release and confirm both bond categories on the serving site.
 
 Phase: 31 (Verify recovery and production trading) — EXECUTING
 Plan: 7 of 9 (6 plans verified locally)
-Status: Awaiting GitHub publication approval for Plan 07
-Last activity: 2026-12-07 -- Phase 31 plans 01–06 verified locally
+Status: Executing Plan 07 in GitHub
+Last activity: 2026-12-07 -- Opened bond feature PR #67 and diagnosed recovery CI fixture permissions
 
 Progress: 3 of 4 phases complete.
 
@@ -133,5 +133,5 @@ December 5. That test used the previous release. [Renewal recheck](phases/26-res
 ## Session
 
 Last Date: 2026-12-07
-Stopped at: Phase 31 plans 01–06 passed locally. Plan 07 awaits GitHub publication approval.
+Stopped at: Phase 31 plans 01–06 passed locally. Plan 07 is monitoring CI for PR #67.
 Resume file: phases/31-verify-recovery-and-production-trading/31-07-PLAN.md

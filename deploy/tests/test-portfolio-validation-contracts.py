@@ -26,6 +26,24 @@ spec.loader.exec_module(runner)
 
 
 class CurrentCampaign(unittest.TestCase):
+    def test_cli_makes_implicit_staging_parents_private(self):
+        run = """
+import runpy
+import sys
+from pathlib import Path
+
+script, staging = sys.argv[1:]
+sys.argv = [script, '--phase', '31', '--suite', 'recovery-successor', '--dry-run']
+runpy.run_path(script, run_name='__main__')
+(Path(staging) / 'implicit' / 'nested').mkdir(mode=0o700, parents=True)
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            subprocess.run(
+                [sys.executable, "-c", run, str(ROOT / "deploy/tests/run-portfolio-validation.py"), temporary],
+                umask=0o022, capture_output=True, check=True, timeout=10,
+            )
+            self.assertEqual((Path(temporary) / "implicit").stat().st_mode & 0o777, 0o700)
+
     def test_actual_db_config_admits_exact_phase15_preflight_project(self):
         script = (ROOT / "deploy/tests/test-db-config.sh").read_text()
         program = script.split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
