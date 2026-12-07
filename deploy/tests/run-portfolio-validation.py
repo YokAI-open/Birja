@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import tarfile
 import re
+import secrets
 import stat
 import tempfile
 from contextlib import contextmanager
@@ -147,8 +148,10 @@ def preflight(suite, *, phase=14, run=subprocess.run, fixture_tail=True):
     if suite != "all-security" and (archive.parent.is_symlink() or archive.parent.exists()):
         raise ValueError("exclusive new recovery archive directory must be absent")
     if fixture_tail:
+        project = ("birja-dividend-recovery-phase31-preflight-" + secrets.token_hex(8) if phase == 31
+                   else "birja-p14-16-preflight" if phase == 14 else "birja-p15-01-preflight")
         run(["bash", "deploy/tests/test-db-config.sh"], cwd=ROOT,
-            env={**env, "BIRJA_TEST_PROJECT": "birja-p14-16-preflight" if phase == 14 else "birja-p15-01-preflight"}, check=True, timeout=300)
+            env={**env, "BIRJA_TEST_PROJECT": project}, check=True, timeout=300)
     return {"ok": True, "suite": suite, "phase": phase, "archive": str(archive), "tools": tools,
             "fixture_tail": "passed" if fixture_tail else "not-run-offline-diagnostic",
             "preserved_archive_sha256": prior, "preserved_phase14_archive_sha256": prior14,

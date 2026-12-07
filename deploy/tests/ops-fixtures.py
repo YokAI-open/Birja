@@ -271,6 +271,9 @@ class BondRecoveryCampaign:
             "-e", "DATABASE_SSL_CA_FILE=/run/birja/db-ca.crt", "-e", "REDIS_URL=" + self.witness.REDIS_URL,
             "-e", "PORTFOLIO_DAILY_CAPTURE_ENABLED=true", "-e", "STOCK_DIVIDEND_POSTING_ENABLED=false",
             "-e", "PRICE_SOURCE=" + ("kraken" if production else "fake"),
+            "-e", "EMAIL_BACKEND=" + ("resend" if production else "console"),
+            "-e", "RESEND_API_KEY=synthetic-fixture-only",
+            "-e", "EMAIL_FROM=fixture@example.invalid",
             "-e", "OTP_HMAC_SECRET=" + "synthetic-otp-" + "x" * 40,
             "-e", "JWT_SECRET=" + "synthetic-jwt-" + "y" * 40,
         ]
@@ -725,7 +728,15 @@ class BondRecoveryCampaign:
 
     def recover_original(self, record):
         assert not record["writes_may_have_started"] and self.pointer.readlink() == self.old_release
-        assert all(not any(slot.iterdir()) for _, slot in self.volume_paths().values())
+        for selected in ("selected_pg", "selected_redis"):
+            container = getattr(self, selected, None)
+            if container and self.owned("container", container)["State"]["Running"]:
+                self.docker("stop", container)
+        if hasattr(self, "frozen"):
+            assert all(self.cutover.filesystem_evidence(paths[0]) == self.frozen[name]
+                       for name, paths in self.volume_paths().items())
+        else:
+            assert all(not any(slot.iterdir()) for _, slot in self.volume_paths().values())
         self.docker("restart", self.original_pg, self.original_redis)
         self.await_pg(self.original_pg)
         assert self.canonical(self.original_pg, self.old_release) == self.baseline
