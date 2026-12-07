@@ -24,7 +24,8 @@ BOND_INPUTS = ROOT / (
 BOND_INPUT_TARGET = "/phase29-bond-inputs.json"
 BOND_HELPERS = ROOT / "backend/tests/bond_payment_fixtures.py"
 BOND_HELPER_TARGET = "/app/bond_payment_fixtures.py"
-BOND_SCHEDULER_URL = "postgresql+asyncpg://birja_scheduler:syntheticBondE2E@postgres:5432/birja"
+# The guarded dividend browser fixture also authenticates this synthetic role.
+BOND_SCHEDULER_URL = "postgresql+asyncpg://birja_scheduler:syntheticSchedulerE2E@postgres:5432/birja"
 BOND_STATIC_COMMAND = [
     "sh", "-c",
     "pnpm run build && exec pnpm exec vite preview --host 0.0.0.0 --port 5173 --strictPort",
