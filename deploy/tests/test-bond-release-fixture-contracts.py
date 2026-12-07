@@ -121,14 +121,17 @@ class FixtureBindingTests(unittest.TestCase):
     def test_replay_can_only_select_the_named_clone(self):
         self.assertEqual(fixture.database_for("prepare"), "birja_test")
         self.assertEqual(fixture.database_for("replay"), "birja_restore_test")
+        self.assertNotEqual(fixture.database_marker(RUN, fixture.database_for("replay")),
+                            fixture.database_marker(RUN, fixture.database_for("prepare")))
         with self.assertRaises(fixture.WitnessError):
             fixture.database_for("deployment")
 
     def test_receipt_must_be_from_the_expected_stage_source_and_fixture(self):
-        receipt = {"operation": "prepare", "source_commit": SOURCE, "fixture_id": RUN}
+        receipt = {"operation": "prepare", "source_commit": SOURCE, "fixture_id": RUN,
+                   "image": self.binding["image"]}
         fixture.validate_previous(receipt, self.binding, "settled")
         for update in ({"operation": "settled"}, {"source_commit": "a" * 40},
-                       {"fixture_id": "0" * 32}):
+                       {"fixture_id": "0" * 32}, {"image": self.binding["image"] | {"id": PG_IMAGE}}):
             with self.subTest(update=update), self.assertRaises(fixture.WitnessError):
                 fixture.validate_previous(receipt | update, self.binding, "settled")
 

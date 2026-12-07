@@ -150,6 +150,10 @@ def database_url(role, database):
     return f"postgresql+asyncpg://{role}:{ROLE_PASSWORDS[role]}@postgres:5432/{database}"
 
 
+def database_marker(fixture_id, database):
+    return f"birja-bond-release:{fixture_id}:{database}"
+
+
 def private_file(path):
     require(path.is_absolute() and path == path.resolve() and path.parts[1] == "tmp",
             "requires a canonical fixture path below /tmp")
@@ -198,16 +202,24 @@ def write_receipt(path, value):
             temporary.unlink(missing_ok=True)
 
 
-def verify_scheduler(scheduler):
+def verify_scheduler(scheduler, ca):
     require(matches(scheduler, r"[a-f0-9]{64}"), "requires an exact scheduler container ID")
     state = docker_inspect("container", scheduler)
-    env = dict(item.split("=", 1) for item in state["Config"]["Env"])
+    config = state["Config"]
+    env = dict(item.split("=", 1) for item in config["Env"])
     require(env.get("ENV") == "prod"
             and env.get("DATABASE_URL") == database_url("birja_scheduler", database_for("settled"))
             and env.get("REDIS_URL") == REDIS_URL
             and env.get("PORTFOLIO_DAILY_CAPTURE_ENABLED") == "true"
-            and state["Config"]["Cmd"] == ["python", "-m", "app.tasks.scheduler"],
+            and config["Cmd"] == ["python", "-m", "app.tasks.scheduler"]
+            and not config["Entrypoint"],
             "expected the ordinary restricted fixture scheduler")
+    cert_mounts = [entry for entry in state["Mounts"]
+                   if entry["Destination"] == env.get("DATABASE_SSL_CA_FILE")]
+    require(len(cert_mounts) == 1 and cert_mounts[0]["Type"] == "bind" and not cert_mounts[0]["RW"],
+            "expected a read-only scheduler fixture CA")
+    mounted = private_file(Path(cert_mounts[0]["Source"]))
+    require(mounted.read_bytes() == ca.read_bytes(), "scheduler fixture CA differs from the app fixture CA")
     return state
 
 
@@ -215,7 +227,8 @@ def validate_previous(prior, binding, operation):
     expected = {"settled": "prepare", "replay": "settled"}.get(operation)
     require(expected is not None and isinstance(prior, dict) and prior.get("operation") == expected
             and prior.get("fixture_id") == binding["fixture_id"]
-            and prior.get("source_commit") == binding["image"]["source_commit"],
+            and prior.get("source_commit") == binding["image"]["source_commit"]
+            and prior.get("image") == binding["image"],
             "private receipt belongs to a different stage, source or fixture")
 
 
@@ -236,7 +249,7 @@ def run_host(args):
     validate_binding(binding)
     image = binding["image"]
     validate_image(image, docker_inspect("image", image["id"]))
-    scheduler = verify_scheduler(args.scheduler) if args.scheduler else None
+    scheduler = verify_scheduler(args.scheduler, ca) if args.scheduler else None
     validate_topology(binding, docker_inspect("network", binding["network"]),
                       docker_inspect("container", binding["postgres"]),
                       docker_inspect("container", binding["redis"]), scheduler)
@@ -271,6 +284,7 @@ def run_host(args):
             "--label", f"{LABEL}={PURPOSE}", "--label", f"{RUN_LABEL}={binding['fixture_id']}",
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
             "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m", "--env", "ENV=prod",
+            "--env", "PYTHONPATH=/app",
             "--entrypoint", "python", *mounts, image["id"], str(RUNTIME / "witness.py"), "child",
         ], timeout=180, stdin=json.dumps(request).encode()))
     require(result["operation"] == operation and result["source_commit"] == source,
@@ -281,7 +295,7 @@ def run_host(args):
 
 
 @asynccontextmanager
-async def runtime_engines(database):
+async def runtime_engines(database, fixture_id):
     from sqlalchemy import text
     from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -306,10 +320,12 @@ async def runtime_engines(database):
                     SELECT session_user, current_user, current_database(), ssl,
                            (SELECT NOT (rolsuper OR rolcreaterole OR rolcreatedb
                                        OR rolreplication OR rolbypassrls)
-                            FROM pg_catalog.pg_roles WHERE rolname = current_user)
+                            FROM pg_catalog.pg_roles WHERE rolname = current_user),
+                           pg_catalog.shobj_description((SELECT oid FROM pg_catalog.pg_database
+                                                         WHERE datname=current_database()), 'pg_database')
                     FROM pg_catalog.pg_stat_ssl WHERE pid = pg_backend_pid()
                 """))).one()
-                require(tuple(actual) == (role, role, database, True, True),
+                require(tuple(actual) == (role, role, database, True, True, database_marker(fixture_id, database)),
                         "wrong isolated database identity")
                 require(await require_schema(conn, consumer="bond_payment") == "0031",
                         "wrong isolated database revision")
@@ -517,7 +533,7 @@ async def orders(migrator, app_role, client, portfolio, foreign):
                               expected_code=reason, json={"side": side, "face": invalid_face})
             previous = await order_preview(client, path, "buy", face)
             if cohort == "treasury":
-                clock.at += timedelta(minutes=1)
+                clock.at += timedelta(seconds=10)
                 payload = packet.model_dump(mode="json")
                 observation = payload["issue"]["observation"]
                 observation["acquired_at"] = clock.at.isoformat()
@@ -610,17 +626,21 @@ async def portfolio_state(migrator, root):
 async def check_fill_basis(migrator, fills):
     from sqlalchemy import text
 
+    buy_basis = {}
     async with migrator() as db:
         for booked in fills:
             receipt = booked["receipt"]
             basis = (await db.execute(text("""
                 SELECT basis_before, basis_after FROM public.bond_fill_facts WHERE trade_id=:id
             """), {"id": int(receipt["trade_id"])})).one()
+            key = (receipt["portfolio_id"], receipt["issue_key"])
             if receipt["side"] == "buy":
-                require(tuple(basis) == (Decimal(0), amount(receipt["total"])),
+                buy_basis[key] = amount(receipt["total"])
+                require(tuple(basis) == (Decimal(0), buy_basis[key]),
                         "buy cost basis differs from the exact dirty cash cost")
             else:
-                require(basis[0] > 0 and basis[1] == 0, "full sale did not retire the cost basis")
+                require(tuple(basis) == (buy_basis[key], Decimal(0)),
+                        "full sale did not retire the original exact cost basis")
 
 
 async def prepare_settlement(migrator, client, root, closed):
@@ -657,6 +677,7 @@ async def prepare_settlement(migrator, client, root, closed):
                     < database_now, "fixture payment must be due at the actual database time")
             payload = base.entry_contract.model_dump(mode="json")
             payload["terms"]["issue_id"] = key
+            payload["terms"]["review"]["issue_id"] = key
             entry = reviewed_packet(payload)
             registered = {key: RegisteredBond(cohort, "Phase 31 synthetic settlement", symbol,
                                                entry.terms.identifier)}
@@ -816,11 +837,13 @@ async def run_child(requested):
     prior = requested["prior"]
     if operation != "prepare":
         validate_previous(prior, binding, operation)
-    async with runtime_engines(database) as engines, app_clients(database) as (client, other, outbox):
+    async with runtime_engines(database, binding["fixture_id"]) as engines, app_clients(database) as (
+        client, other, outbox
+    ):
         app_role = async_sessionmaker(engines["birja_app"], expire_on_commit=False)
         migrator = async_sessionmaker(engines["birja_migrator"], expire_on_commit=False)
         common = {"operation": operation, "source_commit": binding["image"]["source_commit"],
-                  "fixture_id": binding["fixture_id"]}
+                  "image": binding["image"], "fixture_id": binding["fixture_id"]}
         if operation == "prepare":
             inherited = await inherited_state(migrator)
             selected = await sign_in(client, OWNER, outbox)
@@ -836,7 +859,8 @@ async def run_child(requested):
                              "sibling": await portfolio_state(migrator, foreign),
                              "cookies": dict(client.cookies), "fills": fills, "admission": admission,
                              "due": due, "prepared_at": at, "pre_payment_cash": cash, "inherited": inherited,
-                             "summary": {"stage": operation, "revision": "0031", "fills": len(fills)}}
+                             "summary": {"stage": operation, "revision": "0031", "fills": len(fills),
+                                         "admitted_categories": len(admission)}}
         client.cookies.update(prior["cookies"])
         root = prior["root"]
         require(root in {item["id"] for item in await request(client, "GET", "/api/v2/portfolios", 200)},
