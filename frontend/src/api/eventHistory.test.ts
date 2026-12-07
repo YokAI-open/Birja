@@ -207,6 +207,22 @@ it("preserves co-due receipts, New York fill dates and the full precision locked
   );
 });
 
+it("reconciles an exact half-even tie and the smallest retained price difference", () => {
+  for (const [price, amount] of [
+    ["100.005", "-100.00"],
+    ["100.005" + "0".repeat(96) + "1", "-100.01"],
+  ]) {
+    const fill = {
+      ...bondBuy,
+      face: "100",
+      cash_delta: amount,
+      price: { ...bondBuy.price, clean_per_100: price, accrued_per_100: "0", dirty_per_100: price },
+    };
+    expect(isEventHistoryPage(page([fill]))).toBe(true);
+    expect(isEventHistoryPage(page([{ ...fill, cash_delta: "-100.02" }]))).toBe(false);
+  }
+});
+
 it("rejects malformed or inconsistent bond dates, economics and issue identity", () => {
   for (const mutated of [
     { ...bondCoupon, issue_key: "" },

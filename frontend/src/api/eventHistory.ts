@@ -1,12 +1,15 @@
 import { apiFetch } from "./client";
+import { isBondIssueKey, type BondMark } from "./bonds";
 import { isPortfolioId } from "./portfolios";
 import {
   DEFAULT_EVENT_HISTORY_FILTERS,
+  historyActivities,
+  historyAssets,
   isPortfolioHistoryCursor,
   type EventHistoryFilters,
 } from "./history";
 
-type EventBase<K extends string, A extends "crypto" | "stock"> = {
+type EventBase<K extends string, A extends Exclude<EventHistoryFilters["asset"], "all">> = {
   kind: K;
   /** Stable public identity, kind + ':' + canonical source bigint. */
   id: string;
@@ -64,7 +67,40 @@ export type EventDividendCorrection = EventBase<"dividend_correction", "stock"> 
   /** Bounded, owner-filtered immutable original, including when outside this page. */
   original: EventDividend;
 };
-export type EventHistoryItem = EventTrade | EventDividend | EventSplit | EventDividendCorrection;
+type BondEvent<K extends "bond_trade" | "coupon" | "principal"> = Omit<
+  EventBase<K, "bond">,
+  "catalog_id"
+> & {
+  issue_key: string;
+  effective_on: string;
+  /** Whole USD face, distinct from cash and price per $100. */
+  face: string;
+};
+type BondFillPrice = {
+  price_kind: "modeled";
+  model_version: BondMark["model_version"];
+  clean_per_100: string;
+  accrued_per_100: string;
+  dirty_per_100: string;
+  source_id: string;
+  source_version: string;
+  observed_on: string;
+};
+export type EventBondTrade = BondEvent<"bond_trade"> & {
+  side: "buy" | "sell";
+  filled_at: string;
+  price: BondFillPrice;
+};
+export type EventBondCoupon = BondEvent<"coupon"> & { coupon_percent: string };
+export type EventBondPrincipal = BondEvent<"principal"> & { retired_cost_basis: string };
+export type EventHistoryItem =
+  | EventTrade
+  | EventDividend
+  | EventSplit
+  | EventDividendCorrection
+  | EventBondTrade
+  | EventBondCoupon
+  | EventBondPrincipal;
 export type EventHistoryPage = { items: EventHistoryItem[]; next_cursor: string | null };
 
 const record = (v: unknown): v is Record<string, unknown> =>
@@ -121,6 +157,11 @@ function shares(v: unknown): bigint | null {
   const n = fixed(v);
   return n !== null && n % SCALE === 0n ? n / SCALE : null;
 }
+function roundedHalfEven(value: bigint, divisor: bigint): bigint {
+  const q = value / divisor;
+  const r = (value % divisor) * 2n;
+  return q + (r > divisor || (r === divisor && q % 2n !== 0n) ? 1n : 0n);
+}
 const baseKeys = "kind id recorded_at asset_type symbol name cash_delta";
 const termKeys = "eligible_quantity rate cutoff ex_date record_date payable_date";
 const eventKeys = (v: Record<string, unknown>, fields: string) =>
@@ -136,10 +177,7 @@ function terms(v: Record<string, unknown>): boolean {
   );
 }
 function roundedTarget(v: Record<string, unknown>): bigint {
-  const value = shares(v.eligible_quantity)! * fixed(v.rate)!;
-  const q = value / CENT,
-    r = value % CENT;
-  return (q + (r > CENT / 2n || (r === CENT / 2n && q % 2n !== 0n) ? 1n : 0n)) * CENT;
+  return roundedHalfEven(shares(v.eligible_quantity)! * fixed(v.rate)!, CENT) * CENT;
 }
 function base(v: Record<string, unknown>): boolean {
   const catalog = Object.hasOwn(v, "catalog_id");
@@ -147,7 +185,7 @@ function base(v: Record<string, unknown>): boolean {
     typeof v.kind === "string" &&
     publicId(v.id, v.kind) &&
     timestamp(v.recorded_at) &&
-    (v.asset_type === "crypto" || v.asset_type === "stock") &&
+    (v.asset_type === "crypto" || v.asset_type === "stock" || v.asset_type === "bond") &&
     typeof v.symbol === "string" &&
     (catalog
       ? v.asset_type === "stock" &&
@@ -157,6 +195,96 @@ function base(v: Record<string, unknown>): boolean {
     text(v.name, 256) &&
     cents(v.cash_delta, true) !== null
   );
+}
+
+const BOND_PRICE_DIGITS = 100;
+const BOND_PRICE_SCALE = 10n ** BigInt(BOND_PRICE_DIGITS);
+// The server permits model components to differ at sub-48-digit precision.
+const BOND_PRICE_TOLERANCE = BOND_PRICE_SCALE / 10n ** 48n;
+function bondPriceFixed(v: unknown): bigint | null {
+  if (typeof v !== "string" || !/^(?:0|[1-9][0-9]{0,13})(?:\.[0-9]{1,100})?$/.test(v)) return null;
+  const [whole, fraction = ""] = v.split(".");
+  return BigInt(whole + fraction.padEnd(BOND_PRICE_DIGITS, "0"));
+}
+const bondTimestamp = (v: unknown): v is string => timestamp(v) && /\.\d{6}Z$/.test(v);
+const newYorkCalendar = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+function newYorkDate(v: string): string {
+  const parts = newYorkCalendar.formatToParts(new Date(v));
+  const value = (type: "year" | "month" | "day") => parts.find((p) => p.type === type)?.value;
+  return `${value("year")}-${value("month")}-${value("day")}`;
+}
+function lockedDirtyPrice(price: unknown, effectiveOn: string): bigint | null {
+  if (
+    !record(price) ||
+    !exact(
+      price,
+      "price_kind model_version clean_per_100 accrued_per_100 dirty_per_100 source_id source_version observed_on",
+    ) ||
+    price.price_kind !== "modeled" ||
+    (price.model_version !== "treasury_cmt_ytm_v1" &&
+      price.model_version !== "corporate_hqm_spot_v1") ||
+    !text(price.source_id, 512) ||
+    !text(price.source_version, 512) ||
+    !dateOnly(price.observed_on) ||
+    price.observed_on > effectiveOn
+  )
+    return null;
+  const clean = bondPriceFixed(price.clean_per_100);
+  const accrued = bondPriceFixed(price.accrued_per_100);
+  const dirty = bondPriceFixed(price.dirty_per_100);
+  if (clean === null || clean <= 0n || accrued === null || dirty === null || dirty <= 0n)
+    return null;
+  const difference = dirty - clean - accrued;
+  return difference > -BOND_PRICE_TOLERANCE && difference < BOND_PRICE_TOLERANCE ? dirty : null;
+}
+function bondItem(v: Record<string, unknown>): boolean {
+  const face = shares(v.face);
+  if (
+    !isBondIssueKey(v.issue_key) ||
+    !dateOnly(v.effective_on) ||
+    !bondTimestamp(v.recorded_at) ||
+    v.effective_on > newYorkDate(v.recorded_at) ||
+    face === null ||
+    face <= 0n
+  )
+    return false;
+  const keys = baseKeys + " issue_key effective_on face";
+  const cash = cents(v.cash_delta, true)!;
+  if (v.kind === "principal")
+    return (
+      exact(v, keys + " retired_cost_basis") &&
+      cents(v.retired_cost_basis) !== null &&
+      cash === face * SCALE
+    );
+  if (v.kind === "coupon") {
+    const rate = bondPriceFixed(v.coupon_percent);
+    return (
+      exact(v, keys + " coupon_percent") &&
+      rate !== null &&
+      rate > 0n &&
+      rate < 100n * BOND_PRICE_SCALE &&
+      cash > 0n &&
+      cash === roundedHalfEven(rate * face, 2n * BOND_PRICE_SCALE) * CENT
+    );
+  }
+  if (
+    v.kind !== "bond_trade" ||
+    !exact(v, keys + " side filled_at price") ||
+    (v.side !== "buy" && v.side !== "sell") ||
+    !bondTimestamp(v.filled_at) ||
+    v.filled_at > v.recorded_at ||
+    v.effective_on !== newYorkDate(v.filled_at)
+  )
+    return false;
+  const dirty = lockedDirtyPrice(v.price, v.effective_on);
+  if (dirty === null) return false;
+  const total = roundedHalfEven(face * dirty, BOND_PRICE_SCALE) * CENT;
+  return total > 0n && cash === (v.side === "buy" ? -total : total);
 }
 function dividend(v: unknown): v is EventDividend {
   if (
@@ -180,6 +308,7 @@ function dividend(v: unknown): v is EventDividend {
 }
 function item(v: unknown): v is EventHistoryItem {
   if (!record(v) || !base(v)) return false;
+  if (v.asset_type === "bond") return bondItem(v);
   if (v.kind === "dividend") return dividend(v);
   if (v.kind === "trade") {
     if (
@@ -301,7 +430,7 @@ export function isEventHistoryPage(
         item(event) &&
         (filters.asset === "all" || event.asset_type === filters.asset) &&
         (filters.activity === "all" ||
-          (event.kind === "trade"
+          (event.kind === "trade" || event.kind === "bond_trade"
             ? event.side === filters.activity
             : event.kind === filters.activity ||
               (filters.activity === "dividend" && event.kind === "dividend_correction"))),
@@ -326,8 +455,8 @@ export async function fetchEventHistory(
   if (!isPortfolioId(portfolioId)) throw new Error("Invalid portfolio target");
   const filters = { activity, asset };
   if (
-    !["all", "buy", "sell", "dividend", "split"].includes(activity) ||
-    !["all", "stock", "crypto"].includes(asset) ||
+    !historyActivities.includes(activity) ||
+    !historyAssets.includes(asset) ||
     (cursor !== undefined && !isPortfolioHistoryCursor(cursor, "mixed", portfolioId, filters)) ||
     (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 100))
   )
