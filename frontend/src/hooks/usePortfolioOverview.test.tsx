@@ -2,7 +2,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { cashPortfolio, mixedPortfolio } from "@/test/portfolioFixtures";
+import { cashPortfolio, mixedBondPortfolio, mixedPortfolio } from "@/test/portfolioFixtures";
 import { contextFixture } from "@/test/stockTradeFixtures";
 import { usePortfolioOverview } from "./usePortfolioOverview";
 import { usePortfolio } from "./usePortfolio";
@@ -251,6 +251,28 @@ it("shares root stock restrictions with detail caches without contaminating sibl
   });
   expect(hook.result.current.data?.[0].total_value).toBeNull();
 });
+it("keeps a bond-aware book's known value after stock authority expires", async () => {
+  const { wrapper } = setup();
+  const { portfolio_id: id, ...book } = mixedBondPortfolio();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => Promise.resolve(json([{ ...book, id, description: "" }, row("2")]))),
+  );
+  const { result } = renderHook(() => usePortfolioOverview(), { wrapper });
+  await waitFor(() => expect(result.current.data?.[0].total_value).toBe("10066.49"));
+  vi.mocked(performance.now).mockReturnValue(50_000);
+  act(() => window.dispatchEvent(new Event("focus")));
+  expect(result.current.data?.[0]).toMatchObject({
+    known_value: "9864.49",
+    total_value: null,
+    valuation_complete: false,
+    class_values: { stocks: null, bonds: "2043.94" },
+    pending_bond_cash: book.pending_bond_cash,
+  });
+  expect(result.current.data?.[1]).toMatchObject(row("2"));
+  expect(result.current.data?.[1].pending_bond_cash).toBeUndefined();
+});
+
 it("does not renew source proof when receiving the same expired statement again", async () => {
   const { wrapper } = setup();
   vi.stubGlobal(

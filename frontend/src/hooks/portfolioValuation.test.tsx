@@ -2,7 +2,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { mixedPortfolio } from "@/test/portfolioFixtures";
+import { mixedBondPortfolio, mixedPortfolio } from "@/test/portfolioFixtures";
 import { contextFixture } from "@/test/stockTradeFixtures";
 import type { PortfolioTarget } from "./usePortfolioTarget";
 import { usePortfolio } from "./usePortfolio";
@@ -208,6 +208,48 @@ it("does not let a sibling's same-symbol stock restriction poison this projectio
   expect(result.current.data?.total_value).toBeNull();
   expect(result.current.data?.cash).toBe("9796.00");
 });
+it("preserves exact known bond cash and holdings when a stock is redacted or the book changes", async () => {
+  const { client, wrapper, target } = setup();
+  const one = target(),
+    two = target("2"),
+    next = deferred();
+  const body = mixedBondPortfolio();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url: RequestInfo | URL) =>
+      String(url).endsWith("/2") ? next.promise : Promise.resolve(json(body)),
+    ),
+  );
+  const hook = renderHook(({ t }) => usePortfolio(t), { wrapper, initialProps: { t: one.value } });
+  await waitFor(() => expect(hook.result.current.data?.total_value).toBe("10066.49"));
+
+  const context = contextFixture();
+  context.action.state = "reconciling";
+  act(() => client.setQueryData(["stockContext", alice, "1", 0, "AAPL"], context));
+  expect(hook.result.current.data).toMatchObject({
+    cash: "7696.00",
+    known_value: "9864.49",
+    total_value: null,
+    total_pl: null,
+    valuation_complete: false,
+    unvalued_holding_count: 1,
+    prices_as_of: body.valued_at,
+    class_values: { cash: "7696.00", stocks: null, crypto: "124.55", bonds: "2043.94" },
+    class_allocation_percent: { cash: null, stocks: null, crypto: null, bonds: null },
+    pending_bond_cash: body.pending_bond_cash,
+  });
+  const bond = hook.result.current.data?.holdings.find(({ asset_class }) => asset_class === "bond");
+  expect(bond).toEqual({ ...body.holdings.at(-1), allocation_percent: null });
+  expect(hook.result.current.data?.holdings.find(({ symbol }) => symbol === "AAPL")?.mid).toBeNull();
+
+  one.live.value = false;
+  hook.rerender({ t: two.value });
+  expect(hook.result.current.data).toBeUndefined();
+  await act(async () => next.resolve(json(portfolio("2"))));
+  await waitFor(() => expect(hook.result.current.data?.portfolio_id).toBe("2"));
+  expect(hook.result.current.data?.pending_bond_cash).toBeUndefined();
+});
+
 it("partitions hidden monotone unit guards by root rather than equal symbol", async () => {
   const { wrapper, target } = setup(),
     one = target(),
