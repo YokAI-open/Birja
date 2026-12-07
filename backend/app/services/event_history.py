@@ -10,11 +10,16 @@ from decimal import Decimal
 from fractions import Fraction
 from typing import Any, cast
 
-from sqlalchemy import Text, false, literal, select, true, tuple_, union_all
+from fastapi import HTTPException
+from sqlalchemy import Text, false, literal, select, text, true, tuple_, union_all
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
+from sqlalchemy.sql import Select
 
+from app.db.schema_contract import SUPPORTED
+from app.models.bond import BondFillFacts, BondInputVersion, BondIssue
+from app.models.bond_payment import BondObligation, BondPaymentReceipt
 from app.models.corporate_action import (
     StockActionRevision,
     StockOwnershipMovement,
@@ -26,7 +31,13 @@ from app.models.stock_catalog import StockCatalogListing
 from app.models.stock_catalog_finance import StockCatalogFillEvidence, StockCatalogInstrument
 from app.models.stock_execution import StockFillFacts
 from app.models.trade import Trade
-from app.schemas.event_history import EventDividend, EventHistoryFilters, EventHistoryPage
+from app.schemas.event_history import (
+    BondEventHistoryFilters,
+    EventDividend,
+    EventHistoryFilters,
+    EventHistoryPage,
+)
+from app.services.bond_authority import NEW_YORK
 from app.services.history import validate_portfolio_read
 from app.services.portfolios import OwnedActivePortfolio
 
@@ -34,6 +45,10 @@ MAX_ID = 9223372036854775807
 TIMESTAMP = re.compile(r"[1-9][0-9]{3}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z")
 DEFAULT_FILTERS = EventHistoryFilters()
 CURSOR_FIELDS = {"v", "recorded_at", "kind_rank", "source_id", "portfolio_id"}
+LEGACY_RANKS = (1, 2, 3, 4)
+BOND_TRADE_RANK = 5
+PAYMENT_RANKS = {"coupon": 6, "principal": 7}
+HistoryFilters = EventHistoryFilters | BondEventHistoryFilters
 
 
 class InvalidCursor(ValueError):
@@ -46,16 +61,33 @@ class EventHistoryCursor:
     kind_rank: int
     source_id: int
     portfolio_id: int
-    filters: EventHistoryFilters = DEFAULT_FILTERS
+    filters: HistoryFilters = DEFAULT_FILTERS
 
 
-def encode_cursor(value: EventHistoryCursor) -> str:
+def _bond_ranks(filters: HistoryFilters) -> tuple[int, ...]:
+    if filters.asset not in ("all", "bond"):
+        return ()
+    if filters.activity == "all":
+        return (BOND_TRADE_RANK, *PAYMENT_RANKS.values())
+    if filters.activity in ("buy", "sell"):
+        return (BOND_TRADE_RANK,)
+    rank = PAYMENT_RANKS.get(filters.activity)
+    return () if rank is None else (rank,)
+
+
+def _cursor_version(rank: int, filters: HistoryFilters) -> int:
+    if rank > LEGACY_RANKS[-1]:
+        return 5
+    return 4 if filters.filtered else 3
+
+
+def encode_cursor(value: EventHistoryCursor, *, include_bonds: bool = False) -> str:
     if value.recorded_at.tzinfo is None or value.recorded_at.utcoffset() is None:
         raise InvalidCursor()
-    if type(value.source_id) is not int:
+    if type(value.source_id) is not int or type(value.kind_rank) is not int:
         raise InvalidCursor()
     obj = {
-        "v": 4 if value.filters.filtered else 3,
+        "v": _cursor_version(value.kind_rank, value.filters),
         "portfolio_id": str(value.portfolio_id),
         "recorded_at": value.recorded_at.astimezone(UTC)
         .isoformat(timespec="microseconds")
@@ -72,7 +104,12 @@ def encode_cursor(value: EventHistoryCursor) -> str:
     )
     if type(value.portfolio_id) is not int:
         raise InvalidCursor()
-    decode_cursor(encoded, expected_portfolio_id=value.portfolio_id, expected_filters=value.filters)
+    decode_cursor(
+        encoded,
+        expected_portfolio_id=value.portfolio_id,
+        expected_filters=value.filters,
+        include_bonds=include_bonds,
+    )
     return encoded
 
 
@@ -89,7 +126,8 @@ def decode_cursor(
     value: str,
     *,
     expected_portfolio_id: int,
-    expected_filters: EventHistoryFilters = DEFAULT_FILTERS,
+    expected_filters: HistoryFilters = DEFAULT_FILTERS,
+    include_bonds: bool = False,
 ) -> EventHistoryCursor:
     try:
         if (
@@ -106,12 +144,19 @@ def decode_cursor(
         expected_fields = (
             CURSOR_FIELDS | {"activity", "asset"} if expected_filters.filtered else CURSOR_FIELDS
         )
-        expected_version = 4 if expected_filters.filtered else 3
         if not isinstance(obj, dict) or set(obj) != expected_fields:
             raise InvalidCursor()
         if json.dumps(obj, separators=(",", ":"), ensure_ascii=True) != decoded:
             raise InvalidCursor()
-        if type(obj["v"]) is not int or obj["v"] != expected_version:
+        rank = obj["kind_rank"]
+        if type(rank) is not int or type(obj["v"]) is not int:
+            raise InvalidCursor()
+        if rank in LEGACY_RANKS:
+            if expected_filters.asset == "bond" or expected_filters.activity in PAYMENT_RANKS:
+                raise InvalidCursor()
+        elif not include_bonds or rank not in _bond_ranks(expected_filters):
+            raise InvalidCursor()
+        if obj["v"] != _cursor_version(rank, expected_filters):
             raise InvalidCursor()
         if expected_filters.filtered and (
             obj["activity"],
@@ -127,10 +172,8 @@ def decode_cursor(
             or int(portfolio_id) != expected_portfolio_id
         ):
             raise InvalidCursor()
-        stamp, rank, identifier = obj["recorded_at"], obj["kind_rank"], obj["source_id"]
+        stamp, identifier = obj["recorded_at"], obj["source_id"]
         if not isinstance(stamp, str) or TIMESTAMP.fullmatch(stamp) is None:
-            raise InvalidCursor()
-        if type(rank) is not int or rank not in (1, 2, 3, 4):
             raise InvalidCursor()
         if not isinstance(identifier, str) or re.fullmatch(r"[1-9][0-9]{0,18}", identifier) is None:
             raise InvalidCursor()
@@ -194,13 +237,151 @@ def _dividend(
     }
 
 
+def _bond_sources(
+    user_id: int,
+    portfolio_id: int,
+    filters: HistoryFilters,
+    ranks: tuple[int, ...],
+) -> list[Select[tuple[datetime, int, int]]]:
+    sources: list[Select[tuple[datetime, int, int]]] = []
+    if BOND_TRADE_RANK in ranks:
+        trades = (
+            select(Trade.created_at, literal(BOND_TRADE_RANK), Trade.id)
+            .join(
+                BondFillFacts,
+                (BondFillFacts.trade_id == Trade.id)
+                & (BondFillFacts.user_id == user_id)
+                & (BondFillFacts.portfolio_id == portfolio_id)
+                & (BondFillFacts.coin_id == Trade.coin_id),
+            )
+            .where(Trade.user_id == user_id, Trade.portfolio_id == portfolio_id)
+        )
+        if filters.activity in ("buy", "sell"):
+            trades = trades.where(Trade.side == filters.activity)
+        sources.append(trades)
+    for kind, rank in PAYMENT_RANKS.items():
+        if rank in ranks:
+            sources.append(
+                select(BondPaymentReceipt.recorded_at, literal(rank), BondPaymentReceipt.id).where(
+                    BondPaymentReceipt.user_id == user_id,
+                    BondPaymentReceipt.portfolio_id == portfolio_id,
+                    BondPaymentReceipt.kind == kind,
+                )
+            )
+    return sources
+
+
+async def _project_bond_events(
+    db: AsyncSession, user_id: int, portfolio_id: int, ids: dict[int, list[int]]
+) -> dict[tuple[int, int], dict[str, Any]]:
+    projected: dict[tuple[int, int], dict[str, Any]] = {}
+    if trade_ids := ids.get(BOND_TRADE_RANK):
+        fills = (
+            await db.execute(
+                select(Trade, BondFillFacts, BondIssue, BondInputVersion, Coin.symbol)
+                .join(
+                    BondFillFacts,
+                    (BondFillFacts.trade_id == Trade.id)
+                    & (BondFillFacts.user_id == user_id)
+                    & (BondFillFacts.portfolio_id == portfolio_id)
+                    & (BondFillFacts.coin_id == Trade.coin_id),
+                )
+                .join(
+                    BondIssue,
+                    (BondIssue.id == BondFillFacts.issue_id) & (BondIssue.coin_id == Trade.coin_id),
+                )
+                .join(
+                    BondInputVersion,
+                    (BondInputVersion.id == BondFillFacts.input_version_id)
+                    & (BondInputVersion.issue_id == BondIssue.id),
+                )
+                .join(Coin, Coin.id == BondIssue.coin_id)
+                .where(
+                    Trade.user_id == user_id,
+                    Trade.portfolio_id == portfolio_id,
+                    Trade.id.in_(trade_ids),
+                )
+            )
+        ).all()
+        for trade, fill, issue, version, symbol in fills:
+            projected[(BOND_TRADE_RANK, trade.id)] = {
+                "kind": "bond_trade",
+                "id": f"bond_trade:{trade.id}",
+                "asset_type": "bond",
+                "recorded_at": _stamp(trade.created_at),
+                "filled_at": _stamp(fill.executed_at),
+                "effective_on": fill.executed_at.astimezone(NEW_YORK).date().isoformat(),
+                "symbol": symbol,
+                "name": issue.issuer,
+                "issue_key": issue.issue_key,
+                "face": _number(trade.quantity),
+                "side": trade.side,
+                "cash_delta": _number(trade.cash_delta),
+                "price": {
+                    "price_kind": "modeled",
+                    "model_version": version.model_version,
+                    "clean_per_100": _number(fill.clean_per_100),
+                    "accrued_per_100": _number(fill.accrued_per_100),
+                    "dirty_per_100": _number(fill.dirty_per_100),
+                    "source_id": version.source_id,
+                    "source_version": version.source_version,
+                    "observed_on": version.observed_on.isoformat(),
+                },
+            }
+    payment_ids = [
+        receipt_id for rank in PAYMENT_RANKS.values() for receipt_id in ids.get(rank, ())
+    ]
+    if payment_ids:
+        receipts = (
+            await db.execute(
+                select(BondPaymentReceipt, BondIssue, Coin.symbol, BondObligation.coupon_percent)
+                .join(BondIssue, BondIssue.id == BondPaymentReceipt.issue_id)
+                .join(Coin, Coin.id == BondIssue.coin_id)
+                .join(
+                    BondObligation,
+                    (BondObligation.id == BondPaymentReceipt.obligation_id)
+                    & (BondObligation.issue_id == BondPaymentReceipt.issue_id)
+                    & (BondObligation.kind == BondPaymentReceipt.kind)
+                    & (BondObligation.due_on == BondPaymentReceipt.effective_on),
+                )
+                .where(
+                    BondPaymentReceipt.user_id == user_id,
+                    BondPaymentReceipt.portfolio_id == portfolio_id,
+                    BondPaymentReceipt.id.in_(payment_ids),
+                )
+            )
+        ).all()
+        for receipt, issue, symbol, rate in receipts:
+            kind = receipt.kind
+            details = (
+                {"coupon_percent": _number(cast(Decimal, rate))}
+                if kind == "coupon"
+                else {"retired_cost_basis": _number(receipt.basis_before)}
+            )
+            projected[(PAYMENT_RANKS[kind], receipt.id)] = {
+                "kind": kind,
+                "id": f"{kind}:{receipt.id}",
+                "asset_type": "bond",
+                "recorded_at": _stamp(receipt.recorded_at),
+                "effective_on": receipt.effective_on.isoformat(),
+                "symbol": symbol,
+                "name": issue.issuer,
+                "issue_key": issue.issue_key,
+                "face": _number(receipt.credited_face),
+                "cash_delta": _number(receipt.amount),
+                **details,
+            }
+    return projected
+
+
 async def list_event_history(
     db: AsyncSession,
     *,
     portfolio: OwnedActivePortfolio,
     limit: int = 25,
     cursor: str | None = None,
-    filters: EventHistoryFilters = DEFAULT_FILTERS,
+    filters: HistoryFilters = DEFAULT_FILTERS,
+    include_bonds: bool = False,
 ) -> EventHistoryPage:
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("History limit must be between 1 and 100")
@@ -209,11 +390,25 @@ async def list_event_history(
     if type(user_id) is not int or not 1 <= user_id <= MAX_ID:
         raise ValueError("Invalid History owner")
     boundary = (
-        decode_cursor(cursor, expected_portfolio_id=portfolio_id, expected_filters=filters)
+        decode_cursor(
+            cursor,
+            expected_portfolio_id=portfolio_id,
+            expected_filters=filters,
+            include_bonds=include_bonds,
+        )
         if cursor is not None
         else None
     )
     await validate_portfolio_read(db, portfolio)
+    bond_ranks = _bond_ranks(filters) if include_bonds else ()
+    if bond_ranks:
+        versions = (await db.scalars(text("SELECT version_num FROM public.alembic_version"))).all()
+        if len(versions) != 1 or versions[0] not in SUPPORTED["portfolio"]:
+            raise HTTPException(503, detail={"code": "service_unavailable"})
+        if versions[0] != "0031":
+            bond_ranks = ()
+    if boundary is not None and boundary.kind_rank not in (*LEGACY_RANKS, *bond_ranks):
+        raise InvalidCursor()
     # Owner, asset and activity predicates run before the seek and lookahead.
     trade_assets = ("crypto", "stock") if filters.asset == "all" else (filters.asset,)
     trade_events = (
@@ -227,16 +422,22 @@ async def list_event_history(
             Trade.user_id == user_id,
             Trade.portfolio_id == portfolio_id,
             Coin.asset_class.in_(trade_assets),
-            true() if filters.activity in ("all", "buy", "sell") else false(),
+            true()
+            if filters.asset != "bond" and filters.activity in ("all", "buy", "sell")
+            else false(),
         )
     )
     if filters.activity in ("buy", "sell"):
         trade_events = trade_events.where(Trade.side == filters.activity)
     include_dividends = (
-        true() if filters.asset != "crypto" and filters.activity in ("all", "dividend") else false()
+        true()
+        if filters.asset in ("all", "stock") and filters.activity in ("all", "dividend")
+        else false()
     )
     include_splits = (
-        true() if filters.asset != "crypto" and filters.activity in ("all", "split") else false()
+        true()
+        if filters.asset in ("all", "stock") and filters.activity in ("all", "split")
+        else false()
     )
     sources = union_all(
         trade_events,
@@ -256,6 +457,7 @@ async def list_event_history(
             StockDividendDecision.portfolio_id == portfolio_id,
             include_dividends,
         ),
+        *_bond_sources(user_id, portfolio_id, filters, bond_ranks),
     ).subquery("owned_events")
     stmt = select(sources)
     if boundary is not None:
@@ -272,7 +474,10 @@ async def list_event_history(
     ).limit(limit + 1)
     rows = (await db.execute(stmt)).all()
     selected = rows[:limit]
-    ids = {rank: [r.source_id for r in selected if r.kind_rank == rank] for rank in (1, 2, 3, 4)}
+    ids = {
+        rank: [r.source_id for r in selected if r.kind_rank == rank]
+        for rank in (*LEGACY_RANKS, *bond_ranks)
+    }
     projected: dict[tuple[int, int], Any] = {}
     if ids[4]:
         trades = (
@@ -479,6 +684,7 @@ async def list_event_history(
                 ),
                 **_action_identity(catalog_id, saved),
             }
+    projected.update(await _project_bond_events(db, user_id, portfolio_id, ids))
     if any((row.kind_rank, row.source_id) not in projected for row in selected):
         raise ValueError("Incomplete owned History projection")
     items = [projected[(row.kind_rank, row.source_id)] for row in selected]
@@ -488,7 +694,8 @@ async def list_event_history(
         next_cursor = encode_cursor(
             EventHistoryCursor(
                 last.recorded_at, last.kind_rank, last.source_id, portfolio_id, filters
-            )
+            ),
+            include_bonds=include_bonds,
         )
     await validate_portfolio_read(db, portfolio, final=True)
     return EventHistoryPage(items=items, next_cursor=next_cursor)
