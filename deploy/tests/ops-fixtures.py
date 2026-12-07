@@ -7,8 +7,11 @@ import copy
 import ctypes
 import fcntl
 import importlib.util
+import io
 import json
 import os
+import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -17,6 +20,7 @@ import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
@@ -38,7 +42,10 @@ def package_current_archive(archive, *, successor=False, phase=21):
     producer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(producer)
     if successor:
-        package = {21: producer.bundle_package_v7, 24: producer.bundle_package_v8, 27: producer.bundle_package_v9}[phase]
+        package = {
+            21: producer.bundle_package_v7, 24: producer.bundle_package_v8,
+            27: producer.bundle_package_v9, 31: producer.bundle_package_v10,
+        }[phase]
         package(archive, recovery=r)
     else:
         producer.bundle_package_v4(archive, recovery=r)
@@ -55,9 +62,755 @@ def archive_profile(archive, sha):
                       ('deploy-recovery-v7', 6, '0026'),
                       ('deploy-recovery-v8', 7, '0027'),
                       ('deploy-recovery-v9', 8, '0028'),
-                      ('deploy-recovery-v10', 9, '0029')}:
+                      ('deploy-recovery-v10', 9, '0029'),
+                      ('deploy-recovery-v11', 10, '0031')}:
         raise ValueError('unsupported authenticated campaign family')
     return family[0]
+
+
+def load_fixture(name, path=None):
+    spec = importlib.util.spec_from_file_location(name, path or ROOT / "deploy/tests" / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+BOND_ADMISSION_SHAPE = """
+import asyncio
+import json
+import sys
+from datetime import datetime, UTC
+from pathlib import Path
+from sqlalchemy.ext.asyncio import AsyncSession
+
+sys.path.insert(0, '/run/birja-inputs')
+archive = Path('/run/birja-inputs/inputs.json')
+clock = datetime(2026, 12, 7, 16, tzinfo=UTC)
+"""
+BOND_ADMISSION_PUBLISH = BOND_ADMISSION_SHAPE + """
+from app.core.config import get_settings
+from app.services.bond_payment_rules import ContractReviewPacket
+from app.tasks.bond_publish import publish_bond_input
+from app.tasks.bond_release_status import check_packet
+from app.db.connection import database_connect_args
+from sqlalchemy.ext.asyncio import create_async_engine
+from bond_payment_fixtures import archived_contract_payload, controlled_quote, renew_contract
+
+async def main():
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, connect_args=database_connect_args(settings))
+    expected = {}
+    try:
+        async with AsyncSession(engine) as owner, owner.begin():
+            for category in ('treasury', 'corporate'):
+                template = ContractReviewPacket.model_validate_json(
+                    json.dumps(archived_contract_payload(category, archive=archive)))
+                contract = renew_contract(template, clock)
+                packet = controlled_quote(contract, clock, archive=archive)
+                assert check_packet(packet.issue_key, packet, contract, as_of=clock).status == 'ready'
+                saved = await publish_bond_input(owner, packet, contract=contract, clock=lambda: clock)
+                assert saved.version_id is not None and saved.refusal is None
+                expected[packet.issue_key] = [packet.digest(), saved.version_id]
+        print(json.dumps(expected, sort_keys=True))
+    finally:
+        await engine.dispose()
+
+asyncio.run(main())
+"""
+BOND_ADMISSION_CHECK = BOND_ADMISSION_SHAPE + """
+from app.core.config import get_settings
+from app.tasks.bond_release_status import _read_admitted_schema, _runtime_engine, check_admitted
+
+async def main():
+    engine = _runtime_engine(get_settings(), 'birja_app')
+    try:
+        async with engine.begin() as conn:
+            assert await _read_admitted_schema(conn, 'birja_app') == '0031'
+            async with AsyncSession(conn) as app:
+                admitted = await check_admitted(app, as_of=clock)
+        assert all(issue.status == 'ready' for issue in admitted)
+        print(json.dumps({row.issue_key: [row.input_digest, row.version_id] for row in admitted}, sort_keys=True))
+    finally:
+        await engine.dispose()
+
+asyncio.run(main())
+"""
+
+
+class BondRecoveryCampaign:
+    """Run the protected writer-boundary supervisor on one owned fixture."""
+
+    def __init__(self, root, archive, archive_sha, image, predecessor):
+        self.root, self.archive, self.archive_sha = root, archive, archive_sha
+        self.image, self.predecessor = image, predecessor
+        self.source = portfolio_sources()
+        self.contracts = load_fixture("test-portfolio-recovery-contracts")
+        self.witness = load_fixture("bond-release-fixture")
+        self.smoke = load_fixture("portfolio-smoke")
+        self.cutover = load_fixture("bond_release_stage", ROOT / "deploy/bond-release-stage.py")
+        self.producer = r.backup_module()
+        module = load_fixture("datastore_bindings", ROOT / "deploy/datastore-bindings.py")
+        self.images = module.images()
+        self.labels = {"org.birja.fixture": "bond-release",
+                       "org.birja.fixture.id": secrets.token_hex(16)}
+        self.fixture_id = self.labels["org.birja.fixture.id"]
+        self.name = "birja-bond-recovery-" + self.fixture_id
+        self.host = root / "host"
+        self.ca = root / "ca.crt"
+        self.key = root / "server.key"
+        self.password = root / "restic-password"
+        self.password.write_text(secrets.token_hex(32) + "\n")
+        self.password.chmod(0o600)
+        self.owned_containers = set()
+        self.owned_networks = set()
+        self.owned_volumes = set()
+
+    def command(self, *args, data=None, env=None, timeout=90, allowed=(0,)):
+        result = subprocess.run(
+            list(map(str, args)), input=data, capture_output=True, check=False,
+            cwd=ROOT, env=r.ENV if env is None else env, timeout=timeout,
+        )
+        if result.returncode not in allowed:
+            raise ValueError(f"{Path(args[0]).name} fixture operation {args[1]} failed "
+                             f"(exit {result.returncode}): {result.stderr.decode()[-1500:]}")
+        return result.stdout
+
+    def docker(self, *args, **kwargs):
+        return self.command("/usr/bin/docker", *args, **kwargs)
+
+    def labels_args(self):
+        return [arg for key, value in self.labels.items() for arg in ("--label", f"{key}={value}")]
+
+    def owned(self, kind, identity):
+        item, = json.loads(self.docker(kind, "inspect", identity))
+        labels = item["Config"]["Labels"] if kind == "container" else item["Labels"]
+        assert all(labels.get(key) == value for key, value in self.labels.items())
+        assert item["Name"] == identity if kind == "volume" else item["Id"] == identity
+        return item
+
+    def network(self, lane):
+        identity = self.docker("network", "create", "--internal", *self.labels_args(),
+                               f"{self.name}-{lane}").decode().strip()
+        self.owned_networks.add(identity)
+        assert self.owned("network", identity)["Internal"]
+        return identity
+
+    def volume(self, name):
+        result = self.docker("volume", "create", *self.labels_args(), f"{self.name}-{name}").decode().strip()
+        self.owned_volumes.add(result)
+        volume = self.owned("volume", result)
+        assert volume["Driver"] == volume["Scope"] == "local" and not volume["Options"]
+        return volume
+
+    def run_service(self, *args):
+        result = self.docker("run", "-d", "--pull", "never", *self.labels_args(),
+                             "--security-opt", "no-new-privileges", *args).decode().strip()
+        self.owned_containers.add(result)
+        return result
+
+    def await_pg(self, identity):
+        self.owned("container", identity)
+        for _ in range(40):
+            try:
+                self.docker("exec", identity, "pg_isready", "-h", "127.0.0.1",
+                            "-U", "birja_test", "-d", "postgres", timeout=5)
+                return
+            except ValueError:
+                time.sleep(1)
+        status = self.docker("logs", "--tail", "12", identity).decode().strip()
+        raise ValueError("owned PostgreSQL did not reach readiness: " + status[-1400:])
+
+    def postgres(self, network, volume, *, seed=False):
+        target = ["-p", "127.0.0.1::5432"] if seed else ["--network", network, "--network-alias", "postgres"]
+        container = self.run_service(
+            *target, "--user", "70:70", "-v", f"{volume['Name']}:/var/lib/postgresql",
+            "-v", f"{self.ca}:/fixture-ca.crt:ro", "-v", f"{self.key}:/fixture-key.key:ro",
+            "-e", "PGDATA=/var/lib/postgresql/18/docker", "-e", "POSTGRES_USER=birja_test",
+            "-e", "POSTGRES_PASSWORD=test", "-e", "POSTGRES_DB=birja_test", self.images["postgres"],
+            "-c", "ssl=on", "-c", "ssl_cert_file=/fixture-ca.crt",
+            "-c", "ssl_key_file=/fixture-key.key",
+        )
+        assert self.owned("container", container)["Image"] == self.images["postgres"]
+        self.await_pg(container)
+        return container
+
+    def redis(self, network, volume):
+        identity = self.run_service(
+            "--network", network, "--network-alias", "redis", "-v", f"{volume['Name']}:/data",
+            self.images["redis"], "--requirepass", "test-redis", "--appendonly", "yes",
+        )
+        assert self.owned("container", identity)["Image"] == self.images["redis"]
+        for _ in range(20):
+            try:
+                if self.redis_cmd(identity, "PING") == b"PONG":
+                    return identity
+            except ValueError:
+                pass
+            time.sleep(1)
+        raise ValueError("owned Redis did not reach readiness")
+
+    def redis_cmd(self, identity, *args):
+        self.owned("container", identity)
+        return self.docker("exec", "-e", "REDISCLI_AUTH=test-redis", identity, "redis-cli", *args).strip()
+
+    def sql(self, identity, query, database="birja_test", *args):
+        self.owned("container", identity)
+        assert database in ("birja_test", "birja_restore_test")
+        return self.docker(
+            "exec", "-i", identity, "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
+            "-U", "birja_test", "-d", database, *args, data=query.encode(),
+        )
+
+    def runtime_args(self, role, network, *, database="birja_test", production=True):
+        password = self.witness.ROLE_PASSWORDS.get(role, "test")
+        assert role in (*self.witness.ROLE_PASSWORDS, "birja_test")
+        return [
+            "--network", network,
+            "-v", f"{self.ca}:/run/birja/db-ca.crt:ro", "-e", f"ENV={'prod' if production else 'test'}",
+            "-e", f"DATABASE_URL=postgresql+asyncpg://{role}:{password}@postgres:5432/{database}",
+            "-e", "DATABASE_SSL_CA_FILE=/run/birja/db-ca.crt", "-e", "REDIS_URL=" + self.witness.REDIS_URL,
+            "-e", "PORTFOLIO_DAILY_CAPTURE_ENABLED=true", "-e", "STOCK_DIVIDEND_POSTING_ENABLED=false",
+            "-e", "PRICE_SOURCE=" + ("kraken" if production else "fake"),
+            "-e", "OTP_HMAC_SECRET=" + "synthetic-otp-" + "x" * 40,
+            "-e", "JWT_SECRET=" + "synthetic-jwt-" + "y" * 40,
+        ]
+
+    def runtime(self, image, role, *args, data=None, database="birja_test", production=True,
+                network=None, mounts=(), allowed=(0,)):
+        target = network or self.sandbox
+        assert target in self.owned_networks
+        return self.docker(
+            "run", "--rm", "-i", "--pull", "never",
+            *self.labels_args(), "--security-opt", "no-new-privileges",
+            *self.runtime_args(role, target, database=database, production=production),
+            *mounts, "--entrypoint", "python", image, *args, data=data, timeout=150, allowed=allowed,
+        )
+
+    def roles(self, container):
+        self.sql(container, """
+          CREATE ROLE birja_migrator LOGIN NOINHERIT PASSWORD 'fixture-migrator-only';
+          CREATE ROLE birja_app LOGIN NOINHERIT PASSWORD 'test-app';
+          CREATE ROLE birja_scheduler LOGIN NOINHERIT PASSWORD 'test-scheduler';
+          CREATE ROLE birja_action_operator NOLOGIN NOINHERIT;
+          GRANT USAGE,CREATE ON SCHEMA public TO birja_migrator;
+          REVOKE CREATE ON SCHEMA public FROM PUBLIC,birja_app,birja_scheduler;
+          GRANT USAGE ON SCHEMA public TO birja_app,birja_scheduler;
+        """)
+
+    def bootstrap(self, container, checkout):
+        self.sql(container, (checkout / "deploy/db/bootstrap-roles.sql").read_text(), "birja_test",
+                 "-v", "bootstrap=birja_test", "-v", "db_name=birja_test", "-v", "apply=on",
+                 "-v", "app_password=test-app", "-v", "scheduler_password=test-scheduler",
+                 "-v", "migrator_password=fixture-migrator-only")
+
+    def materialize(self, revision):
+        destination = self.root / ("source-" + revision)
+        destination.mkdir(mode=0o700)
+        payload = self.source.source_archive("portfolio" + revision, archive=self.archive,
+                                             archive_sha=self.archive_sha)
+        with tarfile.open(fileobj=io.BytesIO(payload)) as retained:
+            retained.extractall(destination, filter="data")
+        self.source.verify_source_tree(destination, payload)
+        return destination
+
+    def remove(self, identity):
+        self.owned("container", identity)
+        self.docker("container", "rm", "-f", identity)
+        self.owned_containers.remove(identity)
+
+    def canonical(self, container, release, database="birja_test"):
+        reader = self.contracts.load("verify-restore", release)
+        with mock.patch.object(reader, "sql", lambda _, query, db=reader.CLONE:
+                               self.sql(container, query, db)):
+            report = reader.canonical([], database)
+        reader.recovery_contract().validate_manifest(report)
+        return report
+
+    def evidence(self, label, value):
+        path = self.root / (label + ".json")
+        self.producer.atomic(path, value)
+        return path
+
+    def load_original(self):
+        self.old = self.materialize("0029")
+        seed_source = self.materialize("0027")
+        repository = Path(source_git("rev-parse", "--absolute-git-dir").decode().strip())
+        self.old_archive = self.root / "predecessor.tar.gz"
+        self.command(
+            "/usr/bin/python3", self.old / "deploy/backup-snapshot.py", "bundle-v9", "--output",
+            self.old_archive, timeout=300,
+            env={**r.ENV, "GIT_DIR": str(repository), "GIT_WORK_TREE": str(self.old)},
+        )
+        self.old_sha = r.digest(self.old_archive)
+        r.bundle_install(self.old_archive, self.old_sha, str(self.host), required_profile="deploy-recovery-v10")
+        self.old_release = self.host / "var/lib/birja/recovery/releases" / self.old_sha
+        self.pointer = self.old_release.parent.parent / "current"
+        self.command("/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                     "-subj", "/CN=birja-local-bond-fixture",
+                     "-addext", "subjectAltName=IP:127.0.0.1,DNS:postgres", "-keyout", self.key, "-out", self.ca)
+        self.ca.chmod(0o444)
+        self.key.chmod(0o600)
+        os.chown(self.key, 70, 70)
+        self.sandbox = self.network("selected")
+        self.volumes = {
+            logical: {kind: self.volume(logical + "-" + kind) for kind in ("original", "candidate")}
+            for logical in ("pgdata", "redisdata")
+        }
+        seed = self.postgres(self.sandbox, self.volumes["pgdata"]["original"], seed=True)
+        self.roles(seed)
+        port, = self.owned("container", seed)["NetworkSettings"]["Ports"]["5432/tcp"]
+        assert port["HostIp"] == "127.0.0.1" and int(port["HostPort"]) >= 1024
+        url = f"postgresql+asyncpg://birja_test:test@127.0.0.1:{port['HostPort']}/birja_test"
+        migrate_url = url.replace("birja_test:test@", "birja_migrator:fixture-migrator-only@")
+        python = ROOT / "backend/.venv/bin/python"
+        seed_env = {
+            **r.ENV, "ENV": "test", "PRICE_SOURCE": "fake", "DATABASE_SSL_CA_FILE": str(self.ca),
+            "DATABASE_URL": url, "PYTHONPATH": str(seed_source / "backend"),
+            "REDIS_URL": "redis://127.0.0.1:1/0",
+            "OTP_HMAC_SECRET": "synthetic-otp-" + "x" * 40, "JWT_SECRET": "synthetic-jwt-" + "y" * 40,
+            "BIRJA_BOND_FIXTURE_ID": self.fixture_id, "BIRJA_CATALOG_TEST_CONTAINER": seed,
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        self.command(python, "-m", "alembic", "-c", seed_source / "backend/alembic.ini",
+                     "upgrade", "0027", env={**seed_env, "DATABASE_URL": migrate_url})
+        self.bootstrap(seed, seed_source)
+        self.stock_receipts = self.root / "stock-receipts.json"
+        self.command(
+            python, ROOT / "deploy/tests/test-portfolio-recovery-contracts.py", "--catalog-economics",
+            "seed", self.stock_receipts, "0027", env=seed_env, timeout=180,
+        )
+        self.stock_receipts.chmod(0o444)
+        self.command(python, "-m", "alembic", "-c", self.old / "backend/alembic.ini",
+                     "upgrade", "0029", env=seed_env | {"PYTHONPATH": str(self.old / "backend"),
+                                                       "DATABASE_URL": migrate_url})
+        self.bootstrap(seed, self.old)
+        self.remove(seed)
+        self.original_pg = self.postgres(self.sandbox, self.volumes["pgdata"]["original"])
+        self.original_redis = self.redis(self.sandbox, self.volumes["redisdata"]["original"])
+        assert self.redis_cmd(self.original_redis, "SET", "fixture:copied", "phase31-owned") == b"OK"
+        day = self.sql(self.original_pg,
+                       "SELECT (clock_timestamp() AT TIME ZONE 'America/New_York')::date").decode().strip()
+        activation = json.loads(self.runtime(
+            self.predecessor["id"], "birja_migrator", "-m", "app.tasks.stock_dividend_activation",
+            "--bind", "--launch-date", day,
+        ))
+        assert activation["revision"] == "0029" and activation["status"] == "bound"
+        self.baseline = self.canonical(self.original_pg, self.old_release)
+        assert self.baseline["tables"]["stock_dividend_payments"]["count"] > 0
+        assert self.baseline["dividend_launch_policy"] is not None
+
+    def role_probe(self, image, revision, network, *, database="birja_test", allowed=(0,)):
+        program = f"EXPECTED_REVISION = {revision!r}\n" + self.contracts.CATALOG_ROLE_PROBE
+        return self.runtime(image["id"], "birja_test", "-", data=program.encode(),
+                            production=False, network=network, database=database, allowed=allowed)
+
+    def replay_stocks(self, image, revision, network):
+        program = io.StringIO()
+        receipt = Path("/run/birja/catalog-receipts.json")
+        with contextlib.redirect_stdout(program):
+            self.contracts.catalog_runtime_program("replay", receipt, revision)
+        self.runtime(image["id"], "birja_test", "-", data=program.getvalue().encode(),
+                     database=r.CLONE, production=False, network=network,
+                     mounts=("-v", f"{self.stock_receipts}:{receipt}:ro"))
+
+    def start_scheduler(self, image, *, capture):
+        opts = self.runtime_args("birja_scheduler", self.sandbox)
+        if not capture:
+            opts[opts.index("PORTFOLIO_DAILY_CAPTURE_ENABLED=true")] = "PORTFOLIO_DAILY_CAPTURE_ENABLED=false"
+        return self.run_service(*opts, "--network-alias", "scheduler", "--entrypoint", "", image["id"],
+                                "python", "-m", "app.tasks.scheduler")
+
+    def assert_lock(self):
+        with self.producer.acquire_operation_lock(self.root / "operation.lock", str(self.descriptor)):
+            pass
+
+    def save(self, record):
+        self.assert_lock()
+        self.evidence("transition", record)
+
+    def prepare(self, _record):
+        assert self.pointer.readlink() == self.old_release
+        self.staged = r.bundle_stage(self.archive, self.archive_sha, str(self.host))
+        assert self.pointer.readlink() == self.old_release
+        assert b"catalog_runtime_verified_tls=true" in self.role_probe(
+            self.predecessor, "0029", self.sandbox)
+        return {"old_archive_sha256": self.old_sha, "staged_archive_sha256": self.archive_sha}
+
+    def fence(self, _record):
+        self.remove(self.original_scheduler)
+        assert self.pointer.readlink() == self.old_release
+        return {"old_writers_stopped": True}
+
+    def encrypted_restore(self, container, release, revision, archive, archive_sha):
+        self.assert_lock()
+        self.owned("container", container)
+        stage = self.root / ("snapshot-" + revision)
+        stage.mkdir(mode=0o700)
+        backup = self.contracts.load("backup-snapshot", release)
+        consumer = self.contracts.load("verify-restore", release)
+        restic = release / "tools/restic"
+        assert r.digest(restic) == r.RESTIC_SHA and r.digest(archive) == archive_sha
+        repo = self.root / ("repository-" + revision)
+        job = backup.Job({
+            "_synthetic": True, "state_dir": str(self.root), "password_file": str(self.password),
+            "repository": str(repo), "source_project": "birja-ops-test", "docker_binary": "/usr/bin/docker",
+            "restic_binary": str(restic), "db_user": "birja_test", "db_name": "birja_test",
+            "release": self.predecessor["source_commit"] if revision == "0029" else self.image["source_commit"],
+            "timeout_seconds": 120, "max_stage_bytes": 64 * 1024 * 1024,
+        })
+        job.dc = ["/usr/bin/docker", "exec", "-i", container]
+        job.bundle, job.start_utc, job.data_epoch = stage, backup.utc(), int(time.time())
+        job.snapshot()
+        manifest_path = stage / "manifest.json"
+        expected = json.loads(manifest_path.read_text())
+        assert expected["revision"] == revision
+        shutil.copyfile(archive, stage / "recovery.tar.gz")
+        flags = [restic, "--repo", repo, "--password-file", self.password, "--no-cache"]
+        self.command(*flags, "init")
+        result = subprocess.run(
+            list(map(str, flags)) + ["backup", "--json", "database.dump", "manifest.json", "recovery.tar.gz"],
+            cwd=stage, env=r.ENV, check=True, capture_output=True, timeout=180,
+        )
+        snapshot, = [line["snapshot_id"] for line in map(json.loads, result.stdout.splitlines())
+                     if line.get("message_type") == "summary"]
+        assert re.fullmatch(r"[a-f0-9]{64}", snapshot)
+        restored = self.root / ("restored-" + revision)
+        self.command(*flags, "restore", "--verify", snapshot, "--target", restored, timeout=180)
+        assert all(r.digest(restored / file) == r.digest(stage / file)
+                   for file in ("manifest.json", "database.dump", "recovery.tar.gz"))
+        assert r.digest(restored / "recovery.tar.gz") == archive_sha
+        self.command(*flags, "check", "--read-data", timeout=180)
+        # A fresh server gets the dump and its authenticated version-specific
+        # authority. The witness verifies the selected application image over TLS.
+        clone_network = self.network("restore-" + revision)
+        clone_pg = self.postgres(clone_network, self.volume("restore-pg-" + revision))
+        clone_redis = self.redis(clone_network, self.volume("restore-redis-" + revision))
+        assert self.redis_cmd(clone_redis, "DBSIZE") == b"0"
+        self.roles(clone_pg)
+        self.docker("exec", clone_pg, "createdb", "-U", "birja_test", consumer.CLONE)
+        self.sql(clone_pg, "REVOKE CREATE ON SCHEMA public FROM PUBLIC;"
+                 "GRANT USAGE,CREATE ON SCHEMA public TO birja_migrator;", consumer.CLONE)
+        self.docker(
+            "exec", "-i", clone_pg, "pg_restore", "-U", "birja_test", "-d", consumer.CLONE,
+            "--role=birja_migrator", "--no-acl", "--no-owner", "--exit-on-error", "--single-transaction",
+            data=(restored / "database.dump").read_bytes(),
+        )
+        with mock.patch.object(consumer, "sql", lambda _, query, db=consumer.CLONE:
+                               self.sql(clone_pg, query, db)):
+            consumer.restore_closure_authority([], expected)
+            consumer.verify([], expected, quarantined=False)
+        after = self.canonical(clone_pg, release, consumer.CLONE)
+        consumer.closure_evidence_matches(after, expected)
+        assert after["closure_contract"] == expected["closure_contract"]
+        assert b"phase31-owned" not in (restored / "database.dump").read_bytes()
+        self.assert_lock()
+        return SimpleNamespace(
+            postgres=clone_pg, redis=clone_redis, network=clone_network, canonical=after,
+            proof={"snapshot_id": snapshot, "archive_sha256": archive_sha,
+                   "manifest_sha256": r.digest(manifest_path), "dump_sha256": r.digest(stage / "database.dump"),
+                   "postgres": clone_pg, "redis": clone_redis},
+        )
+
+    def verify_original(self, _record):
+        assert self.pointer.readlink() == self.old_release
+        assert self.canonical(self.original_pg, self.old_release) == self.baseline
+        self.original_clone = self.encrypted_restore(
+            self.original_pg, self.old_release, "0029", self.old_archive, self.old_sha)
+        r.closure_evidence_matches(self.original_clone.canonical, self.baseline)
+        assert self.original_clone.canonical["closure_contract"] == self.baseline["closure_contract"]
+        assert b"catalog_runtime_verified_tls=true" in self.role_probe(
+            self.predecessor, "0029", self.original_clone.network, database=r.CLONE)
+        self.replay_stocks(self.predecessor, "0029", self.original_clone.network)
+        assert self.canonical(self.original_clone.postgres, self.old_release, r.CLONE) == self.original_clone.canonical
+        assert self.canonical(self.original_pg, self.old_release) == self.baseline
+        return self.original_clone.proof
+
+    def volume_paths(self):
+        pairs = {}
+        for logical, variants in self.volumes.items():
+            paths = []
+            for kind in ("original", "candidate"):
+                old = variants[kind]
+                inspected = self.owned("volume", old["Name"])
+                assert inspected == old
+                mountpoint = Path(old["Mountpoint"])
+                assert mountpoint.parent.name == old["Name"] and mountpoint.name == "_data"
+                paths.append(mountpoint)
+            pairs[logical] = tuple(paths)
+        return pairs
+
+    def copy_original(self, _record):
+        assert self.pointer.readlink() == self.old_release
+        assert self.canonical(self.original_pg, self.old_release) == self.baseline
+        self.docker("stop", self.original_pg, self.original_redis)
+        paths = self.volume_paths()
+        before = self.cutover.cold_copy_pair(paths, self.images["postgres"])
+        self.frozen = before
+        assert self.volume_paths() == paths
+        self.expect_refusal(self.cutover.cold_copy_pair, paths, self.images["postgres"])
+        assert all(before[key] == self.cutover.filesystem_evidence(source)
+                   == self.cutover.filesystem_evidence(selected)
+                   for key, (source, selected) in paths.items())
+        self.selected_pg = self.postgres(self.sandbox, self.volumes["pgdata"]["candidate"])
+        self.selected_redis = self.redis(self.sandbox, self.volumes["redisdata"]["candidate"])
+        assert self.redis_cmd(self.selected_redis, "GET", "fixture:copied") == b"phase31-owned"
+        assert self.canonical(self.selected_pg, self.old_release) == self.baseline
+        return {"contents": before, "canonical_verified": True,
+                "volumes": self.volume_bindings()["volumes"], "stale_copy_refused": True}
+
+    def revision(self):
+        return self.sql(self.selected_pg, "SELECT version_num FROM alembic_version").decode().strip()
+
+    def migrate(self, _record):
+        assert self.revision() == "0029" and self.pointer.readlink() == self.old_release
+        for revision in ("0030", "0031"):
+            self.runtime(self.image["id"], "birja_migrator", "-m", "alembic", "upgrade",
+                         revision, production=False)
+            assert self.revision() == revision
+        self.bootstrap(self.selected_pg, ROOT)
+        self.contracts.compare_predecessor(
+            self.evidence("original-book", self.baseline),
+            self.evidence("initial-successor-book", self.canonical(self.selected_pg, self.staged)),
+        )
+        old_probe = self.role_probe(self.predecessor, "0029", self.sandbox, allowed=(1,))
+        assert b"catalog_runtime_verified_tls=true" not in old_probe
+        return {"through": ["0030", "0031"], "inherited_exact": True, "old_runtime_refused": True}
+
+    def admit(self, record):
+        assert not record["writes_may_have_started"] and self.pointer.readlink() == self.old_release
+        packet = ROOT / ".planning/phases/28-qualify-bond-sources-and-prices/28-QUALIFICATION-INPUTS.json"
+        helpers = ROOT / "backend/tests/bond_payment_fixtures.py"
+        mounts = ["-v", f"{packet}:/run/birja-inputs/inputs.json:ro",
+                  "-v", f"{helpers}:/run/birja-inputs/bond_payment_fixtures.py:ro"]
+        prepared = json.loads(self.runtime(
+            self.image["id"], "birja_migrator", "-", data=BOND_ADMISSION_PUBLISH.encode(), mounts=mounts))
+        admitted = json.loads(self.runtime(
+            self.image["id"], "birja_app", "-", data=BOND_ADMISSION_CHECK.encode(), mounts=mounts))
+        assert prepared == admitted and len(admitted) == 2
+        prestart = json.loads(self.runtime(
+            self.image["id"], "birja_scheduler", "-m", "app.tasks.bond_release_status",
+            "check-scheduler", "--prestart"))
+        assert (prestart["status"], prestart["mode"], prestart["revision"]) == ("ready", "prestart", "0031")
+        assert prestart["daily_capture_enabled"] is True
+        return {"app_admission": admitted, "scheduler_prestart": prestart}
+
+    def binding(self, postgres, redis, network):
+        return dict(version=1, fixture_id=self.fixture_id, network=network, postgres=postgres, redis=redis,
+                    postgres_image=self.images["postgres"], redis_image=self.images["redis"], image=self.image)
+
+    def run_witness(self, what, binding, scheduler=None):
+        self.owned("container", binding["postgres"])
+        self.owned("container", binding["redis"])
+        self.owned("network", binding["network"])
+        if scheduler:
+            self.owned("container", scheduler)
+        self.sql(binding["postgres"],
+                 f"COMMENT ON DATABASE {self.witness.database_for(what)} IS "
+                 f"'{self.witness.database_marker(self.fixture_id, self.witness.database_for(what))}';")
+        return json.loads(self.command(
+            sys.executable, ROOT / "deploy/tests/bond-release-fixture.py", "run", what,
+            "--ca", self.ca, "--receipt", self.root / "witness.json",
+            "--binding", self.evidence("witness-binding", binding),
+            *(("--scheduler", scheduler) if scheduler else ()), timeout=220,
+        ))
+
+    def candidate_binding(self):
+        return self.binding(self.selected_pg, self.selected_redis, self.sandbox)
+
+    def verify_route(self):
+        assert self.revision() == "0031" and self.redis_cmd(self.selected_redis, "GET", "fixture:copied") == b"phase31-owned"
+        for container, logical in ((self.selected_pg, "pgdata"), (self.selected_redis, "redisdata")):
+            volume, = [mount for mount in self.owned("container", container)["Mounts"] if mount["Type"] == "volume"]
+            assert volume["Name"] == self.volumes[logical]["candidate"]["Name"]
+        assert all(self.cutover.filesystem_evidence(paths[0]) == self.frozen[name]
+                   for name, paths in self.volume_paths().items())
+
+    def start_writers(self, record):
+        assert record["writes_may_have_started"] is True
+        self.verify_route()
+        if not (self.root / "witness.json").exists():
+            self.runtime(
+                self.image["id"], "birja_test", "-", production=False,
+                data=self.smoke.daily_value_program("capture", "0031").encode(),
+            )
+            self.prepared = self.run_witness("prepare", self.candidate_binding())
+            assert self.prepared == {"stage": "prepare", "revision": "0031", "fills": 7,
+                                     "admitted_categories": 2}
+        self.scheduler = self.start_scheduler(self.image, capture=True)
+        return {"runtime_image": self.image["id"], "prepared": self.prepared}
+
+    def verify_serving(self, _record):
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            check = json.loads(self.docker(
+                "exec", self.scheduler, "python", "-m", "app.tasks.bond_release_status",
+                "check-scheduler", allowed=(0, 1),
+            ))
+            try:
+                self.witness.validate_marker(check)
+            except ValueError:
+                time.sleep(2)
+            else:
+                break
+        else:
+            raise ValueError("ordinary bond scheduler did not finish its settlement cycle")
+        recorded = json.loads((self.root / "witness.json").read_text())
+        if recorded["operation"] == "prepare":
+            self.settled = self.run_witness("settled", self.candidate_binding(), self.scheduler)
+        assert self.settled == {"stage": "settled", "revision": "0031", "payments": 3,
+                                "daily_observations": 1, "cash_delta": "2043.94"}
+        self.remove(self.scheduler)
+        self.verify_route()
+        return {"scheduler": "cycle_completed", "settled": self.settled}
+
+    def volume_bindings(self):
+        return {"format": 1, "project": "birja-ops-test", "volumes": {
+            logical: {kind: {"name": row["Name"], "created_at": row["CreatedAt"],
+                             "driver": row["Driver"], "scope": row["Scope"]}
+                      for kind, row in variants.items()}
+            for logical, variants in self.volumes.items()
+        }}
+
+    @staticmethod
+    def expect_refusal(action, *args, **kwargs):
+        try:
+            action(*args, **kwargs)
+        except (ValueError, OSError):
+            return
+        raise ValueError("synthetic negative control unexpectedly succeeded")
+
+    def select_recovery(self, record):
+        self.verify_route()
+        assert record["writes_may_have_started"] and self.pointer.readlink() in (self.old_release, self.staged)
+        binding_path = self.host / "etc/birja/datastore-bindings.json"
+        binding_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        binding = self.volume_bindings()
+        self.producer.atomic(binding_path, binding)
+        wrapper = self.root / "docker"
+        wrapper.write_text('#!/bin/bash\nexec /usr/bin/docker "$@"\n')
+        wrapper.chmod(0o700)
+        c = config(self.root, self.staged)
+        c.pop("source_compose")
+        c.update(release=self.image["source_commit"], password_file=str(self.password),
+                 recovery_files=[str(binding_path)], db_user="birja_test", db_name="birja_test")
+        path = self.root / "backup.env"
+        self.producer.atomic(path, c)
+        config_sha = self.producer.config_digest(self.producer.load_config(["--synthetic", str(path)]))
+        transition = {
+            "source_release": self.image["source_commit"], "source_revision": "0031",
+            "serving_ready": True, "writes_may_have_started": True,
+            "volumes": {key: pair["candidate"] for key, pair in binding["volumes"].items()},
+            "backup_config_sha256": config_sha,
+        }
+        options = dict(previous_sha=self.old_sha, source_root=ROOT, inherited_fd=str(self.descriptor),
+                       synthetic_root=str(self.host))
+        active = self.pointer.readlink()
+        self.expect_refusal(r.activate_staged, self.archive, self.archive_sha,
+                            transition=transition | {"backup_config_sha256": "0" * 64}, **options)
+        self.expect_refusal(r.activate_staged, self.archive, self.archive_sha,
+                            transition=transition | {"volumes": {}}, **options)
+        assert self.pointer.readlink() == active
+        assert r.activate_staged(self.archive, self.archive_sha, transition=transition, **options) == self.staged
+        assert self.pointer.readlink() == self.staged
+        return {"archive_sha256": self.archive_sha, "configuration_sha256": config_sha,
+                "bad_config_and_volume_refused": True}
+
+    def resume(self, record):
+        assert record["writes_may_have_started"]
+        steps = record["steps"]
+        assert steps["prepare"]["staged_archive_sha256"] == self.archive_sha
+        assert steps["copy_original"]["volumes"] == self.volume_bindings()["volumes"]
+        assert steps["migrate"]["through"] == ["0030", "0031"]
+        self.verify_route()
+
+    def recover_original(self, record):
+        assert not record["writes_may_have_started"] and self.pointer.readlink() == self.old_release
+        assert all(not any(slot.iterdir()) for _, slot in self.volume_paths().values())
+        self.docker("restart", self.original_pg, self.original_redis)
+        self.await_pg(self.original_pg)
+        assert self.canonical(self.original_pg, self.old_release) == self.baseline
+        assert self.redis_cmd(self.original_redis, "GET", "fixture:copied") == b"phase31-owned"
+        self.original_scheduler = self.start_scheduler(self.predecessor, capture=False)
+        self.original_recovered = True
+
+    def verify_current_restore(self):
+        original = self.canonical(self.selected_pg, self.staged)
+        clone = self.encrypted_restore(
+            self.selected_pg, self.staged, "0031", self.archive, self.archive_sha)
+        assert clone.postgres != self.selected_pg
+        assert b"catalog_runtime_verified_tls=true" in self.role_probe(
+            self.image, "0031", clone.network, database=r.CLONE)
+        self.replay_stocks(self.image, "0031", clone.network)
+        replay = self.run_witness("replay", self.binding(clone.postgres, clone.redis, clone.network))
+        assert replay == {"stage": "replay", "revision": "0031", "fills_replayed": 7, "payments_replayed": 3}
+        self.runtime(
+            self.image["id"], "birja_test", "-", database=r.CLONE, network=clone.network, production=False,
+            data=self.smoke.daily_value_program("read", "0031").encode(),
+        )
+        assert self.canonical(clone.postgres, self.staged, r.CLONE) == clone.canonical
+        assert self.canonical(self.selected_pg, self.staged) == original
+        self.verify_route()
+        return clone.proof | {"replay": replay}, [
+            clone.canonical["closure_contract"][scope] for scope in ("catalogue", "acl", "defaults")
+        ]
+
+    def execute(self):
+        self.load_original()
+        self.original_recovered = False
+        self.original_scheduler = self.start_scheduler(self.predecessor, capture=False)
+        with self.producer.acquire_operation_lock(self.root / "operation.lock") as operation_lock:
+            self.descriptor = operation_lock.fileno()
+            unlocked = os.open(self.root / "operation.lock", os.O_RDONLY)
+            try:
+                self.expect_refusal(self.producer.acquire_operation_lock,
+                                    self.root / "operation.lock", str(unlocked))
+            finally:
+                os.close(unlocked)
+            interrupted = {"steps": {}, "writes_may_have_started": False}
+            with mock.patch.object(self, "verify_original", side_effect=ValueError("synthetic stale fence")):
+                self.expect_refusal(self.cutover.supervise, self, interrupted)
+            assert self.original_recovered and not interrupted["writes_may_have_started"]
+            record = {"steps": {}, "writes_may_have_started": False}
+            self.cutover.supervise(self, record)
+            proof, authority = self.verify_current_restore()
+            candidate = self.canonical(self.selected_pg, self.staged)
+            self.docker("restart", self.selected_pg, self.selected_redis)
+            self.await_pg(self.selected_pg)
+            resumed = json.loads(r.private(self.root / "transition.json").read_text())
+            assert resumed == record
+            self.cutover.supervise(self, resumed)
+            assert self.canonical(self.selected_pg, self.staged) == candidate
+            self.verify_route()
+        sanitized = {
+            "predecessor": self.original_clone.proof, "successor": proof,
+            "datastore_images": self.images, "datastore_copy": self.frozen,
+            "original_recovered_before_writer": True, "rejected_stale_copy": True,
+            "rejected_unowned_lock": True, "rejected_mismatched_activation": True,
+            "migrations": ["0029", "0030", "0031"], "input_categories_admitted": 2,
+            "orders_before_settlement": 7, "settled": self.settled,
+            "prior_runtime_refused": True, "resume_same_candidate": True,
+            "release_pointer_sha256": self.pointer.readlink().name, "authority": authority,
+        }
+        return sanitized
+
+    def close(self):
+        for container in sorted(self.owned_containers):
+            self.remove(container)
+        for volume in sorted(self.owned_volumes):
+            self.owned("volume", volume)
+            self.docker("volume", "rm", volume)
+        for network in sorted(self.owned_networks):
+            self.owned("network", network)
+            self.docker("network", "rm", network)
+
+
+def bond_recovery_campaign(archive, archive_sha, image, predecessor):
+    with tempfile.TemporaryDirectory(prefix="birja-backup-test-bond-recovery-") as directory:
+        campaign = BondRecoveryCampaign(Path(directory), archive, archive_sha, image, predecessor)
+        try:
+            return campaign.execute()
+        finally:
+            campaign.close()
 
 
 SEED = r"""
@@ -422,7 +1175,7 @@ def installed_recovery(archive_arg=None):
                 "python3",
                 str(bootstrap / "verify-restore.py"),
                 "bundle",
-                "install",
+                "stage" if profile == r.BOND_RECOVERY_PROFILE else "install",
                 "--archive",
                 str(archive),
                 "--sha",
@@ -440,6 +1193,21 @@ def installed_recovery(archive_arg=None):
         wrapper.write_text('#!/bin/bash\nexec /usr/bin/docker "$@"\n')
         wrapper.chmod(0o700)
         tools = root / "host/usr/local/sbin"
+        if profile == r.BOND_RECOVERY_PROFILE:
+            # Retained synthetic cases use the verified tools directly. The
+            # active production-style pointer is tested by the bond campaign.
+            tools.mkdir(parents=True, mode=0o700)
+            for name, tool, interpreter in (
+                ("birja-backup", "backup-quota.py", "/usr/bin/python3"),
+                ("birja-backup-status", "backup-status.sh", "/bin/bash"),
+                ("birja-restore-check", "restore-check.sh", "/bin/bash"),
+            ):
+                launcher = tools / name
+                launcher.write_text(
+                    '#!/bin/bash\nset -Eeuo pipefail\numask 077\nexec '
+                    f'{interpreter} "{release / "deploy" / tool}" "$@"\n'
+                )
+                launcher.chmod(0o700)
         env = {
             **r.ENV,
             "RESTIC_REPOSITORY": c["repository"],

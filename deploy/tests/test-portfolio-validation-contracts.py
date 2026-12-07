@@ -271,6 +271,16 @@ class CurrentCampaign(unittest.TestCase):
                                   *runner.SUCCESSOR_STAGES[3:]))
         self.assertEqual(runner.SUCCESSORS[24][:3], ("deploy-recovery-v9", 8, "0028"))
 
+    def test_bond_successor_keeps_the_older_qualification_profiles(self):
+        self.assertEqual(runner.PREDECESSOR_LANES[31], "portfolio0029")
+        self.assertEqual(runner.archive_for_phase(31), runner.PHASE31_ARCHIVE)
+        self.assertEqual(runner.SUCCESSORS[31], (
+            "deploy-recovery-v11", 10, "0031", (*runner.SUCCESSOR_STAGES[:2], "current0031-cold",
+                                               *runner.SUCCESSOR_STAGES[3:]),
+        ))
+        self.assertEqual(runner.ARCHIVE.name, runner.PHASE31_ARCHIVE.name)
+        self.assertNotEqual(runner.PHASE27_ARCHIVE.parent, runner.PHASE31_ARCHIVE.parent)
+
     def test_detached_retained_client_installs_exact_successor_consumer(self):
         smoke = runner.load("portfolio-smoke")
         expected = "a" * 64
@@ -291,14 +301,25 @@ class CurrentCampaign(unittest.TestCase):
                         Path(host) / "var/lib/birja/recovery/releases" / expected / "deploy/verify-restore.py"
                     )
         with patch.object(smoke, "load_recovery") as load:
+            load.return_value.BOND_RECOVERY_PROFILE = "deploy-recovery-v11"
+            with smoke.installed_recovery_verifier(
+                runner.PHASE31_ARCHIVE, expected, profile="deploy-recovery-v11",
+            ):
+                archive, digest, host = load.return_value.bundle_stage.call_args.args
+                self.assertEqual((archive, digest), (runner.PHASE31_ARCHIVE, expected))
+                load.return_value.bundle_install.assert_not_called()
+                load.assert_called_with(
+                    Path(host) / "var/lib/birja/recovery/releases" / expected / "deploy/verify-restore.py"
+                )
+        with patch.object(smoke, "load_recovery") as load:
             with self.assertRaisesRegex(ValueError, "unsupported installed campaign profile"):
                 with smoke.installed_recovery_verifier(runner.PHASE27_ARCHIVE, expected,
-                                                       profile="deploy-recovery-v11"):
+                                                       profile="deploy-recovery-v12"):
                     self.fail("unselected profile installed")
             load.return_value.bundle_install.assert_not_called()
 
     def test_successor_receipt_requires_completed_graph_and_exact_source_and_image(self):
-        for phase in (21, 24, 27):
+        for phase in (21, 24, 27, 31):
             with self.subTest(phase=phase):
                 self.check_successor_receipt(phase)
 
@@ -327,7 +348,7 @@ class CurrentCampaign(unittest.TestCase):
             predecessor_binding = dict(binding, source_commit=predecessor["commit"],
                                        app_tree=predecessor["app_tree"],
                                        context_sha256=predecessor["archive_sha256"])
-            predecessor_revision = "0028" if phase == 27 else "0027"
+            predecessor_revision = {24: "0027", 27: "0028", 31: "0029"}.get(phase, "0027")
             predecessor_record = root / f"portfolio{predecessor_revision}-image-binding.json"
             predecessor_data = json.dumps(predecessor_binding).encode()
             complete = {**identity, "archive": str(archive), "archive_sha256": expected,
@@ -336,10 +357,21 @@ class CurrentCampaign(unittest.TestCase):
                         "stage_order": list(stages), "current_stage": "selected-rollback",
                         "stages": dict.fromkeys(stages, "passed-authenticated"),
                         "current_image": binding, "ok": True, "whole7": True, "same_archive_final_ci": True}
-            if phase in {24, 27}:
+            if phase in runner.PREDECESSOR_LANES:
                 complete["predecessor_image_sha256"] = hashlib.sha256(predecessor_data).hexdigest()
-            fake = SimpleNamespace(r=SimpleNamespace(private=Path, bundle_verify=lambda *a, **k: None),
-                                   portfolio_sources=lambda: SimpleNamespace(PORTFOLIO0027=predecessor, PORTFOLIO0028=predecessor))
+            sha = lambda file: hashlib.sha256(file.read_bytes()).hexdigest()
+            if phase == 31:
+                complete["locked_inputs"] = runner.locked_bond_inputs()
+                evidence = root / "bond-evidence.json"
+                evidence.write_text(json.dumps(self.bond_evidence(expected)))
+                complete["bond_evidence_sha256"] = sha(evidence)
+                complete["image_bindings"] = {
+                    f"current{revision}-image-binding.json": sha(root / f"current{revision}-image-binding.json"),
+                    predecessor_record.name: complete["predecessor_image_sha256"],
+                }
+            fake = SimpleNamespace(r=SimpleNamespace(private=Path, digest=sha, bundle_verify=lambda *a, **k: None),
+                                   portfolio_sources=lambda: SimpleNamespace(
+                                       PORTFOLIO0027=predecessor, PORTFOLIO0028=predecessor, PORTFOLIO0029=predecessor))
             with patch.object(runner, "load", return_value=fake), \
                  patch.object(runner, "successor_source_identity", return_value=identity), \
                  patch.object(runner, "campaign_sources", return_value={}), \
@@ -356,7 +388,7 @@ class CurrentCampaign(unittest.TestCase):
                 receipt.write_text(json.dumps(complete))
                 with self.assertRaisesRegex(ValueError, "hosted source"):
                     runner.verify_successor_receipt(archive, "f" * 40, phase=phase)
-                if phase in {24, 27}:
+                if phase in runner.PREDECESSOR_LANES:
                     with self.assertRaises(FileNotFoundError):
                         runner.verify_successor_receipt(archive, identity["tested_source"], phase=phase)
                     predecessor_record.write_text(json.dumps(binding))
@@ -370,7 +402,48 @@ class CurrentCampaign(unittest.TestCase):
                 self.assertEqual(runner.verify_successor_receipt(archive, identity["tested_source"], phase=phase),
                                  (expected, hashlib.sha256(receipt.read_bytes()).hexdigest()))
                 authenticate.assert_called_once_with(fake, archive, expected, {},
-                                                     successor_identity=identity, phase=phase)
+                                                     successor_identity=identity, phase=phase, local_images=True)
+                if phase == 31:
+                    remapped = complete | {"archive": str(runner.PHASE31_ARCHIVE)}
+                    for hosted in (None, {"run_id": 88, "source": identity["tested_source"], "event": "pull_request",
+                                          "job": "ops"}, {"run_id": 89, "source": identity["tested_source"],
+                                                          "event": "push", "job": "ops"}):
+                        receipt.write_text(json.dumps(remapped | {"hosted": hosted}))
+                        with self.assertRaisesRegex(ValueError, "main-run"):
+                            runner.verify_successor_receipt(archive, identity["tested_source"],
+                                                            phase=phase, hosted_run_id=88)
+                    receipt.write_text(json.dumps(remapped | {"hosted": {
+                        "run_id": 88, "source": identity["tested_source"], "event": "push", "job": "ops",
+                    }}))
+                    runner.verify_successor_receipt(archive, identity["tested_source"],
+                                                    phase=phase, hosted_run_id=88)
+                    authenticate.assert_called_with(fake, archive, expected, {},
+                                                    successor_identity=identity, phase=phase, local_images=False)
+                    evidence.write_text("{}")
+                    with self.assertRaisesRegex(ValueError, "evidence missing or changed"):
+                        runner.verify_successor_receipt(archive, identity["tested_source"],
+                                                        phase=phase, hosted_run_id=88)
+
+    @staticmethod
+    def bond_evidence(expected):
+        snapshot = {"manifest_sha256": "a" * 64, "dump_sha256": "b" * 64}
+        return {
+            "predecessor": snapshot | {"archive_sha256": "c" * 64, "snapshot_id": "d" * 64,
+                                       "postgres": "0" * 64, "redis": "2" * 64},
+            "successor": snapshot | {"archive_sha256": expected, "snapshot_id": "e" * 64,
+                                     "postgres": "3" * 64, "redis": "4" * 64,
+                                     "replay": {"stage": "replay", "revision": "0031",
+                                                "fills_replayed": 7, "payments_replayed": 3}},
+            "datastore_images": runner.run_path(runner.ROOT / "deploy/datastore-bindings.py")["images"](),
+            "datastore_copy": {"pgdata": {"files": 100, "sha256": "f" * 64},
+                               "redisdata": {"files": 3, "sha256": "5" * 64}},
+            "migrations": ["0029", "0030", "0031"], "input_categories_admitted": 2, "orders_before_settlement": 7,
+            "settled": {"stage": "settled", "revision": "0031", "payments": 3,
+                        "daily_observations": 1, "cash_delta": "2043.94"},
+            "release_pointer_sha256": expected, "authority": ["a" * 64, "6" * 64, "8" * 64],
+            "original_recovered_before_writer": True, "rejected_stale_copy": True, "rejected_unowned_lock": True,
+            "rejected_mismatched_activation": True, "prior_runtime_refused": True, "resume_same_candidate": True,
+        }
 
     def test_daily_value_cold_stage_requires_read_after_restore(self):
         from types import SimpleNamespace
