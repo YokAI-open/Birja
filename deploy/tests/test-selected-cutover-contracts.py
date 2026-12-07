@@ -471,6 +471,18 @@ class BondHostContracts(unittest.TestCase):
                         self.assertEqual(git(app, "rev-parse", "HEAD"), new if after_checkout else old)
                         saved = stage.decode(driver.receipt.read_bytes())
                         self.assertFalse(saved["source_handoff"]["completed"])
+                        if not after_checkout:
+                            def unavailable_checkout(args, **kwargs):
+                                if args[3:5] == ["checkout", "--detach"]:
+                                    raise OSError("fixture checkout unavailable")
+                                return actual_command(args, **kwargs)
+
+                            with mock.patch.object(stage, "command", side_effect=unavailable_checkout):
+                                with self.assertRaises(OSError):
+                                    driver.checkout_selected_source(saved)
+                            self.assertEqual(git(app, "rev-parse", "HEAD"), old)
+                            self.assertEqual(launcher.read_bytes(), stage.LEGACY_LAUNCHER)
+                            self.assertFalse(saved["source_handoff"]["completed"])
                         driver.checkout_selected_source(saved)
                         self.assertEqual(git(app, "rev-parse", "HEAD"), new)
                         self.assertEqual(launcher.read_bytes(), stage.LEGACY_LAUNCHER)
