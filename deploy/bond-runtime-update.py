@@ -405,22 +405,8 @@ class RuntimeUpdate:
         self.stage.require(len(rows) == 1)
         manifest = self.stage.decode(rows[0])
         self.stage.require(manifest["revision"] == "0031")
-        # Both writers are fenced. Read the actual SEQUENCE SET records without executing dump SQL.
-        sequences = self.compose(
-            self.prior_ops,
-            self.prior_images,
-            "exec",
-            "-T",
-            "postgres",
-            "pg_dump",
-            "--data-only",
-            "-U",
-            "birja",
-            "-d",
-            "birja",
-            *(f"--table=public.{table}_id_seq" for table in self.backup.identity_tables("0031")),
-        )
-        manifest["identity_state"] = self.backup.dump_identity_state(sequences, "0031")
+        # With writers fenced, the manifest's SQL sequence reads are stable.
+        # freeze() also compares them with the archived sequence values.
         self.backup.validate_manifest(manifest)
         return manifest
 
