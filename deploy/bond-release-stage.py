@@ -1172,15 +1172,26 @@ def cutover(tested_source, stage_ops, activate_ops):
         supervise(driver, driver.record())
 
 
+def cutover_datastore_ops():
+    initial = read_record(OPS / "bond-cutover/maintenance.json")
+    require(initial["scope"] == "production-bond-0031" and initial["writes_may_have_started"] is True)
+    require(initial["hostname"] == socket.gethostname() and initial["steps"]["migrate"]["revision"] == "0031")
+    manifest = initial["steps"]["prepare"]["ops_sha256"]
+    require(hex_id(manifest))
+    release = OPS / "releases" / manifest
+    verify_ops(release, initial["source"])
+    return release
+
+
 def serving_evidence(ops, release, runtime, lock, *, expected_admission=None,
-                     image_overlay=None, deploy_mode="bond-0031-cutover"):
+                     image_overlay=None, deploy_mode="bond-0031-cutover", datastore_ops=None):
     verify_ops(ops, release)
     head = command(["/usr/bin/git", "-C", APP, "rev-parse", "HEAD"]).decode().strip()
     require(release == head and current_release(OPS) == ops)
     require(not (STATE / "deploy.pending").exists())
     latest = protected(STATE / "deploys.log").read_text().splitlines()[-1].split()
     require(len(latest) == 4 and latest[1] == release and latest[3] == deploy_mode)
-    module = load_module("serving_bindings", ops / "deploy/datastore-bindings.py")
+    module = load_module("serving_bindings", (datastore_ops or ops) / "deploy/datastore-bindings.py")
     binding = module.read_bindings()
     module.inspect_volumes(binding)
     module.check_running(binding)
@@ -1287,7 +1298,7 @@ def with_active_stage(action, *, verify_backup_config=None):
             report = serving_evidence(ops, record["source"], runtime, lock)
         else:
             report = serving_evidence(ops, record["source"], runtime, lock, image_overlay=image_overlay,
-                                      deploy_mode=deploy_mode)
+                                      deploy_mode=deploy_mode, datastore_ops=cutover_datastore_ops())
             require(record["volumes"] == report["volumes"])
         return action(record, report, backup, config, lock)
 

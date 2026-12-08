@@ -1045,6 +1045,11 @@ serving release before fencing its writers. Use the same production
 operation lock and confirmed clone scope for the encrypted before-and-after
 recovery checks.
 
+PostgreSQL and Redis keep their running containers. The guard checks
+PostgreSQL's read-only policy mount against the retained initial cutover
+release and verifies the selected datastore identities again after updating
+the application and scheduler.
+
 ```bash
 bash deploy/deploy-entrypoint.sh --bond-runtime-update \
   --approved-operation bond-0031-runtime-update --tested-source "$BIRJA_RELEASE_SHA"

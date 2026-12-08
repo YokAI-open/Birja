@@ -203,6 +203,7 @@ class RuntimeUpdate:
         self.prior_ops = stage.OPS / "releases" / request["previous_ops_sha256"]
         self.prior_recovery = stage.RECOVERY / "releases" / request["previous_archive_sha256"]
         self.next_recovery = stage.RECOVERY / "releases" / request["archive_sha256"]
+        self.datastore_ops = stage.cutover_datastore_ops()
 
     def record(self, value):
         self.backup.atomic(self.progress, value)
@@ -223,9 +224,12 @@ class RuntimeUpdate:
         stage.verify_effective(config, binding, module, runtime=runtime)
         return config
 
-    def volumes(self, ops, binding):
+    def volumes(self, binding):
         stage = self.stage
-        module = stage.load_module("runtime_volume_bindings", ops / "deploy/datastore-bindings.py")
+        # PostgreSQL keeps the HBA mount created by the original cutover.
+        module = stage.load_module(
+            "runtime_volume_bindings", self.datastore_ops / "deploy/datastore-bindings.py"
+        )
         stage.require(module.read_bindings() == binding)
         module.inspect_volumes(binding)
         module.check_running(binding)
@@ -304,7 +308,7 @@ class RuntimeUpdate:
             "previous_runtime_bindings", self.prior_ops / "deploy/datastore-bindings.py"
         )
         binding = original.read_bindings()
-        ids = self.volumes(self.prior_ops, binding)
+        ids = self.volumes(binding)
         frontend = self.frontend()
         preserved = stage.read_record(initial_path(stage))["steps"]["prepare"]
         stage.require(
@@ -476,7 +480,7 @@ class RuntimeUpdate:
         stage = self.stage
         stage.require(stage.current_release(stage.OPS) == self.prior_ops)
         stage.require(stage.current_release(stage.RECOVERY) == self.prior_recovery)
-        stage.require(self.volumes(self.prior_ops, record["binding"]) == record["datastores"])
+        stage.require(self.volumes(record["binding"]) == record["datastores"])
         stage.require(
             record["predecessor"]["backup_config_sha256"]
             == self.backup.config_digest(self.backup.load_config([]))
@@ -506,7 +510,7 @@ class RuntimeUpdate:
             all(saved[key] == value for key, value in seed.items()) and seed == self.canonical()
         )
         self.require_writers_off()
-        stage.require(self.volumes(self.prior_ops, record["binding"]) == record["datastores"])
+        stage.require(self.volumes(record["binding"]) == record["datastores"])
         return established
 
     def verify_target(self, ops, record):
@@ -668,7 +672,7 @@ class RuntimeUpdate:
         stage.verify_ops(ops, self.source)
         stage.verify_ops(self.prior_ops, self.request["previous_release"])
         self.verify_target(ops, record)
-        stage.require(self.volumes(ops, record["binding"]) == record["datastores"])
+        stage.require(self.volumes(record["binding"]) == record["datastores"])
         if not record["writers_may_have_started"]:
             try:
                 restore = self.freeze(record)
@@ -679,7 +683,7 @@ class RuntimeUpdate:
             except FAILURES:
                 if not record["writers_may_have_started"] and "fence_intent" in record:
                     stage.require(
-                        self.volumes(self.prior_ops, record["binding"]) == record["datastores"]
+                        self.volumes(record["binding"]) == record["datastores"]
                     )
                     self.compose(
                         self.prior_ops,
@@ -699,6 +703,7 @@ class RuntimeUpdate:
                         self.lock,
                         image_overlay=self.prior_images,
                         deploy_mode=record["predecessor"]["mode"],
+                        datastore_ops=self.datastore_ops,
                     )
                     stage.require(
                         status["runtime_ready"] and status["volumes"] == self.request["volumes"]
@@ -741,6 +746,7 @@ class RuntimeUpdate:
             self.lock,
             image_overlay=self.images,
             deploy_mode=DEPLOY_MODE,
+            datastore_ops=self.datastore_ops,
         )
         stage.require(status["runtime_ready"] and status["dividends"] == record["dividends"])
         stage.require(status["volumes"] == self.request["volumes"])
@@ -753,7 +759,7 @@ class RuntimeUpdate:
                 stage.require(stage.same_inputs(status["admission"], record["admission"]))
             else:
                 stage.require(previous_expiry <= datetime.now(UTC))
-        stage.require(self.volumes(ops, record["binding"]) == record["datastores"])
+        stage.require(self.volumes(record["binding"]) == record["datastores"])
         config_sha = self.activate_recovery(ops, record)
         if "successor_restore" not in record:
             record["successor_restore"] = self.recover(
@@ -764,7 +770,7 @@ class RuntimeUpdate:
             )
             self.record(record)
         validate_restore(stage, record["successor_restore"], self.source, self.next_recovery.name)
-        stage.require(self.volumes(ops, record["binding"]) == record["datastores"])
+        stage.require(self.volumes(record["binding"]) == record["datastores"])
         result = {
             "format": 1,
             "scope": SCOPE,
@@ -826,6 +832,7 @@ def update(tested_source, stage, stage_ops, activate_ops):
                     lock,
                     image_overlay=directory / "images.json",
                     deploy_mode=DEPLOY_MODE,
+                    datastore_ops=stage.cutover_datastore_ops(),
                 )
                 stage.require(status["runtime_ready"] and status["volumes"] == existing["volumes"])
                 return existing

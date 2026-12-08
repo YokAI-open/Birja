@@ -55,6 +55,7 @@ class Stage:
         self.OPS = path / "ops"
         self.RECOVERY = path / "recovery"
         self.serving_evidence = Mock()
+        self.cutover_datastore_ops = Mock(return_value=self.OPS / "original-cutover")
 
 
 class RuntimeUpdateContracts(unittest.TestCase):
@@ -134,6 +135,26 @@ class RuntimeUpdateContracts(unittest.TestCase):
             "data_epoch": 1,
             "restored_epoch": 1,
         }
+
+    def test_running_datastores_keep_the_original_cutover_mount(self):
+        stage = self.stage
+        stage.VOLUME_OVERLAY = stage.OPS / "volume-overlay.json"
+        binding = {"volumes": self.volumes}
+        atomic(stage.VOLUME_OVERLAY, binding)
+        module = Mock()
+        module.read_bindings.return_value = binding
+        module.overlay_value.return_value = binding
+        stage.load_module = Mock(return_value=module)
+        stage.inspect_service = Mock(side_effect=lambda name: {"Id": f"{name}-id"})
+        driver = MODULE.RuntimeUpdate(
+            stage, self.request, object(), self.tree, object(), Mock(), object(), Mock(), Mock()
+        )
+        self.assertEqual(driver.volumes(binding), {"postgres": "postgres-id", "redis": "redis-id"})
+        self.assertNotEqual(driver.datastore_ops, driver.prior_ops)
+        stage.load_module.assert_called_once_with(
+            "runtime_volume_bindings", stage.OPS / "original-cutover/deploy/datastore-bindings.py"
+        )
+        module.check_running.assert_called_once_with(binding)
 
     def driver(self):
         stage = self.stage
