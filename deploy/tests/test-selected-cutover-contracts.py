@@ -201,7 +201,7 @@ class BondHostContracts(unittest.TestCase):
         stage = bond_stage()
         closed, opened = (stage.admission_evidence(report) for report in self.admission_reports(stage))
         volumes = BondPreflightContracts().request()["volumes"]
-        record = {"source": "a" * 40, "archive_sha256": "b" * 64,
+        record = {"scope": "production-bond-0031", "source": "a" * 40, "archive_sha256": "b" * 64,
                   "writer_admission": {"packet": closed, "app": closed}, "serving_admission": opened,
                   "steps": {"prepare": {"runtime": "fixture"}, "fence": {},
                             "verify_original": dict.fromkeys(("snapshot_id", "manifest_sha256",
@@ -211,7 +211,7 @@ class BondHostContracts(unittest.TestCase):
                             "migrate": {"revision": "0031", "runtime_image": "fixture"},
                             "admit": {"packet_admission": closed},
                             "start_writers": {"revision": "0031", "writer_image": "fixture"},
-                            "verify_serving": {"runtime_ready": True, "trading_ready": True},
+                            "verify_serving": {"runtime": "fixture", "runtime_ready": True, "trading_ready": True},
                             "select_recovery": {}}}
         status = {"runtime": "fixture", "runtime_ready": True, "trading_ready": True, "trading_reason": "admitted",
                   "volumes": {name: pair["candidate"] for name, pair in volumes.items()}}
@@ -224,6 +224,17 @@ class BondHostContracts(unittest.TestCase):
             proof = stage.decode(output.getvalue())
             self.assertTrue(proof["ready"])
             self.assertTrue(proof["rollout_admission_verified"])
+            successor = {"scope": "production-bond-runtime-0031", "source": "f" * 40,
+                         "initial_maintenance_sha256": "fixture-sha"}
+            live_status = {**status, "runtime": "updated-runtime"}
+            output = io.StringIO()
+            with mock.patch.object(stage, "with_active_stage",
+                                   side_effect=lambda verify: verify(successor, live_status)), redirect_stdout(output):
+                stage.verify_maintenance(file)
+            historical = stage.decode(output.getvalue())
+            self.assertTrue(historical["rollout_admission_verified"])
+            self.assertEqual(historical["release"], record["source"])
+            self.assertEqual(historical["serving_release"], successor["source"])
             for issue in record["serving_admission"]["issues"].values():
                 issue["input_digest"] = "d" * 64
             output = io.StringIO()
