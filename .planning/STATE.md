@@ -3,9 +3,9 @@ gsd_state_version: 1.0
 milestone: v1.7
 milestone_name: U.S. Bond Trading
 status: executing
-stopped_at: Phase 31 plans 01–06 passed locally. PR #67 passed CI and merged. Plan 07 is preparing the release PR.
-last_updated: "2026-12-08T06:57:39Z"
-last_activity: 2026-12-08 -- Merged PR #67 after all six checks and prepared Birja 0.12.0
+stopped_at: Phase 31 plans 01–06 passed locally. Birja 0.12.0 is published and the exact main recovery artifact is verified. Plan 07 is preparing the release back-merge.
+last_updated: "2026-12-08T11:36:51Z"
+last_activity: 2026-12-08 -- Published Birja 0.12.0 after six main checks and independent archive verification
 progress:
   total_phases: 4
   completed_phases: 3
@@ -29,8 +29,8 @@ validate the exact release and confirm both bond categories on the serving site.
 
 Phase: 31 (Verify recovery and production trading) — EXECUTING
 Plan: 7 of 9 (6 plans verified locally)
-Status: Preparing Birja 0.12.0 release PR
-Last activity: 2026-12-08 -- Merged PR #67 after all six checks and prepared Birja 0.12.0
+Status: Preparing Birja 0.12.0 back-merge
+Last activity: 2026-12-08 -- Published Birja 0.12.0 after six main checks and independent archive verification
 
 Progress: 3 of 4 phases complete.
 
@@ -133,5 +133,5 @@ December 5. That test used the previous release. [Renewal recheck](phases/26-res
 ## Session
 
 Last Date: 2026-12-08
-Stopped at: Phase 31 plans 01–06 passed locally. PR #67 passed CI and merged. Plan 07 is preparing the release PR.
+Stopped at: Phase 31 plans 01–06 passed locally. Birja 0.12.0 is published and the exact main recovery artifact is verified. Plan 07 is preparing the release back-merge.
 Resume file: phases/31-verify-recovery-and-production-trading/31-07-PLAN.md
