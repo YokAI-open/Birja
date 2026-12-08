@@ -832,8 +832,13 @@ async def test_timestamp_replay_preserves_exact_bounds_with_same_millisecond_ext
                 http, [MAPPING], action_admitted, lambda: NOW, budget, since=start, until=split
             )
             second = await replay_action_mutations(
-                http, [MAPPING], action_admitted, lambda: NOW, ActionBudget(),
-                since=split, until=finish,
+                http,
+                [MAPPING],
+                action_admitted,
+                lambda: NOW,
+                ActionBudget(),
+                since=split,
+                until=finish,
             )
     assert budget.mutations == 3
     if cursor_matches:
