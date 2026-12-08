@@ -1242,16 +1242,19 @@ async def daily_value_fixture(mode, revision):
                 FROM users u JOIN accounts a ON a.user_id=u.id
                 JOIN auth_sessions s ON s.user_id=u.id
                 JOIN portfolio_daily_values v ON (v.portfolio_id,v.user_id)=(a.id,u.id)
-                WHERE u.email IN (:primary,:foreign) ORDER BY a.id
+                WHERE u.email IN (:primary,:foreign) ORDER BY a.id,v.utc_day
             """), {"primary": primary_email, "foreign": foreign_email})).all()
-        assert len(rows) == 4 and len({row.utc_day for row in rows}) == 1
-        assert [(r.email, r.name, r.closed, r.total_value, r.valuation_complete) for r in rows] == [
+        # The live scheduler can also capture a later day before the backup.
+        assert rows
+        fixture_day = min(row.utc_day for row in rows)
+        seeded = [row for row in rows if row.utc_day == fixture_day]
+        assert [(r.email, r.name, r.closed, r.total_value, r.valuation_complete) for r in seeded] == [
             (primary_email, "My portfolio", False, complete, True),
             (foreign_email, "My portfolio", False, Decimal("10000.00"), True),
             (primary_email, "Missing quote", False, None, False),
             (primary_email, "Terminal observation", True, Decimal("10000.00"), True),
         ]
-        for row in rows:
+        for row in seeded:
             assert row.starting_cash == Decimal("10000") and row.captured_at == datetime.combine(
                 row.utc_day, time(22, 30), UTC
             )
@@ -1264,12 +1267,16 @@ async def daily_value_fixture(mode, revision):
                     client.cookies.set("bj_access", create_access_token(owned[0].uid, owned[0].sid, settings.jwt_secret))
                     result = await client.get("/api/v2/portfolios/value-history")
                     assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
-                    expected = [{"portfolio_id": str(row.root), "points": [{
-                        "utc_day": row.utc_day.isoformat(),
-                        "captured_at": row.captured_at.isoformat().replace("+00:00", "Z"),
-                        "total_value": f"{row.total_value:.2f}" if row.valuation_complete else None,
-                        "valuation_complete": row.valuation_complete,
-                    }]} for row in owned]
+                    by_portfolio = {}
+                    for row in owned:
+                        by_portfolio.setdefault(str(row.root), []).append({
+                            "utc_day": row.utc_day.isoformat(),
+                            "captured_at": row.captured_at.isoformat().replace("+00:00", "Z"),
+                            "total_value": f"{row.total_value:.2f}" if row.valuation_complete else None,
+                            "valuation_complete": row.valuation_complete,
+                        })
+                    expected = [{"portfolio_id": key, "points": points}
+                                for key, points in by_portfolio.items()]
                     assert result.json()["portfolios"] == expected
 
     try:
