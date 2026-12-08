@@ -51,6 +51,7 @@ RECEIPT_KEYS = {
 RESTORE_KEYS = ("snapshot_id", "manifest_sha256", "dump_sha256")
 FIXED_SOURCE = (
     "frontend",
+    ":(exclude,glob)frontend/e2e/**",
     "docker-compose.prod.yml",
     "deploy/db-security.compose.yml",
     "deploy/db",

@@ -1,41 +1,9 @@
 // Phase 4 happy path. Needs the full compose stack with PRICE_SOURCE=fake (CI sets it).
 // Never run it against a stack whose email backend is resend: it creates accounts and trades.
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { formatUsd } from "../src/lib/money.js";
-import { portfolioApi, portfolioId, signInNewUser } from "./helpers.js";
-import {
-  capturePhase25,
-  testPhase25Reflow,
-  verifyOwnedReceipt,
-  type TradeReceipt,
-} from "./phase25-review-capture.js";
-
-// Fake prices move on each minute boundary, so a legitimate price_changed can happen between
-// preview and confirm (TRADE-05). Confirm again, bounded to 3 attempts.
-async function confirmUntilFilled(
-  page: Page,
-  button: "Confirm buy" | "Confirm sell",
-): Promise<TradeReceipt> {
-  const filled = page.getByRole("heading", { name: "Order filled" });
-  const changed = page.getByText("Price updated. Please review again.");
-  const endpoint = await portfolioApi(page, "/trades");
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const reply = page.waitForResponse(
-      (response) =>
-        new URL(response.url()).pathname === endpoint && response.request().method() === "POST",
-    );
-    await page.getByRole("button", { name: button }).click();
-    const result = await reply;
-    await expect(filled.or(changed)).toBeVisible();
-    if (result.status() === 201) {
-      await expect(filled).toBeFocused();
-      return result.json();
-    }
-    expect(result.status()).toBe(409);
-    expect((await result.json()).detail.code).toBe("price_changed");
-  }
-  throw new Error(`${button} did not fill after 3 attempts`);
-}
+import { confirmUntilFilled, portfolioId, signInNewUser } from "./helpers.js";
+import { capturePhase25, testPhase25Reflow, verifyOwnedReceipt } from "./phase25-review-capture.js";
 
 test("a signed-in user buys $100 of BTC and sells the whole position", async ({ page }) => {
   test.setTimeout(120_000);

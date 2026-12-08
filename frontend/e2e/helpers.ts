@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { expect, type Page } from "@playwright/test";
+import type { TradeReceipt } from "./phase25-review-capture.js";
 
 // frontend/e2e/ -> repo root, where docker-compose.yml lives.
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
@@ -59,4 +60,31 @@ export async function portfolioId(page: Page): Promise<string> {
 
 export async function portfolioApi(page: Page, suffix = ""): Promise<string> {
   return `/api/v2/portfolios/${await portfolioId(page)}${suffix}`;
+}
+
+// Fake prices move on each minute boundary, so a legitimate price_changed can happen between
+// preview and confirm (TRADE-05). Confirm again, bounded to 3 attempts.
+export async function confirmUntilFilled(
+  page: Page,
+  button: "Confirm buy" | "Confirm sell",
+): Promise<TradeReceipt> {
+  const filled = page.getByRole("heading", { name: "Order filled" });
+  const changed = page.getByText("Price updated. Please review again.");
+  const endpoint = await portfolioApi(page, "/trades");
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const reply = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === endpoint && response.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: button }).click();
+    const result = await reply;
+    await expect(filled.or(changed)).toBeVisible();
+    if (result.status() === 201) {
+      await expect(filled).toBeFocused();
+      return result.json();
+    }
+    expect(result.status()).toBe(409);
+    expect((await result.json()).detail.code).toBe("price_changed");
+  }
+  throw new Error(`${button} did not fill after 3 attempts`);
 }
