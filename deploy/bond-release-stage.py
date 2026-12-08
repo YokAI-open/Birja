@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -219,12 +220,13 @@ def verified_checkout(root, tested_source):
     return git
 
 
-def verify_hosted(root, tested_source, request):
+def verify_hosted(root, tested_source, request, *, receipt_dir=None):
     git = verified_checkout(root, tested_source)
     context = command([*git, "archive", tested_source, "backend"], timeout=120)
     tree = command([*git, "rev-parse", tested_source + "^{tree}"]).decode().strip()
     context_sha = hashlib.sha256(context).hexdigest()
-    path = protected(INPUTS / "ci", directory=True, private=True)
+    path = protected(receipt_dir if receipt_dir is not None else INPUTS / "ci",
+                     directory=True, private=True)
     runner = protected(root / "deploy/tests/run-portfolio-validation.py")
     result = command([
         "/usr/bin/python3", "-I", runner, "--phase", "31", "--suite", "recovery-successor",
@@ -1170,18 +1172,31 @@ def cutover(tested_source, stage_ops, activate_ops):
         supervise(driver, driver.record())
 
 
-def serving_evidence(ops, release, runtime, lock, *, expected_admission=None):
+def cutover_datastore_ops():
+    initial = read_record(OPS / "bond-cutover/maintenance.json")
+    require(initial["scope"] == "production-bond-0031" and initial["writes_may_have_started"] is True)
+    require(initial["hostname"] == socket.gethostname() and initial["steps"]["migrate"]["revision"] == "0031")
+    manifest = initial["steps"]["prepare"]["ops_sha256"]
+    require(hex_id(manifest))
+    release = OPS / "releases" / manifest
+    verify_ops(release, initial["source"])
+    return release
+
+
+def serving_evidence(ops, release, runtime, lock, *, expected_admission=None,
+                     image_overlay=None, deploy_mode="bond-0031-cutover", datastore_ops=None):
     verify_ops(ops, release)
     head = command(["/usr/bin/git", "-C", APP, "rev-parse", "HEAD"]).decode().strip()
     require(release == head and current_release(OPS) == ops)
     require(not (STATE / "deploy.pending").exists())
     latest = protected(STATE / "deploys.log").read_text().splitlines()[-1].split()
-    require(len(latest) == 4 and latest[1] == release and latest[3] == "bond-0031-cutover")
-    module = load_module("serving_bindings", ops / "deploy/datastore-bindings.py")
+    require(len(latest) == 4 and latest[1] == release and latest[3] == deploy_mode)
+    module = load_module("serving_bindings", (datastore_ops or ops) / "deploy/datastore-bindings.py")
     binding = module.read_bindings()
     module.inspect_volumes(binding)
     module.check_running(binding)
-    _, _, config = render(ops, image_overlay=OPS / "bond-cutover/images.json", lock=lock)
+    image_overlay = image_overlay if image_overlay is not None else OPS / "bond-cutover/images.json"
+    _, _, config = render(ops, image_overlay=image_overlay, lock=lock)
     verify_effective(config, binding, module, runtime=runtime)
     statuses = {}
     for service in WRITERS:
@@ -1236,25 +1251,55 @@ def serving_evidence(ops, release, runtime, lock, *, expected_admission=None):
             "checked_at": datetime.now(timezone.utc).isoformat()}
 
 
-def with_active_stage(action):
+def with_active_stage(action, *, verify_backup_config=None):
     recovery = current_release(RECOVERY)
     verify_recovery(recovery, version=10)
     backup = load_module("active_backup", recovery / "deploy/backup-snapshot.py")
     require("BIRJA_BACKUP_LOCK_FD" not in os.environ)
     with backup.acquire_operation_lock(LOCK) as lock:
         ops = current_release(OPS)
-        record = read_record(OPS / "bond-cutover/maintenance.json")
-        verify_ops(ops, record["source"])
+        maintenance = OPS / "bond-cutover/maintenance.json"
+        record = read_record(maintenance)
         require(record["writes_may_have_started"] is True and record["scope"] == "production-bond-0031")
         require(record["hostname"] == socket.gethostname() and current_release(RECOVERY) == recovery)
+        selected = record["steps"]["select_recovery"]
+        runtime = record["steps"]["prepare"]["runtime"]
+        ops_sha = record["steps"]["prepare"]["ops_sha256"]
+        image_overlay = None
+        deploy_mode = "bond-0031-cutover"
+        update_file = OPS / "bond-runtime-update/current.json"
+        if update_file.exists() or update_file.is_symlink():
+            pending = read_record(update_file)
+            manifest = verify_ops(ops, pending["source"])
+            runner_path = "deploy/bond-runtime-update.py"
+            require(runner_path in manifest["files"])
+            runner = load_module("active_bond_runtime", ops / runner_path)
+            record = runner.active_receipt(SimpleNamespace(
+                OPS=OPS, DATASTORES=DATASTORES, read_record=read_record, require=require,
+                hex_id=hex_id, offset_datetime=offset_datetime, digest=digest, protected=protected,
+            ))
+            require(record == pending)
+            runtime = record["runtime"]
+            ops_sha = record["ops_sha256"]
+            selected = record
+            image_overlay = OPS / "bond-runtime-update" / record["source"] / "images.json"
+            deploy_mode = "bond-0031-runtime-update"
+        verify_ops(ops, record["source"])
         require(record["archive_sha256"] == recovery.name)
-        require(ops.name == record["steps"]["prepare"]["ops_sha256"])
+        require(ops.name == ops_sha)
         config = backup.load_config([])
         require(config["release"] == record["source"] and str(ops / "MANIFEST.json") in config["recovery_files"])
-        selection = record["steps"]["select_recovery"]
-        require(selection["archive_sha256"] == recovery.name
-                and selection["backup_config_sha256"] == backup.config_digest(config))
-        report = serving_evidence(ops, record["source"], record["steps"]["prepare"]["runtime"], lock)
+        require(selected["archive_sha256"] == recovery.name)
+        if verify_backup_config is None:
+            require(selected["backup_config_sha256"] == backup.config_digest(config))
+        else:
+            verify_backup_config(backup, config, lock)
+        if image_overlay is None:
+            report = serving_evidence(ops, record["source"], runtime, lock)
+        else:
+            report = serving_evidence(ops, record["source"], runtime, lock, image_overlay=image_overlay,
+                                      deploy_mode=deploy_mode, datastore_ops=cutover_datastore_ops())
+            require(record["volumes"] == report["volumes"])
         return action(record, report, backup, config, lock)
 
 
@@ -1266,14 +1311,22 @@ def status(*, dividend=False):
 
 
 def verify_maintenance(file):
-    def verified(record, status_report, *_):
-        require(file == OPS / "bond-cutover/maintenance.json" and read_record(file) == record)
+    def verified(active_record, status_report, *_):
+        require(file == OPS / "bond-cutover/maintenance.json")
+        record = read_record(file)
+        historical = active_record["scope"] == "production-bond-runtime-0031"
+        if historical:
+            require(active_record["initial_maintenance_sha256"] == digest(file))
+        else:
+            require(record == active_record)
         steps = record["steps"]
         require(set(steps) == {"prepare", "fence", "verify_original", "copy_original", "migrate",
                                "admit", "start_writers", "verify_serving", "select_recovery"})
         require(steps["migrate"]["revision"] == steps["start_writers"]["revision"] == "0031")
         require(steps["prepare"]["runtime"] == steps["migrate"]["runtime_image"] ==
-                steps["start_writers"]["writer_image"] == status_report["runtime"])
+                steps["start_writers"]["writer_image"] == steps["verify_serving"]["runtime"])
+        if not historical:
+            require(steps["prepare"]["runtime"] == status_report["runtime"])
         copy = steps["copy_original"]
         require(copy["canonical_verified"] is True and set(copy["contents"]) == DATASTORES.keys())
         require(all(copy["volumes"][name]["candidate"] == value for name, value in status_report["volumes"].items()))
@@ -1285,11 +1338,14 @@ def verify_maintenance(file):
                 and same_inputs(writer["app"], steps["admit"]["packet_admission"]))
         served = record.get("serving_admission")
         stage_ready = served is not None and same_inputs(served, writer["app"])
-        return {"ready": stage_ready and status_report["trading_ready"], "runtime_ready": True,
-                "rollout_admission_verified": stage_ready, "trading_ready": status_report["trading_ready"],
-                "trading_reason": status_report["trading_reason"],
-                "release": record["source"], "revision": "0031",
-                "archive_sha256": record["archive_sha256"], "maintenance_sha256": digest(file)}
+        result = {"ready": stage_ready and status_report["trading_ready"], "runtime_ready": True,
+                  "rollout_admission_verified": stage_ready, "trading_ready": status_report["trading_ready"],
+                  "trading_reason": status_report["trading_reason"],
+                  "release": record["source"], "revision": "0031",
+                  "archive_sha256": record["archive_sha256"], "maintenance_sha256": digest(file)}
+        if historical:
+            result["serving_release"] = active_record["source"]
+        return result
 
     report = with_active_stage(verified)
     print(encode(report).decode())

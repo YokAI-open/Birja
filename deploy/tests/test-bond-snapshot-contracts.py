@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 DDL = tuple(ROOT.glob("backend/alembic/sql/003[01]_bond_*.sql"))
 RETAINED_0029 = "c558d7d4deb2e13d005013033c6ae74d3ddffe4e"
+INITIAL_0031 = "13282395af9888544911f512c0e032499e08accc"
 
 
 def load_module(name, path):
@@ -71,6 +72,22 @@ class BondSnapshotContract(unittest.TestCase):
                 backup.require_closure_source(retained, revision="0031", allow_successor=False)
             self.assertEqual(backup.manifest_sql("0029"), previous.manifest_sql("0029"))
             self.assertEqual(backup.schema_guard_sql("0029"), previous.schema_guard_sql("0029"))
+
+    def test_exact_initial_and_replay_fix_sources_can_recover_0031(self):
+        backup.require_closure_source(ROOT, revision="0031", allow_successor=False)
+        with tempfile.TemporaryDirectory() as directory:
+            retained = Path(directory)
+            for name in backup.BOND_INITIAL_SOURCE_SHA256:
+                path = retained / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(subprocess.check_output(
+                    ["git", "show", f"{INITIAL_0031}:{name}"], cwd=ROOT, timeout=10,
+                ))
+            backup.require_closure_source(retained, revision="0031", allow_successor=False)
+            source = retained / "backend/app/services/corporate_actions.py"
+            source.write_bytes(source.read_bytes() + b"\n# Unexpected change\n")
+            with self.assertRaises(ValueError):
+                backup.require_closure_source(retained, revision="0031", allow_successor=False)
 
     def test_exact_tables_columns_and_identity_scope(self):
         bond_columns, bond_identities = bond_ddl()

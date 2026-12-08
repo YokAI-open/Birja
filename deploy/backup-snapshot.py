@@ -1399,7 +1399,7 @@ DIVIDEND_LAUNCH_QUARANTINE_AUTHORITY_SHA256 = '9f815d80b697e59adaaaa0093f7a694b6
 
 # New revision authority extends the finite launch profile. Package v10
 # still requires its original exact bytes.
-BOND_SOURCE_SHA256 = {
+BOND_INITIAL_SOURCE_SHA256 = {
     **DIVIDEND_LAUNCH_SOURCE_SHA256,
     'backend/alembic/sql/0030_bond_trading.sql': 'c030baa469c50f1c0fbc914e9f14e7f1fd472feaf9a9b9fabf9cd3212b25baec',
     'backend/alembic/sql/0031_bond_payments.sql': 'bb751b4c516aac23683ed9cecefe9953470ab75c5c914527d9f772262ea8fc9d',
@@ -1427,6 +1427,11 @@ BOND_SOURCE_SHA256 = {
     'backend/app/tasks/stock_dividend_activation.py': '280df98520edb3c0bf8adba631dd087c6bc422de01fa747826bda32cb9756ef5',
     'deploy/db/bootstrap-roles.sql': 'f20ec71ba5d1774ee3d966d8027c3f92b7d051b14bad491e0ca5856a6cab4d76',
 }
+BOND_SOURCE_SHA256 = {
+    **BOND_INITIAL_SOURCE_SHA256,
+    'backend/app/services/corporate_actions.py': 'adad17ab19a281a07cd330d1aa9862d3221d36fbacbcdaf4bda9b2d932eb0490',
+}
+BOND_SOURCE_PROFILES = (BOND_INITIAL_SOURCE_SHA256, BOND_SOURCE_SHA256)
 # Measured on the populated 0031 source and its independent no-ACL clone.
 BOND_SCHEMA_SHA256 = '60e5f4634be2730110d5768967955fe60acc9425962fb559b5b39ab73a491196'
 BOND_AUTHORITY_SHA256 = '53b81eceb6338dffc226a1271b8fd50d839f4e5cf12d986cbeed91870e3bb7c6'
@@ -1445,7 +1450,7 @@ def require_closure_source(root=None, *, revision='0023', allow_successor=True):
     require(revision in CLOSURE_REVISIONS)
     profiles = ((CLOSURE_SOURCE_SHA256,), (REPORTED_HALT_SOURCE_SHA256,), (CATALOG_SOURCE_SHA256,),
                 (CATALOG_FINANCE_SOURCE_SHA256,), (CATALOG_NYSE_SOURCE_SHA256,),
-                DAILY_VALUE_SOURCE_PROFILES, (DIVIDEND_LAUNCH_SOURCE_SHA256,), (BOND_SOURCE_SHA256,))
+                DAILY_VALUE_SOURCE_PROFILES, (DIVIDEND_LAUNCH_SOURCE_SHA256,), BOND_SOURCE_PROFILES)
     index = CLOSURE_REVISIONS.index(revision)
     profiles = profiles[index:] if allow_successor else profiles[index:index + 1]
 

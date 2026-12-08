@@ -13,7 +13,7 @@ since_id/until_id are inclusive ULIDs. Replay host is stream.data.alpaca.markets
 import asyncio
 import json
 from dataclasses import FrozenInstanceError, replace
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import httpx
@@ -800,6 +800,55 @@ async def test_replay_timestamp_until_normal_close_and_inclusive_empty_window():
                 )
         assert batch.complete and batch.reason == "historical_until_close"
         assert set(route.calls.last.request.url.params) == {"since", "until", "region"}
+
+
+@pytest.mark.parametrize("cursor_matches", [True, False])
+async def test_timestamp_replay_preserves_exact_bounds_with_same_millisecond_extras(cursor_matches):
+    base = NOW - timedelta(hours=1)
+    start = base + timedelta(microseconds=100)
+    split = base + timedelta(microseconds=500)
+    finish = base + timedelta(microseconds=900)
+    alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    millis = (base - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(milliseconds=1)
+
+    def event(offset, index, *, cursor_millis=millis):
+        prefix = "".join(alphabet[(cursor_millis >> shift) & 31] for shift in range(45, -1, -5))
+        cursor = prefix + "0" * 15 + alphabet[index]
+        body = frame(cursor).replace(
+            b"2026-11-10T14:00:00Z", (base + timedelta(microseconds=offset)).isoformat().encode()
+        )
+        return cursor, body
+
+    _, early = event(50, 1)
+    inside_id, inside = event(250, 2)
+    late_id, late = event(700, 3, cursor_millis=millis if cursor_matches else millis + 1)
+    with respx.mock() as router:
+        router.get(REPLAY_URL).respond(
+            200, content=early + inside + late, headers={"Content-Type": "text/event-stream"}
+        )
+        async with httpx.AsyncClient(trust_env=False) as http:
+            budget = ActionBudget()
+            first = await replay_action_mutations(
+                http, [MAPPING], action_admitted, lambda: NOW, budget, since=start, until=split
+            )
+            second = await replay_action_mutations(
+                http,
+                [MAPPING],
+                action_admitted,
+                lambda: NOW,
+                ActionBudget(),
+                since=split,
+                until=finish,
+            )
+    assert budget.mutations == 3
+    if cursor_matches:
+        assert first.complete and second.complete
+        assert [row.cursor for row in first.observations] == [inside_id]
+        assert [row.cursor for row in second.observations] == [late_id]
+        assert (first.continuation, second.continuation) == (inside_id, late_id)
+    else:
+        assert first.reason == "outside_window" and not first.complete
+        assert [row.cursor for row in first.observations] == [inside_id]
 
 
 @pytest.mark.parametrize(

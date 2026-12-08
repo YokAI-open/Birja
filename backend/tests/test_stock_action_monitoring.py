@@ -30,6 +30,7 @@ from app.models.stock_catalog import StockCatalogAdmission, StockCatalogListing
 from app.models.stock_catalog_finance import StockCatalogActionCoverage, StockCatalogInstrument
 from app.models.trade import Holding
 from app.services.alpaca_actions import (
+    ActionBatch,
     ActionBudget,
     fetch_action_snapshot,
     recheck_action_ids,
@@ -1861,6 +1862,28 @@ async def test_eight_attempt_rest_bound_resumes_token_after_process_restart(moni
     assert all(r.health == "current" for r in await states(monitor[0]))
 
 
+@pytest.mark.parametrize("microseconds", [0, 126_962], ids=["instant", "subsecond"])
+def test_replay_expands_a_verified_small_window_without_skipping_coverage(microseconds):
+    origin = datetime(2026, 12, 1, tzinfo=UTC)
+    target = origin + timedelta(days=12, microseconds=1)
+    frontier, end = origin, origin + timedelta(microseconds=microseconds)
+    batch = ActionBatch(complete=True, reason="historical_until_close")
+    for _ in range(45):
+        covered, next_end, witness, _ = stock_actions._replay_progress(
+            batch, frontier, end, target, origin
+        )
+        assert covered == end and covered <= next_end <= target
+        if witness is not None:
+            assert covered == target
+            assert witness["start"] == origin.isoformat()
+            assert witness["terminal_start"] == frontier.isoformat()
+            break
+        assert next_end > covered
+        frontier, end = covered, next_end
+    else:
+        pytest.fail("A verified narrow replay must regain useful interval size")
+
+
 @pytest.mark.parametrize("tail_microseconds", [0, 1], ids=["even-window", "one-microsecond-tail"])
 async def test_large_replay_gap_bisects_and_advances_only_completed_frontier(
     monitor, redis_client, monkeypatch, tail_microseconds
@@ -1896,14 +1919,6 @@ async def test_large_replay_gap_bisects_and_advances_only_completed_frontier(
             assert second.staged_continuation["replay_frontier"] == intervals[1][1].isoformat()
             await redis_client.delete(stock_actions.WINDOW_KEY)
             result = await cycle(monitor, redis_client, http)
-            if tail_microseconds:
-                assert result.status == "source_error"
-                partial = (await states(monitor[0]))[0]
-                assert partial.covered_until is None
-                assert partial.staged_continuation["replay_frontier"] == intervals[2][1].isoformat()
-                assert target - intervals[2][1] == timedelta(microseconds=tail_microseconds)
-                await redis_client.delete(stock_actions.WINDOW_KEY)
-                result = await cycle(monitor, redis_client, http)
             assert result.status == "ok"
     assert rest.call_count == 1
     assert intervals[0][0] == intervals[1][0] == monitor[2]

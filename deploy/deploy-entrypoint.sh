@@ -96,7 +96,7 @@ def install(source, args):
     print('retained_deploy_installed=true tested_source_attested=true')
 
 
-def stage_ops(source, tested, *, bond=False):
+def stage_ops(source, tested, *, bond=False, runtime_update=False):
     base = Path('/var/lib/birja/ops')
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
     private(base, True)
@@ -111,8 +111,10 @@ def stage_ops(source, tested, *, bond=False):
              'deploy/backup-snapshot.py','deploy/db/bootstrap-roles.sql',
              'frontend/Dockerfile','deploy/datastore-bindings.py',
              'deploy/datastores/Dockerfile','deploy/datastores/build.sh']
-    if bond:
+    if bond or runtime_update:
         names.append('deploy/bond-release-stage.py')
+    if runtime_update or (bond and (source/'deploy/bond-runtime-update.py').is_file()):
+        names.append('deploy/bond-runtime-update.py')
     names += call(['git','-C',str(source),'ls-files','deploy/nginx']).splitlines()
     names += call(['git','-C',str(source),'ls-files','backend']).splitlines()
     with tempfile.TemporaryDirectory(prefix='stage-', dir=base) as tmp:
@@ -196,6 +198,14 @@ def main():
                 ['--approved-operation', 'bond-0031-cutover', '--tested-source'])
         require(os.environ.get('BIRJA_BACKUP_LOCK_FD') is None)
         bond_stage(source.parent/'bond-release-stage.py').cutover(args[4], stage_ops, activate_ops)
+        return
+    if args and args[0] == '--bond-runtime-update':
+        require(len(args) == 5 and args[1:4] ==
+                ['--approved-operation', 'bond-0031-runtime-update', '--tested-source'])
+        require(os.environ.get('BIRJA_BACKUP_LOCK_FD') is None)
+        stage = bond_stage(source.parent/'bond-release-stage.py')
+        runner = stage.load_module('bond_runtime_update', source.parent/'bond-runtime-update.py')
+        print(json.dumps(runner.update(args[4], stage, stage_ops, activate_ops), sort_keys=True))
         return
     require(args in [[], ['--rollback'], ['--start-selected-datastores'], ['--dividend-status'],
                      ['--bond-status'], ['--help'], ['-h']])

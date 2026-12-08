@@ -585,7 +585,10 @@ def _replay_progress(
             if end == target
             else None
         )
-        return end, min(target, end + (end - since)), witness, batch.reason
+        # A dense interval can shrink to a single timestamp. After a verified
+        # close, grow from that same inclusive boundary so the replay catches up.
+        next_span = max((end - since) * 2, timedelta(microseconds=1))
+        return end, end + min(target - end, next_span), witness, batch.reason
     if batch.reason in REPLAY_RESIZE_REASONS:
         next_end = since + (end - since) / 2
         return since, next_end, None, "replay_density_limit" if next_end <= since else batch.reason

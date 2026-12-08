@@ -727,8 +727,17 @@ async def persist_action_batch(
                     recorded_terms = {
                         k: v for k, v in recorded.normalized_terms.items() if k != "ingest_hold"
                     }
+                    # The current calendar can change this flag on an otherwise identical
+                    # historical provider mutation.
+                    featured_calendar_change = (
+                        catalog is None
+                        and action.event_type == "cash_dividend"
+                        and isinstance(recorded_terms.get("dates_verified"), bool)
+                        and (recorded_terms | {"dates_verified": action.dates_verified}) == terms
+                    )
                     if recorded_terms != terms and not (
-                        catalog is not None
+                        featured_calendar_change
+                        or catalog is not None
                         and _same_catalog_terms(recorded_terms, terms)
                         or kind == recorded.classification == "supported_dividend"
                         and review is not None
