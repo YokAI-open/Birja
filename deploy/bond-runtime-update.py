@@ -26,6 +26,8 @@ REQUEST_KEYS = {
     "receipt_sha256",
     "previous_archive_sha256",
     "previous_ops_sha256",
+    "previous_backup_config_sha256",
+    "preflight_snapshot_id",
     "initial_maintenance_sha256",
     "volumes",
 }
@@ -98,8 +100,26 @@ def validate_request(stage, request, tested_source):
         if key.endswith("_sha256"):
             stage.require(stage.hex_id(request[key]))
     stage.require(request["archive_sha256"] != request["previous_archive_sha256"])
+    stage.require(stage.hex_id(request["preflight_snapshot_id"]))
     validate_volumes(stage, request["volumes"])
     return request
+
+
+def verify_preflight_backup(stage, request, backup, config, lock):
+    expected = request["previous_backup_config_sha256"]
+    stage.require(backup.config_digest(config) == expected)
+    recovery = stage.current_release(stage.RECOVERY, request["previous_archive_sha256"])
+    snapshot = request["preflight_snapshot_id"]
+    result = stage.command(
+        ["/usr/bin/python3", "-IB", recovery / "deploy/backup-snapshot.py", "recovery-gate",
+         "--snapshot", snapshot, "--source-release", request["previous_release"],
+         "--source-revision", "0031", "--bundle-sha", recovery.name],
+        env={**stage.ENV, "BIRJA_BACKUP_LOCK_FD": str(lock.fileno())},
+        lock=lock,
+        timeout=240,
+    )
+    stage.require(result.strip() == f"recovery_verified=true id={snapshot}".encode())
+    stage.require(backup.config_digest(backup.load_config([])) == expected)
 
 
 def validate_restore(stage, proof, source, archive):
@@ -826,4 +846,7 @@ def update(tested_source, stage, stage_ops, activate_ops):
         driver.record(record)
         return driver.continue_update(record)
 
-    return stage.with_active_stage(first)
+    def check_backup(previous_backup, config, lock):
+        verify_preflight_backup(stage, request, previous_backup, config, lock)
+
+    return stage.with_active_stage(first, verify_backup_config=check_backup)

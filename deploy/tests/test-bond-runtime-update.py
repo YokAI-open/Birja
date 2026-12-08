@@ -91,10 +91,41 @@ class RuntimeUpdateContracts(unittest.TestCase):
             "receipt_sha256": "6" * 64,
             "previous_archive_sha256": self.previous["archive_sha256"],
             "previous_ops_sha256": self.previous["ops_sha256"],
+            "previous_backup_config_sha256": self.previous["backup_config_sha256"],
+            "preflight_snapshot_id": "a" * 64,
             "initial_maintenance_sha256": self.initial_sha,
             "volumes": self.volumes,
         }
         self.tree = "e" * 40
+
+    def test_preflight_backup_requires_current_configuration_and_exact_restore(self):
+        stage = self.stage
+        stage.ENV = {"PATH": "/usr/bin:/bin"}
+        recovery = stage.RECOVERY / self.request["previous_archive_sha256"]
+        stage.current_release = Mock(return_value=recovery)
+        snapshot = self.request["preflight_snapshot_id"]
+        stage.command = Mock(return_value=f"recovery_verified=true id={snapshot}\n".encode())
+        expected = self.request["previous_backup_config_sha256"]
+        backup = Mock()
+        backup.config_digest.return_value = expected
+        lock = Mock()
+        lock.fileno.return_value = 9
+        MODULE.verify_preflight_backup(stage, self.request, backup, {}, lock)
+        command = stage.command.call_args.args[0]
+        self.assertEqual(command[3:], ["recovery-gate", "--snapshot", snapshot,
+                                      "--source-release", self.request["previous_release"],
+                                      "--source-revision", "0031", "--bundle-sha", recovery.name])
+        self.assertEqual(stage.command.call_args.kwargs["env"]["BIRJA_BACKUP_LOCK_FD"], "9")
+        self.assertIs(stage.command.call_args.kwargs["lock"], lock)
+        backup.config_digest.return_value = "0" * 64
+        stage.command.reset_mock()
+        with self.assertRaises(ValueError):
+            MODULE.verify_preflight_backup(stage, self.request, backup, {}, lock)
+        stage.command.assert_not_called()
+        backup.config_digest.return_value = expected
+        stage.command.return_value = b"recovery_verified=true id=other\n"
+        with self.assertRaises(ValueError):
+            MODULE.verify_preflight_backup(stage, self.request, backup, {}, lock)
 
     def proof(self, source, archive):
         return {key: "1" * 64 for key in MODULE.RESTORE_KEYS} | {

@@ -1038,8 +1038,12 @@ and the selected release keeps schema `0031` and the existing datastore
 identities. Prepare the exact clean main checkout and its authenticated v11
 archive and hosted CI evidence in `/etc/birja/bond-inputs/runtime-ci`. The
 protected request binds the current release and the approved next release
-to that evidence. Use the same production operation lock and confirmed clone
-scope for the encrypted before-and-after recovery checks.
+to that evidence. Record the current backup configuration digest in
+`previous_backup_config_sha256` and the matching verified restore snapshot
+ID in `preflight_snapshot_id`. The recovery gate checks both against the
+serving release before fencing its writers. Use the same production
+operation lock and confirmed clone scope for the encrypted before-and-after
+recovery checks.
 
 ```bash
 bash deploy/deploy-entrypoint.sh --bond-runtime-update \

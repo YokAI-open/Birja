@@ -30,6 +30,10 @@ PHASE21_ARCHIVE = Path("/tmp/birja-backup-test-phase21-proof/recovery.tar.gz")
 PHASE24_ARCHIVE = Path("/tmp/birja-backup-test-phase24-proof/recovery.tar.gz")
 PHASE27_ARCHIVE = Path("/tmp/birja-backup-test-phase27-proof/recovery.tar.gz")
 PHASE31_ARCHIVE = Path("/tmp/birja-backup-test-phase31-proof/recovery.tar.gz")
+PHASE31_RECEIPT_DIRS = frozenset({
+    Path("/etc/birja/bond-inputs/ci"),
+    Path("/etc/birja/bond-inputs/runtime-ci"),
+})
 PHASE14_SHA256 = "1a41c8b9a55986998e46ea6341dfea93dd2b7c8da0e0428af08251d21d6b742f"
 PRESERVED_ARCHIVE = Path("/tmp/birja-phase13-proof/recovery.tar.gz")
 PRESERVED_SHA256 = "6fb79a45ddcb10725b18fc756e71bd555c827a6e61a5a4a0bd2d183096114b92"
@@ -935,7 +939,7 @@ def main(argv=None):
     if args.receipt_dir is not None or args.hosted_run_id is not None:
         if (args.phase != 31 or args.verify_successor_receipt is None or args.hosted_run_id is None
                 or not 1 <= args.hosted_run_id < 10**20
-                or args.receipt_dir != Path("/etc/birja/bond-inputs/ci")):
+                or args.receipt_dir not in PHASE31_RECEIPT_DIRS):
             parser.error("hosted import requires the protected Phase 31 receipt directory and run ID")
         ops = load("ops-fixtures")
         if os.geteuid() != 0 or args.receipt_dir.resolve(strict=True) != args.receipt_dir:

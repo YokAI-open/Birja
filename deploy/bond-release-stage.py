@@ -1240,7 +1240,7 @@ def serving_evidence(ops, release, runtime, lock, *, expected_admission=None,
             "checked_at": datetime.now(timezone.utc).isoformat()}
 
 
-def with_active_stage(action):
+def with_active_stage(action, *, verify_backup_config=None):
     recovery = current_release(RECOVERY)
     verify_recovery(recovery, version=10)
     backup = load_module("active_backup", recovery / "deploy/backup-snapshot.py")
@@ -1278,8 +1278,11 @@ def with_active_stage(action):
         require(ops.name == ops_sha)
         config = backup.load_config([])
         require(config["release"] == record["source"] and str(ops / "MANIFEST.json") in config["recovery_files"])
-        require(selected["archive_sha256"] == recovery.name
-                and selected["backup_config_sha256"] == backup.config_digest(config))
+        require(selected["archive_sha256"] == recovery.name)
+        if verify_backup_config is None:
+            require(selected["backup_config_sha256"] == backup.config_digest(config))
+        else:
+            verify_backup_config(backup, config, lock)
         if image_overlay is None:
             report = serving_evidence(ops, record["source"], runtime, lock)
         else:
