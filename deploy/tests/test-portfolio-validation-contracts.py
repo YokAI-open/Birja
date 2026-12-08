@@ -26,6 +26,33 @@ spec.loader.exec_module(runner)
 
 
 class CurrentCampaign(unittest.TestCase):
+    def test_hosted_receipt_cli_accepts_only_the_two_protected_bond_routes(self):
+        root = Path("/etc/birja/bond-inputs")
+        source = "a" * 40
+        argv = ["--phase", "31", "--suite", "recovery-successor",
+                "--verify-successor-receipt", source, "--hosted-run-id", "7", "--receipt-dir"]
+        for directory in (root / "ci", root / "runtime-ci"):
+            with (self.subTest(directory=directory), redirect_stdout(io.StringIO()),
+                  patch.object(runner.os, "geteuid", return_value=0),
+                  patch.object(Path, "resolve", return_value=directory),
+                  patch.object(runner, "load") as load,
+                  patch.object(runner, "verify_successor_receipt", return_value=("b", "c")) as verify):
+                runner.main([*argv, str(directory)])
+                load.return_value.r.private.assert_called_once_with(directory, True)
+                verify.assert_called_once_with(directory / "recovery.tar.gz", source,
+                                               phase=31, hosted_run_id=7)
+        for directory, resolved in ((root / "unreviewed-ci", root / "unreviewed-ci"),
+                                    (root / "runtime-ci", root / "ci")):
+            with (self.subTest(directory=directory, resolved=resolved),
+                  patch.object(runner.os, "geteuid", return_value=0),
+                  patch.object(Path, "resolve", return_value=resolved),
+                  patch.object(runner, "load"), patch("sys.stderr", new=io.StringIO()),
+                  patch.object(runner, "verify_successor_receipt") as verify):
+                with self.assertRaises(SystemExit) as failure:
+                    runner.main([*argv, str(directory)])
+                self.assertEqual(failure.exception.code, 2)
+                verify.assert_not_called()
+
     def test_cli_makes_implicit_staging_parents_private(self):
         run = """
 import runpy
