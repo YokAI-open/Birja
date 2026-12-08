@@ -15,10 +15,13 @@ from pydantic import (
     model_validator,
 )
 
-from app.services.portfolio_math import ClassAllocation, ClassValues
-
 if TYPE_CHECKING:
-    from app.schemas.portfolio import HoldingOut
+    from app.schemas.portfolio import (
+        HoldingOut,
+        PendingBondCashOut,
+        PortfolioClassAllocation,
+        PortfolioClassAmounts,
+    )
     from app.schemas.trades import Money
     from app.services.portfolio import PortfolioSnapshot
 
@@ -109,8 +112,12 @@ class PortfolioOverview(BaseModel):
     valuation_complete: bool
     known_value: Money
     unvalued_holding_count: int = Field(ge=0)
-    class_values: ClassValues
-    class_allocation_percent: ClassAllocation
+    unvalued_bond_count: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
+    class_values: PortfolioClassAmounts
+    class_allocation_percent: PortfolioClassAllocation
+    pending_bond_cash: list[PendingBondCashOut] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     valued_at: AwareDatetime
     prices_as_of: AwareDatetime | None
     fresh_seconds: int = Field(ge=0)

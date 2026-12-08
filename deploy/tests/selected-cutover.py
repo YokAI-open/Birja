@@ -367,6 +367,10 @@ def _integration(archive=None, *, current0014):
 
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         port = server.server_port
+        recovery_base = root / "host/var/lib/birja/recovery"
+        inventory = json.loads(r.private(session.release / "INVENTORY.json").read_text())
+        recovery_tooling = (session.release if inventory["recovery_profile"] == r.BOND_RECOVERY_PROFILE
+                            else recovery_base / "current")
         replacements = {
             "/etc/nginx/certs/nist.one/fullchain.pem": str(
                 etc / "db-tls/server/server.crt"
@@ -374,7 +378,8 @@ def _integration(archive=None, *, current0014):
             "/srv/birja": str(app),
             "/var/lib/birja/backup": str(root / "state"),
             "/var/lib/birja/ops": str(root / "ops"),
-            "/var/lib/birja/recovery": str(root / "host/var/lib/birja/recovery"),
+            "/var/lib/birja/recovery/current": str(recovery_tooling),
+            "/var/lib/birja/recovery": str(recovery_base),
             "/var/lib/birja": str(root / "history"),
             "/var/lock/birja-deploy.lock": str(root / "operation.lock"),
             "/usr/local/sbin/birja-deploy": str(root / "bin/birja-deploy"),
@@ -413,8 +418,12 @@ def _integration(archive=None, *, current0014):
                 text = text.replace(
                     "require(source == Path(" + repr(str(app / name)) + "))",
                     "require(source == Path(" + repr(str(tooling / name)) + "))")
-                text = text.replace("original = Path(" + repr(str(app)) + ")/name",
-                                    "original = Path(" + repr(str(tooling)) + ")/name")
+                # The refactored installer enumerates its source with Git.
+                # Use the sealed checkout's inventory and read the authorized
+                # relocated files from stage_ops' synthetic source directory.
+                git_inventory = "names += call(['git','-C',str(source),'ls-files',"
+                assert text.count(git_inventory) == 2
+                text = text.replace(git_inventory, "names += call(['git','-C'," + repr(str(app)) + ",'ls-files',")
                 text = text.replace("names += call(['git'", "names += ['deploy/qualified-images.py']\n    names += call(['git'", 1)
             if name == "deploy/deploy.sh":
                 anchor = '    BIRJA_OLD_TLS_SUFFIX=$suffix '

@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import tarfile
 import re
+import secrets
 import stat
 import tempfile
 from contextlib import contextmanager
@@ -28,6 +29,7 @@ PHASE15_ARCHIVE = Path("/tmp/birja-phase15-proof/recovery.tar.gz")
 PHASE21_ARCHIVE = Path("/tmp/birja-backup-test-phase21-proof/recovery.tar.gz")
 PHASE24_ARCHIVE = Path("/tmp/birja-backup-test-phase24-proof/recovery.tar.gz")
 PHASE27_ARCHIVE = Path("/tmp/birja-backup-test-phase27-proof/recovery.tar.gz")
+PHASE31_ARCHIVE = Path("/tmp/birja-backup-test-phase31-proof/recovery.tar.gz")
 PHASE14_SHA256 = "1a41c8b9a55986998e46ea6341dfea93dd2b7c8da0e0428af08251d21d6b742f"
 PRESERVED_ARCHIVE = Path("/tmp/birja-phase13-proof/recovery.tar.gz")
 PRESERVED_SHA256 = "6fb79a45ddcb10725b18fc756e71bd555c827a6e61a5a4a0bd2d183096114b92"
@@ -38,11 +40,13 @@ SUCCESSOR_STAGES = ("image-transition", "retained-roundtrip", "current0027-cold"
 SUCCESSOR_PROFILE = "deploy-recovery-v8"
 DAILY_VALUE_STAGES = (*SUCCESSOR_STAGES[:2], "current0028-cold", *SUCCESSOR_STAGES[3:])
 DIVIDEND_LAUNCH_STAGES = (*SUCCESSOR_STAGES[:2], "current0029-cold", *SUCCESSOR_STAGES[3:])
-PREDECESSOR_LANES = {24: "portfolio0027", 27: "portfolio0028"}
+BOND_STAGES = (*SUCCESSOR_STAGES[:2], "current0031-cold", *SUCCESSOR_STAGES[3:])
+PREDECESSOR_LANES = {24: "portfolio0027", 27: "portfolio0028", 31: "portfolio0029"}
 SUCCESSORS = {
     21: (SUCCESSOR_PROFILE, 7, "0027", SUCCESSOR_STAGES),
     24: ("deploy-recovery-v9", 8, "0028", DAILY_VALUE_STAGES),
     27: ("deploy-recovery-v10", 9, "0029", DIVIDEND_LAUNCH_STAGES),
+    31: ("deploy-recovery-v11", 10, "0031", BOND_STAGES),
 }
 STACK = ["docker", "compose", "--env-file", "/dev/null", "-f", "docker-compose.test.yml"]
 SCANNER = "aquasec/trivy@sha256:2e6c00d711ab4ae41d8a30c2c1fd3bd3b62704c177bb120f95012e939edfb3df"
@@ -83,9 +87,12 @@ def environment():
 
 
 def archive_for_phase(phase=14):
-    if type(phase) is not int or phase not in {14, 15, 21, 24, 27}:
+    if type(phase) is not int or phase not in {14, 15, *SUCCESSORS}:
         raise ValueError("explicit finite qualification phase required")
-    return {14: ARCHIVE, 15: PHASE15_ARCHIVE, 21: PHASE21_ARCHIVE, 24: PHASE24_ARCHIVE, 27: PHASE27_ARCHIVE}[phase]
+    return {
+        14: ARCHIVE, 15: PHASE15_ARCHIVE, 21: PHASE21_ARCHIVE,
+        24: PHASE24_ARCHIVE, 27: PHASE27_ARCHIVE, 31: PHASE31_ARCHIVE,
+    }[phase]
 
 
 def validate_selection(suite, phase=14):
@@ -93,7 +100,7 @@ def validate_selection(suite, phase=14):
     if suite not in {"all-security", "recovery", "recovery-current", "recovery-successor"}:
         raise ValueError("explicit qualification suite required")
     if (phase in SUCCESSORS) != (suite == "recovery-successor"):
-        raise ValueError("successor recovery requires explicit phase21, phase24 or phase27 and recovery-successor")
+        raise ValueError("successor recovery requires explicit phase21, phase24, phase27 or phase31 and recovery-successor")
     if suite == "recovery-current" and phase != 15:
         raise ValueError("current-only recovery requires explicit phase15")
     return archive
@@ -137,12 +144,14 @@ def preflight(suite, *, phase=14, run=subprocess.run, fixture_tail=True):
             len(fixture["manifest"]["tables"]), len(fixture["manifest"]["identity_state"])) != (3, "0023", 31, 24):
         raise ValueError("exact current31/24 fixture profile required")
     prior = preserved_archive()
-    prior14 = preserved_phase14_archive() if phase in {15, 24, 27} else None
+    prior14 = preserved_phase14_archive() if phase in {15, 24, 27, 31} else None
     if suite != "all-security" and (archive.parent.is_symlink() or archive.parent.exists()):
         raise ValueError("exclusive new recovery archive directory must be absent")
     if fixture_tail:
+        project = ("birja-dividend-recovery-phase31-preflight-" + secrets.token_hex(8) if phase == 31
+                   else "birja-p14-16-preflight" if phase == 14 else "birja-p15-01-preflight")
         run(["bash", "deploy/tests/test-db-config.sh"], cwd=ROOT,
-            env={**env, "BIRJA_TEST_PROJECT": "birja-p14-16-preflight" if phase == 14 else "birja-p15-01-preflight"}, check=True, timeout=300)
+            env={**env, "BIRJA_TEST_PROJECT": project}, check=True, timeout=300)
     return {"ok": True, "suite": suite, "phase": phase, "archive": str(archive), "tools": tools,
             "fixture_tail": "passed" if fixture_tail else "not-run-offline-diagnostic",
             "preserved_archive_sha256": prior, "preserved_phase14_archive_sha256": prior14,
@@ -324,7 +333,7 @@ def campaign_files(recovery, *, successor=False, phase=21):
     version = SUCCESSORS[phase][1] if successor else 4
     payload = getattr(recovery, "PORTFOLIO_PAYLOAD_V" + str(version))
     files = recovery.CORE + recovery.UNITS + payload
-    if successor and phase == 27:
+    if successor and phase in {27, 31}:
         files.append(recovery.SUCCESSOR_COMPOSE)
     return files
 
@@ -356,6 +365,65 @@ def require_successor_image(binding, identity):
             or any(not re.fullmatch(r"[0-9a-f]{64}", binding.get(name, ""))
                    for name in ("config_sha256", "rootfs_sha256"))):
         raise ValueError("Campaign image does not match the tested source")
+
+
+def locked_bond_inputs():
+    return {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
+            for name in (
+                "backend/uv.lock", "frontend/package-lock.json", "deploy/datastores/Dockerfile",
+                "docker-compose.prod.yml",
+                ".planning/phases/28-qualify-bond-sources-and-prices/28-QUALIFICATION-INPUTS.json",
+            )}
+
+
+def hosted_bond_run(identity):
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return None
+    run = os.environ.get("GITHUB_RUN_ID", "")
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    if (not re.fullmatch(r"[1-9][0-9]{0,19}", run)
+            or os.environ.get("GITHUB_SHA") != identity["tested_source"]
+            or event not in {"pull_request", "push"}):
+        raise ValueError("hosted qualification requires the exact GitHub checkout and run")
+    return {"run_id": int(run), "source": identity["tested_source"], "event": event, "job": "ops"}
+
+
+def validate_bond_evidence(proof, expected):
+    required = {
+        "predecessor", "successor", "datastore_images", "datastore_copy", "migrations", "settled",
+        "input_categories_admitted", "orders_before_settlement", "release_pointer_sha256", "authority",
+        "original_recovered_before_writer", "rejected_stale_copy", "rejected_unowned_lock",
+        "rejected_mismatched_activation", "prior_runtime_refused", "resume_same_candidate",
+    }
+    if (set(proof) != required or proof["release_pointer_sha256"] != expected
+            or proof["migrations"] != ["0029", "0030", "0031"]
+            or proof["input_categories_admitted"] != 2 or proof["orders_before_settlement"] != 7
+            or proof["settled"] != {"stage": "settled", "revision": "0031", "payments": 3,
+                                    "daily_observations": 1, "cash_delta": "2043.94"}
+            or any(proof[key] is not True for key in
+                   ("original_recovered_before_writer", "rejected_stale_copy", "rejected_unowned_lock",
+                    "rejected_mismatched_activation", "prior_runtime_refused", "resume_same_candidate"))):
+        raise ValueError("complete bond witness required")
+    datastore_images = run_path(ROOT / "deploy/datastore-bindings.py")["images"]()
+    if proof["datastore_images"] != datastore_images or set(proof["datastore_copy"]) != {"pgdata", "redisdata"}:
+        raise ValueError("exact datastore image and copy evidence required")
+    if (proof["successor"]["archive_sha256"] != expected
+            or proof["predecessor"]["archive_sha256"] == expected
+            or proof["successor"]["snapshot_id"] == proof["predecessor"]["snapshot_id"]
+            or len({proof[k][name] for k in ("predecessor", "successor") for name in ("postgres", "redis")}) != 4
+            or proof["successor"]["replay"] != {"stage": "replay", "revision": "0031",
+                                                "fills_replayed": 7, "payments_replayed": 3}):
+        raise ValueError("same-archive successor and independent predecessor restores required")
+    snapshot_keys = {"archive_sha256", "snapshot_id", "manifest_sha256", "dump_sha256", "postgres", "redis"}
+    for role, extra in (("predecessor", set()), ("successor", {"replay"})):
+        if (set(proof[role]) != snapshot_keys | extra
+                or any(not re.fullmatch(r"[a-f0-9]{64}", proof[role][key]) for key in snapshot_keys)):
+            raise ValueError("invalid encrypted snapshot evidence")
+    if (len(proof["authority"]) != 3 or any(not re.fullmatch(r"[a-f0-9]{64}", s) for s in proof["authority"])
+            or any(set(entry) != {"files", "sha256"} or type(entry["files"]) is not int or entry["files"] < 1
+                   or not re.fullmatch(r"[a-f0-9]{64}", entry["sha256"])
+                   for entry in proof["datastore_copy"].values())):
+        raise ValueError("invalid authority or frozen byte evidence")
 
 
 def preserved_archive():
@@ -402,7 +470,8 @@ def write_status(path, value):
             Path(temporary).unlink()
 
 
-def authenticate(ops, archive, expected, source, image_records=None, *, successor_identity=None, phase=21):
+def authenticate(ops, archive, expected, source, image_records=None, *, successor_identity=None, phase=21,
+                 local_images=True):
     sources = ops.portfolio_sources()
     sources.verify_archive_binding(archive, expected)
     successor = successor_identity is not None
@@ -416,8 +485,8 @@ def authenticate(ops, archive, expected, source, image_records=None, *, successo
         profile = SUCCESSORS[phase][:3] if successor else ("deploy-recovery-v5", 4, "0024")
         if (inventory.get("recovery_profile"), payload.get("version"), payload.get("revision")) != profile:
             raise ValueError("current campaign requires successor inventory")
-        if successor and phase == 27 and not ops.r.successor_postgres(inventory):
-            raise ValueError("Phase 27 requires the exact patched PostgreSQL restore image")
+        if successor and phase in {27, 31} and not ops.r.successor_postgres(inventory):
+            raise ValueError("campaign requires the exact patched PostgreSQL restore image")
         for name in campaign_files(ops.r, successor=successor, phase=phase):
             if retained.extractfile(name).read() != (ROOT / name).read_bytes():
                 raise ValueError("packaged/current source substitution")
@@ -433,12 +502,14 @@ def authenticate(ops, archive, expected, source, image_records=None, *, successo
     for record in records.values():
         ops.r.private(record)
         binding = json.loads(record.read_text())
-        inspect = json.loads(ops.r.call(["docker", "image", "inspect", binding["id"]]))
-        sources.verify_image(binding, inspect)
+        if local_images:
+            inspect = json.loads(ops.r.call(["docker", "image", "inspect", binding["id"]]))
+            sources.verify_image(binding, inspect)
         if image_records is not None:
             image_records[record.name] = ops.r.digest(record)
-    load("portfolio-smoke").authenticate_campaign_images(archive, expected,
-        inspect_image=lambda ref: json.loads(ops.r.call(["docker", "image", "inspect", ref])))
+    if local_images:
+        load("portfolio-smoke").authenticate_campaign_images(archive, expected,
+            inspect_image=lambda ref: json.loads(ops.r.call(["docker", "image", "inspect", ref])))
     if successor:
         current_record = records.get("current" + profile[2] + "-image-binding.json")
         if current_record is None:
@@ -584,13 +655,16 @@ def successor_recovery_operations(ops, archive, expected, *, phase=21):
     smoke = load("portfolio-smoke")
     profile, _, revision, _ = SUCCESSORS[phase]
 
+    def predecessor():
+        with tempfile.TemporaryDirectory(prefix="birja-retained-predecessor-build-") as tmp:
+            return ops.portfolio_sources().build_retained_image(
+                Path(tmp) / "source", archive=archive, archive_sha=expected, lane=PREDECESSOR_LANES[phase],
+            )
+
     def catalog(lane, *, requires=(), authority=False):
         if lane in {"cold", "upgraded", "rollback"}:
             if phase in PREDECESSOR_LANES:
-                with tempfile.TemporaryDirectory(prefix="birja-retained-predecessor-build-") as tmp:
-                    ops.portfolio_sources().build_retained_image(
-                        Path(tmp) / "source", archive=archive, archive_sha=expected, lane=PREDECESSOR_LANES[phase],
-                    )
+                predecessor()
             else:
                 smoke.build_current_runtime(
                     ops.portfolio_sources(), environment(), archive=archive, archive_sha=expected,
@@ -617,6 +691,14 @@ def successor_recovery_operations(ops, archive, expected, *, phase=21):
             return json.loads(reports[0])
 
     def cold():
+        if phase == 31:
+            image = json.loads(ops.r.private(archive.parent / "current0031-image-binding.json").read_text())
+            proof = ops.bond_recovery_campaign(archive, expected, image, predecessor())
+            validate_bond_evidence(proof, expected)
+            write_status(archive.parent / "bond-evidence.json", proof)
+            dividend_replay(ops, archive)
+            print("cold_encrypted_0031_exact=true fresh_restore_server=true", flush=True)
+            return proof["authority"]
         result = catalog(
             "cold", requires=(f"cold_encrypted_{revision}_exact=true fresh_restore_server=true",
                               *(("daily_value_upgrade_empty=true", "daily_value_capture_exact=true",
@@ -646,6 +728,13 @@ def successor_recovery_operations(ops, archive, expected, *, phase=21):
         subprocess.run(["bash", str(ROOT / "deploy/tests/test-rollback-db-security.sh"),
                         "--recovery-bundle", str(archive)], cwd=ROOT,
                        env=environment(), check=True)
+        if phase == 31:
+            proof = json.loads(ops.r.private(archive.parent / "bond-evidence.json").read_text())
+            validate_bond_evidence(proof, expected)
+            print("prewrite_predecessor_restarted=true original_volume_and_ledger_exact=true", flush=True)
+            print("postwrite_0031_restarted=true candidate_volume_and_receipts_exact=true "
+                  "predecessor_on_0031_refused=true", flush=True)
+            return
         catalog("rollback", requires=(
             "prewrite_predecessor_restarted=true original_volume_and_ledger_exact=true",
             f"postwrite_{revision}_restarted=true candidate_volume_and_receipts_exact=true predecessor_on_{revision}_refused=true",
@@ -685,7 +774,7 @@ def execute_recovery(*, phase=14, suite="recovery"):
     successor = suite == "recovery-successor"
     identity = successor_source_identity(ops.portfolio_sources()) if successor else None
     prior_archive = preserved_archive()
-    prior14 = preserved_phase14_archive() if phase in {15, 21, 24, 27} else None
+    prior14 = preserved_phase14_archive() if phase in {15, *SUCCESSORS} else None
     # Exclusive directory ownership prevents silently reusing an earlier run.
     archive.parent.mkdir(mode=0o700)
     ops.r.private(archive.parent, True)
@@ -710,6 +799,8 @@ def execute_recovery(*, phase=14, suite="recovery"):
     if successor:
         status.update(identity, recovery_profile=profile, payload_version=payload, revision=revision,
                       stage_order=list(stages))
+    if phase == 31:
+        status.update(hosted=hosted_bond_run(identity), locked_inputs=locked_bond_inputs())
     def save_status():
         write_status(status_path, status)
     def recorded(name):
@@ -723,7 +814,7 @@ def execute_recovery(*, phase=14, suite="recovery"):
     def guard():
         if preserved_archive() != prior_archive:
             raise ValueError("preserved archive presence changed")
-        if phase in {15, 21, 24, 27} and preserved_phase14_archive() != prior14:
+        if phase in {15, *SUCCESSORS} and preserved_phase14_archive() != prior14:
             raise ValueError("preserved Phase14 archive presence changed")
         if successor:
             authenticate(ops, archive, expected, source, image_records, successor_identity=identity, phase=phase)
@@ -752,6 +843,9 @@ def execute_recovery(*, phase=14, suite="recovery"):
             if predecessor_digest is None:
                 raise ValueError("authenticated predecessor image record required: " + lane)
             status["predecessor_image_sha256"] = predecessor_digest
+        if phase == 31:
+            status["image_bindings"] = image_records
+            status["bond_evidence_sha256"] = ops.r.digest(ops.r.private(archive.parent / "bond-evidence.json"))
         status["ok"] = True
         status["stages"] = dict.fromkeys(stages, "passed-authenticated")
         status["whole7"] = status["same_archive_final_ci"] = full
@@ -762,7 +856,7 @@ def execute_recovery(*, phase=14, suite="recovery"):
           + " sha256=" + expected, flush=True)
 
 
-def verify_successor_receipt(archive, tested_source, *, phase=21):
+def verify_successor_receipt(archive, tested_source, *, phase=21, hosted_run_id=None):
     """Return the two staging digests only after rechecking the completed proof."""
     ops = load("ops-fixtures")
     identity = successor_source_identity(ops.portfolio_sources())
@@ -770,10 +864,13 @@ def verify_successor_receipt(archive, tested_source, *, phase=21):
         raise ValueError("hosted source does not match the tested checkout")
     expected = ops.r.private(archive.with_suffix(archive.suffix + ".sha256")).read_text().strip()
     receipt_data = ops.r.private(archive.parent / "status.json").read_bytes()
+    if len(receipt_data) > 1024 * 1024:
+        raise ValueError("oversized campaign status")
     receipt = json.loads(receipt_data)
     profile, payload, revision, stages = SUCCESSORS[phase]
     required = {
-        **identity, "archive": str(archive), "archive_sha256": expected,
+        **identity, "archive": str(archive_for_phase(phase) if hosted_run_id is not None else archive),
+        "archive_sha256": expected,
         "phase": phase, "suite": "recovery-successor", "recovery_profile": profile,
         "payload_version": payload, "revision": revision, "stage_order": list(stages),
         "stages": dict.fromkeys(stages, "passed-authenticated"),
@@ -799,29 +896,57 @@ def verify_successor_receipt(archive, tested_source, *, phase=21):
         if receipt.get("predecessor_image_sha256") != hashlib.sha256(record_data).hexdigest():
             raise ValueError("receipt does not match the authenticated " + lane[-4:] + " predecessor image")
     ops.r.bundle_verify(archive, expected, required_profile=profile)
+    if phase == 31:
+        if receipt.get("locked_inputs") != locked_bond_inputs():
+            raise ValueError("reviewed lockfiles or data inputs changed")
+        if hosted_run_id is not None and receipt.get("hosted") != {
+            "run_id": hosted_run_id, "source": tested_source, "event": "push", "job": "ops",
+        }:
+            raise ValueError("authentic main-run successor receipt required")
+        proof = ops.r.private(archive.parent / "bond-evidence.json")
+        if proof.stat().st_size > 65536 or receipt.get("bond_evidence_sha256") != ops.r.digest(proof):
+            raise ValueError("bond witness evidence missing or changed")
+        validate_bond_evidence(json.loads(proof.read_text()), expected)
+        bindings = {path.name: ops.r.digest(ops.r.private(path))
+                    for path in archive.parent.glob("*-image-binding.json")}
+        if bindings != receipt.get("image_bindings"):
+            raise ValueError("authenticated image binding inventory changed")
     authenticate(ops, archive, expected, campaign_sources(ops, successor=True, phase=phase),
-                 successor_identity=identity, phase=phase)
+                 successor_identity=identity, phase=phase, local_images=hosted_run_id is None)
     return expected, hashlib.sha256(receipt_data).hexdigest()
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("--phase", type=int, choices=[14, 15, 21, 24, 27], default=14)
+    parser.add_argument("--phase", type=int, choices=[14, 15, *SUCCESSORS], default=14)
     parser.add_argument("--suite", required=True,
                         choices=["all-security", "recovery", "recovery-current", "recovery-successor"])
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--preflight", action="store_true")
     mode.add_argument("--verify-successor-receipt", metavar="TESTED_SHA")
+    parser.add_argument("--receipt-dir", type=Path)
+    parser.add_argument("--hosted-run-id", type=int)
     args = parser.parse_args(argv)
     try:
         archive = validate_selection(args.suite, args.phase)
     except ValueError as exc:
         parser.error(str(exc))
+    if args.receipt_dir is not None or args.hosted_run_id is not None:
+        if (args.phase != 31 or args.verify_successor_receipt is None or args.hosted_run_id is None
+                or not 1 <= args.hosted_run_id < 10**20
+                or args.receipt_dir != Path("/etc/birja/bond-inputs/ci")):
+            parser.error("hosted import requires the protected Phase 31 receipt directory and run ID")
+        ops = load("ops-fixtures")
+        if os.geteuid() != 0 or args.receipt_dir.resolve(strict=True) != args.receipt_dir:
+            parser.error("root-owned canonical receipt directory required")
+        ops.r.private(args.receipt_dir, True)
+        archive = args.receipt_dir / archive.name
     if args.verify_successor_receipt is not None:
         if args.suite != "recovery-successor":
             parser.error("receipt verification requires recovery-successor")
-        print(*verify_successor_receipt(archive, args.verify_successor_receipt, phase=args.phase))
+        print(*verify_successor_receipt(archive, args.verify_successor_receipt, phase=args.phase,
+                                        hosted_run_id=args.hosted_run_id))
     elif args.preflight:
         print(json.dumps(preflight(args.suite, phase=args.phase), sort_keys=True))
     elif args.dry_run:
@@ -836,4 +961,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # Staging verifies every directory, including implicit parents made by mkdir.
+    os.umask(0o077)
     main()

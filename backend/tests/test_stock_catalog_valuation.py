@@ -138,8 +138,11 @@ async def test_catalog_closed_mark_and_incomplete_scope_use_same_two_owned_reads
         finally:
             event.remove(engine.sync_engine, "before_cursor_execute", capture)
         detail = await get_portfolio(db, portfolio=portfolio, settings=settings, now=now)
-    assert len(queries) == 2
-    assert market.instruments[1].coin_id not in queries[1][1]
+    assert len(queries) == 3
+    admission, ledger, fence = queries
+    assert "alembic_version" in admission[0] and "holdings" not in admission[0]
+    assert "holdings" in ledger[0]
+    assert market.instruments[1].coin_id not in fence[1]
     assert asdict(detail) == asdict(overview[0])
     assert Decimal("1448.56") == detail.known_value == detail.total_value
     assert detail.unvalued_holding_count == 0

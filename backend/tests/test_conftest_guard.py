@@ -6,7 +6,9 @@ DB = "postgresql+asyncpg://birja_test:test@127.0.0.1:55432/birja_test"
 REDIS = "redis://:test@127.0.0.1:56379/0"
 
 
-def test_accepts_default_test_urls() -> None:
+def test_accepts_default_test_urls(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("BIRJA_DIVIDEND_TEST_COMPOSE", raising=False)
+    monkeypatch.delenv("BIRJA_DIVIDEND_TEST_PROJECT", raising=False)
     ensure_test_stack(DB, REDIS)
 
 

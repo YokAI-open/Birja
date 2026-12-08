@@ -7,7 +7,12 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from app.schemas.event_history import EventHistoryFilters, EventHistoryItem, EventHistoryPage
+from app.schemas.event_history import (
+    BondEventHistoryFilters,
+    EventHistoryFilters,
+    EventHistoryItem,
+    EventHistoryPage,
+)
 from app.services import history
 from app.services.event_history import (
     EventHistoryCursor,
@@ -183,6 +188,68 @@ def test_mixed_encoder_rejects_invalid_tuple(stamp, rank, identifier):
         encode_cursor(EventHistoryCursor(stamp, rank, identifier, portfolio_id=1))
 
 
+@pytest.mark.parametrize(
+    "rank,activity,asset",
+    [
+        (5, "all", "all"),
+        (5, "buy", "bond"),
+        (5, "sell", "all"),
+        (6, "coupon", "all"),
+        (7, "principal", "bond"),
+        (7, "all", "bond"),
+    ],
+)
+def test_bond_cursor_ranks_keep_the_explicit_filter_and_portfolio(rank, activity, asset):
+    filters = BondEventHistoryFilters(activity=activity, asset=asset)
+    boundary = EventHistoryCursor(datetime.fromisoformat(STAMP), rank, 9, 1, filters)
+    encoded = encode_cursor(boundary, include_bonds=True)
+    expected = {**VALID, "v": 5, "source_id": "9", "kind_rank": rank}
+    if filters.filtered:
+        expected.update(activity=activity, asset=asset)
+    assert encoded == token(expected)
+    assert (
+        decode_cursor(
+            encoded, expected_portfolio_id=1, expected_filters=filters, include_bonds=True
+        )
+        == boundary
+    )
+    with pytest.raises(InvalidCursor):
+        decode_cursor(encoded, expected_portfolio_id=1, expected_filters=filters)
+    with pytest.raises(InvalidCursor):
+        decode_cursor(
+            encoded, expected_portfolio_id=2, expected_filters=filters, include_bonds=True
+        )
+    with pytest.raises(InvalidCursor):
+        decode_cursor(
+            token({**expected, "v": 4 if filters.filtered else 3}),
+            expected_portfolio_id=1,
+            expected_filters=filters,
+            include_bonds=True,
+        )
+
+
+@pytest.mark.parametrize(
+    "rank,activity,asset",
+    [
+        (4, "all", "bond"),
+        (3, "coupon", "all"),
+        (5, "dividend", "bond"),
+        (5, "all", "stock"),
+        (6, "principal", "all"),
+        (6, "coupon", "crypto"),
+        (7, "buy", "bond"),
+        (8, "all", "all"),
+    ],
+)
+def test_bond_cursor_rejects_a_rank_outside_its_lane(rank, activity, asset):
+    filters = BondEventHistoryFilters(activity=activity, asset=asset)
+    with pytest.raises(InvalidCursor):
+        encode_cursor(
+            EventHistoryCursor(datetime.fromisoformat(STAMP), rank, 9, 1, filters),
+            include_bonds=True,
+        )
+
+
 TERMS = dict(
     eligible_quantity="2",
     rate=".5",
@@ -249,6 +316,41 @@ CORRECTION = dict(
 CORRECTION["cash_delta"] = "0.50"
 ADAPTER = TypeAdapter(EventHistoryItem)
 
+BOND_BASE = dict(
+    recorded_at=STAMP,
+    effective_on="2026-11-12",
+    symbol="BONDNTRS1",
+    name="Example issuer",
+    asset_type="bond",
+    issue_key="example-bond",
+    face="2000.00000000",
+)
+BOND_PRICE = dict(
+    price_kind="modeled",
+    model_version="corporate_hqm_spot_v1",
+    source_id="treasury_hqm_eom",
+    source_version="reviewed-v1",
+    observed_on="2026-11-10",
+    clean_per_100="98.4999999999999999999999999999",
+    accrued_per_100="0.0000000000000000000000000001",
+    dirty_per_100="98.50",
+)
+BOND_TRADE = dict(
+    BOND_BASE,
+    kind="bond_trade",
+    id="bond_trade:12",
+    cash_delta="-1970.00",
+    side="buy",
+    filled_at=STAMP,
+    price=BOND_PRICE,
+)
+BOND_COUPON = dict(
+    BOND_BASE, kind="coupon", id="coupon:12", coupon_percent="4.150", cash_delta="41.50"
+)
+BOND_PRINCIPAL = dict(
+    BOND_BASE, kind="principal", id="principal:13", retired_cost_basis="1970.00", cash_delta="2000"
+)
+
 
 @pytest.mark.parametrize(
     "item",
@@ -257,6 +359,10 @@ ADAPTER = TypeAdapter(EventHistoryItem)
         DIVIDEND,
         SPLIT,
         CORRECTION,
+        BOND_TRADE,
+        dict(BOND_TRADE, side="sell", cash_delta="1970.00"),
+        BOND_COUPON,
+        BOND_PRINCIPAL,
         dict(TRADE, asset_type="crypto", source=None, feed=None, quote_at=None, quantity="0.01"),
         dict(TRADE, side="sell", cash_delta="0"),
         dict(
@@ -344,6 +450,38 @@ def test_exact_event_schema_accepts_every_kind_outcome(item):
         (TRADE, {"asset_type": "crypto"}),
         (TRADE, {"asset_type": "crypto", "source": None}),
         (TRADE, {"asset_type": "crypto", "source": None, "feed": None}),
+        (BOND_TRADE, {"issue_key": "Example Bond"}),
+        (BOND_TRADE, {"issue_key": "a" * 64}),
+        (BOND_TRADE, {"face": "0"}),
+        (BOND_TRADE, {"face": "1.5"}),
+        (BOND_TRADE, {"filled_at": "2026-11-12T15:02:00.000000Z"}),
+        (BOND_TRADE, {"effective_on": "2026-11-11"}),
+        (BOND_TRADE, {"price": dict(BOND_PRICE, observed_on="2026-11-13")}),
+        (BOND_TRADE, {"price": dict(BOND_PRICE, clean_per_100="0")}),
+        (BOND_TRADE, {"price": dict(BOND_PRICE, dirty_per_100="0")}),
+        (BOND_TRADE, {"price": dict(BOND_PRICE, dirty_per_100="98.51")}),
+        (BOND_TRADE, {"price": dict(BOND_PRICE, clean_per_100="9e1")}),
+        (BOND_TRADE, {"price": dict(BOND_PRICE, accrued_per_100="-0.01")}),
+        (BOND_TRADE, {"price": dict(BOND_PRICE, model_version="unknown")}),
+        (
+            BOND_TRADE,
+            {
+                "price": dict(
+                    BOND_PRICE, clean_per_100="0.0001", accrued_per_100="0", dirty_per_100="0.0001"
+                )
+            },
+        ),
+        (BOND_TRADE, {"side": "sell"}),
+        (BOND_TRADE, {"cash_delta": "-1969.99"}),
+        (BOND_TRADE, {"catalog_id": "1"}),
+        (BOND_COUPON, {"coupon_percent": "0"}),
+        (BOND_COUPON, {"coupon_percent": "100"}),
+        (BOND_COUPON, {"coupon_percent": "0.000001", "cash_delta": "0"}),
+        (BOND_COUPON, {"cash_delta": "41.49"}),
+        (BOND_COUPON, {"effective_on": "2026-11-13"}),
+        (BOND_COUPON, {"effective_on": "2026-02-30"}),
+        (BOND_PRINCIPAL, {"cash_delta": "1999"}),
+        (BOND_PRINCIPAL, {"retired_cost_basis": "-1"}),
         (SPLIT, {"ratio_old": "0"}),
         (SPLIT, {"ratio_new": "2"}),
         (SPLIT, {"quantity_before": "0"}),

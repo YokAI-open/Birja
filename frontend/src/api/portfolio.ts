@@ -1,4 +1,5 @@
 import { apiFetch } from "./client";
+import { isBondIssueKey, validBondFace } from "./bonds";
 import { isPortfolioId, isCanonicalPortfolioName } from "./portfolios";
 import { stockTimestamp, stockInstant } from "./stocks";
 import {
@@ -24,16 +25,37 @@ export type StockMark = {
   authority: AuthorityIdentity | null;
   units_safe: boolean;
 };
+export type PortfolioBondMark = {
+  state: "modeled" | "principal_due" | "unavailable";
+  reason: string | null;
+  source_id: string | null;
+  source_version: string | null;
+  observed_on: string | null;
+  valuation_date: string | null;
+  clean_per_100: string | null;
+  accrued_per_100: string | null;
+  dirty_per_100: string | null;
+};
+export type PendingBondCash = {
+  issue_key: string;
+  name: string;
+  kind: "coupon" | "principal";
+  effective_on: string;
+  amount: string;
+  included_in_holding_value: boolean;
+};
 export type PortfolioHolding = {
   symbol: string;
   name: string;
   is_active: boolean;
-  asset_class: "crypto" | "stock";
+  asset_class: "crypto" | "stock" | "bond";
   coin_id: string;
   catalog_id?: string;
   listing_exchange?: "NYSE" | "NASDAQ";
   provider_asset_id: string | null;
   stock_mark: StockMark | null;
+  issue_key?: string;
+  bond_mark?: PortfolioBondMark;
   quantity: string;
   cost_basis: string;
   average_cost: string | null;
@@ -58,8 +80,20 @@ export type Portfolio = {
   valuation_complete: boolean;
   known_value: string | null;
   unvalued_holding_count: number;
-  class_values: { cash: string; stocks: string | null; crypto: string | null };
-  class_allocation_percent: { cash: string | null; stocks: string | null; crypto: string | null };
+  unvalued_bond_count?: number;
+  class_values: {
+    cash: string;
+    stocks: string | null;
+    crypto: string | null;
+    bonds?: string | null;
+  };
+  class_allocation_percent: {
+    cash: string | null;
+    stocks: string | null;
+    crypto: string | null;
+    bonds?: string | null;
+  };
+  pending_bond_cash?: PendingBondCash[];
   valued_at: string;
   prices_as_of: string | null;
   fresh_seconds: number;
@@ -77,6 +111,85 @@ const allocation = (v: unknown) => {
 };
 const id = (v: unknown): v is string =>
   typeof v === "string" && /^[1-9]\d{0,18}$/.test(v) && BigInt(v) <= 9223372036854775807n;
+const calendarDate = (v: unknown): v is string =>
+  typeof v === "string" &&
+  /^\d{4}-\d{2}-\d{2}$/.test(v) &&
+  !v.startsWith("0000-") &&
+  stockTimestamp(v + "T00:00:00Z");
+
+// Model quotes retain the server's full Decimal precision, unlike stock marks.
+const QUOTE_PLACES = 128;
+const QUOTE_SCALE = 10n ** BigInt(QUOTE_PLACES);
+const STOCK_SUBCENTS = 10_000_000n;
+const SUBCENTS = QUOTE_SCALE * STOCK_SUBCENTS;
+function quoteFixed(v: unknown): bigint | null {
+  if (typeof v !== "string" || !/^(?:0|[1-9]\d{0,37})(?:\.\d{1,128})?$/.test(v)) return null;
+  const [whole, fraction = ""] = v.split(".");
+  return BigInt(whole + fraction.padEnd(QUOTE_PLACES, "0"));
+}
+
+function isBondMark(v: unknown): v is PortfolioBondMark {
+  if (
+    !stockRecord(v) ||
+    !stockExact(
+      v,
+      "state reason source_id source_version observed_on valuation_date clean_per_100 accrued_per_100 dirty_per_100",
+    )
+  )
+    return false;
+  const noPrice =
+    v.clean_per_100 === null && v.accrued_per_100 === null && v.dirty_per_100 === null;
+  if (v.state === "unavailable")
+    return (
+      text(v.reason) &&
+      v.source_id === null &&
+      v.source_version === null &&
+      v.observed_on === null &&
+      v.valuation_date === null &&
+      noPrice
+    );
+  if (
+    v.reason !== null ||
+    !text(v.source_id) ||
+    !text(v.source_version) ||
+    !calendarDate(v.observed_on) ||
+    !calendarDate(v.valuation_date) ||
+    v.observed_on > v.valuation_date
+  )
+    return false;
+  if (v.state === "principal_due") return noPrice;
+  const clean = quoteFixed(v.clean_per_100);
+  const dirty = quoteFixed(v.dirty_per_100);
+  return (
+    v.state === "modeled" &&
+    (v.source_id === "treasury_cmt" || v.source_id === "treasury_hqm_eom") &&
+    clean !== null &&
+    clean > 0n &&
+    dirty !== null &&
+    dirty >= clean &&
+    quoteFixed(v.accrued_per_100) !== null
+  );
+}
+
+function isPendingBondCash(v: unknown): v is PendingBondCash {
+  if (
+    !stockRecord(v) ||
+    !stockExact(v, "issue_key name kind effective_on amount included_in_holding_value") ||
+    !isBondIssueKey(v.issue_key) ||
+    !text(v.name) ||
+    !calendarDate(v.effective_on)
+  )
+    return false;
+  const amount = stockFixed(v.amount);
+  return (
+    amount !== null &&
+    amount > 0n &&
+    amount % STOCK_SUBCENTS === 0n &&
+    ((v.kind === "coupon" && v.included_in_holding_value === false) ||
+      (v.kind === "principal" && v.included_in_holding_value === true))
+  );
+}
+
 function isMark(v: unknown, catalog: boolean): v is StockMark {
   if (
     !stockRecord(v) ||
@@ -132,25 +245,27 @@ function isMark(v: unknown, catalog: boolean): v is StockMark {
 const HOLDING_KEYS =
   "symbol name is_active asset_class coin_id provider_asset_id stock_mark quantity cost_basis average_cost mid current_value unrealized_pl unrealized_pl_percent allocation_percent as_of age_seconds status";
 
-function isHolding(v: unknown): v is PortfolioHolding {
+function isHolding(v: unknown, bondAware: boolean): v is PortfolioHolding {
   if (!stockRecord(v)) return false;
+  const bond = bondAware && v.asset_class === "bond";
   const catalog = Object.hasOwn(v, "catalog_id");
   const exchange = Object.hasOwn(v, "listing_exchange");
-  const keys = catalog
-    ? HOLDING_KEYS + " catalog_id" + (exchange ? " listing_exchange" : "")
-    : HOLDING_KEYS;
+  const keys =
+    HOLDING_KEYS +
+    (bond ? " issue_key bond_mark" : "") +
+    (catalog ? " catalog_id" + (exchange ? " listing_exchange" : "") : "");
   if (
     !stockExact(v, keys) ||
     !text(v.symbol) ||
     !text(v.name) ||
     typeof v.is_active !== "boolean" ||
     !id(v.coin_id) ||
-    !["crypto", "stock"].includes(v.asset_class as string) ||
+    (!bond && v.asset_class !== "stock" && v.asset_class !== "crypto") ||
     !unsigned(v.quantity) ||
     stockFixed(v.quantity) === 0n ||
     !unsigned(v.cost_basis) ||
     !nullable(v.average_cost, unsigned) ||
-    !nullable(v.mid, unsigned) ||
+    !nullable(v.mid, bond ? (mid) => quoteFixed(mid) !== null : unsigned) ||
     !nullable(v.current_value, unsigned) ||
     !nullable(v.unrealized_pl, decimal) ||
     !nullable(v.unrealized_pl_percent, decimal) ||
@@ -172,6 +287,23 @@ function isHolding(v: unknown): v is PortfolioHolding {
         v.allocation_percent !== null))
   )
     return false;
+  if (bond) {
+    if (
+      catalog ||
+      v.stock_mark !== null ||
+      v.provider_asset_id !== null ||
+      !isBondIssueKey(v.issue_key) ||
+      !validBondFace(v.quantity) ||
+      v.average_cost === null ||
+      !isBondMark(v.bond_mark)
+    )
+      return false;
+    const mark = v.bond_mark;
+    if (mark.state === "unavailable") return unpriced && !v.is_active;
+    if (unpriced) return false;
+    if (mark.state === "principal_due") return !v.is_active && quoteFixed(v.mid) === QUOTE_SCALE;
+    return quoteFixed(v.mid)! * 100n === quoteFixed(mark.dirty_per_100);
+  }
   if (v.asset_class === "crypto")
     return (
       !catalog && v.provider_asset_id === null && v.stock_mark === null && v.average_cost !== null
@@ -198,12 +330,92 @@ function isHolding(v: unknown): v is PortfolioHolding {
     return false;
   return unpriced || (v.as_of === mark.event_at && v.average_cost !== null);
 }
-export function isPortfolio(v: unknown): v is Portfolio {
+
+function roundedMoney(value: bigint): string {
+  let cents = value / SUBCENTS;
+  const remainder = (value % SUBCENTS) * 2n;
+  if (remainder > SUBCENTS || (remainder === SUBCENTS && cents % 2n !== 0n)) cents++;
+  return (cents / 100n).toString() + "." + (cents % 100n).toString().padStart(2, "0");
+}
+
+/** Sum admitted position marks and detached cash before rounding at the response boundary. */
+export function knownPortfolioAmounts(
+  cash: string,
+  holdings: readonly PortfolioHolding[],
+  pending: readonly PendingBondCash[],
+) {
+  let stockAndCrypto = 0n;
+  let bonds = 0n;
+  for (const holding of holdings) {
+    if (holding.mid === null) continue;
+    const value = stockFixed(holding.quantity)! * quoteFixed(holding.mid)!;
+    if (holding.asset_class === "bond") bonds += value;
+    else stockAndCrypto += value;
+  }
+  for (const item of pending)
+    if (!item.included_in_holding_value) bonds += stockFixed(item.amount)! * QUOTE_SCALE;
+  return {
+    known: roundedMoney(stockFixed(cash)! * QUOTE_SCALE + stockAndCrypto + bonds),
+    bonds: roundedMoney(bonds),
+  };
+}
+
+export function oldestPortfolioMark(holdings: readonly PortfolioHolding[]): string | null {
+  let oldest: string | null = null;
+  for (const { as_of } of holdings)
+    if (as_of !== null && (oldest === null || stockInstant(as_of) < stockInstant(oldest)))
+      oldest = as_of;
+  return oldest;
+}
+
+function consistentBondFacts(p: Portfolio, bondCount: number): boolean {
+  const holdings = p.holdings.filter((h) => h.asset_class === "bond");
+  const pending = p.pending_bond_cash!;
+  const byIssue = new Map(holdings.map((h) => [h.issue_key, h]));
   if (
-    !stockRecord(v) ||
+    byIssue.size !== holdings.length ||
+    holdings.filter((h) => h.mid === null).length > bondCount ||
+    (p.class_values.bonds === null) !== bondCount > 0
+  )
+    return false;
+  const seen = new Set<string>();
+  const parIssues = new Set<string>();
+  for (const item of pending) {
+    const slot = item.issue_key + "/" + item.kind + "/" + item.effective_on;
+    if (seen.has(slot)) return false;
+    seen.add(slot);
+    if (item.kind === "principal") {
+      const holding = byIssue.get(item.issue_key);
+      if (
+        holding?.bond_mark?.state !== "principal_due" ||
+        parIssues.has(item.issue_key) ||
+        stockFixed(holding.quantity) !== stockFixed(item.amount) ||
+        stockFixed(holding.current_value) !== stockFixed(item.amount)
+      )
+        return false;
+      parIssues.add(item.issue_key);
+    }
+  }
+  if (holdings.some((h) => h.bond_mark?.state === "principal_due" && !parIssues.has(h.issue_key!)))
+    return false;
+  const amounts = knownPortfolioAmounts(p.cash, p.holdings, pending);
+  return (
+    stockFixed(p.known_value) === stockFixed(amounts.known) &&
+    (bondCount > 0 || stockFixed(p.class_values.bonds) === stockFixed(amounts.bonds))
+  );
+}
+
+export function isPortfolio(v: unknown): v is Portfolio {
+  if (!stockRecord(v)) return false;
+  const hasBondCount = Object.hasOwn(v, "unvalued_bond_count");
+  const bondAware = Object.hasOwn(v, "pending_bond_cash");
+  const classKeys = "cash stocks crypto" + (bondAware ? " bonds" : "");
+  if (
     !stockExact(
       v,
-      "portfolio_id name cash starting_cash total_value total_pl total_pl_percent cash_allocation_percent valuation_complete known_value unvalued_holding_count class_values class_allocation_percent valued_at prices_as_of fresh_seconds stale_seconds holdings",
+      "portfolio_id name cash starting_cash total_value total_pl total_pl_percent cash_allocation_percent valuation_complete known_value unvalued_holding_count class_values class_allocation_percent valued_at prices_as_of fresh_seconds stale_seconds holdings" +
+        (hasBondCount ? " unvalued_bond_count" : "") +
+        (bondAware ? " pending_bond_cash" : ""),
     ) ||
     !isPortfolioId(v.portfolio_id) ||
     !isCanonicalPortfolioName(v.name) ||
@@ -216,6 +428,7 @@ export function isPortfolio(v: unknown): v is Portfolio {
     !nullable(v.cash_allocation_percent, allocation) ||
     typeof v.valuation_complete !== "boolean" ||
     !age(v.unvalued_holding_count) ||
+    (hasBondCount && !age(v.unvalued_bond_count)) ||
     !stockTimestamp(v.valued_at) ||
     !nullable(v.prices_as_of, stockTimestamp) ||
     !age(v.fresh_seconds) ||
@@ -223,19 +436,24 @@ export function isPortfolio(v: unknown): v is Portfolio {
     v.fresh_seconds > v.stale_seconds ||
     !Array.isArray(v.holdings) ||
     v.holdings.length > 1000 ||
-    !v.holdings.every(isHolding) ||
+    !v.holdings.every((h) => isHolding(h, bondAware)) ||
+    (bondAware &&
+      (!Array.isArray(v.pending_bond_cash) || !v.pending_bond_cash.every(isPendingBondCash))) ||
     !stockRecord(v.class_values) ||
-    !stockExact(v.class_values, "cash stocks crypto") ||
+    !stockExact(v.class_values, classKeys) ||
     !unsigned(v.class_values.cash) ||
     !nullable(v.class_values.stocks, unsigned) ||
     !nullable(v.class_values.crypto, unsigned) ||
+    (bondAware && !nullable(v.class_values.bonds, unsigned)) ||
     !stockRecord(v.class_allocation_percent) ||
-    !stockExact(v.class_allocation_percent, "cash stocks crypto") ||
+    !stockExact(v.class_allocation_percent, classKeys) ||
     !Object.values(v.class_allocation_percent).every((x) => nullable(x, allocation))
   )
     return false;
   const p = v as unknown as Portfolio;
-  const unvalued = p.holdings.filter((h) => h.mid === null).length;
+  const bondCount = p.unvalued_bond_count ?? 0;
+  const unvalued =
+    p.holdings.filter((h) => h.mid === null && h.asset_class !== "bond").length + bondCount;
   if (
     new Set(p.holdings.map((h) => h.coin_id)).size !== p.holdings.length ||
     unvalued !== p.unvalued_holding_count ||
@@ -243,6 +461,7 @@ export function isPortfolio(v: unknown): v is Portfolio {
     stockFixed(p.class_values.cash) !== stockFixed(p.cash)
   )
     return false;
+  if (bondAware && !consistentBondFacts(p, bondCount)) return false;
   if (p.holdings.some((h) => h.as_of !== null && stockInstant(h.as_of) > stockInstant(p.valued_at)))
     return false;
   for (const [asset, key] of [
@@ -275,7 +494,7 @@ export function isPortfolio(v: unknown): v is Portfolio {
   )
     return false;
   return stockFixed(p.total_value) === 0n &&
-    !p.holdings.some((h) => h.mid !== null && stockFixed(h.mid)! > 0n)
+    !p.holdings.some((h) => h.mid !== null && quoteFixed(h.mid)! > 0n)
     ? allocations.every((x) => x === null)
     : allocations.every((x) => x !== null) &&
         stockFixed(p.cash_allocation_percent) === stockFixed(p.class_allocation_percent.cash);

@@ -11,6 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from tests.guard import recovery_postgres_exec
 from tests.portfolio_fixtures import economic_snapshot
 from tests.test_migrations import test_migration_url
 
@@ -35,13 +36,11 @@ def collation_preflight():
 
 async def probe():
     test_migration_url()  # Refuse alternate application/test connection routes.
+    prefix = await asyncio.to_thread(recovery_postgres_exec)
     result = await asyncio.to_thread(
         subprocess.run,
-        [
-            "/usr/bin/docker",
-            "exec",
-            "-i",
-            "birja-test-postgres-1",
+        (prefix or ["/usr/bin/docker", "exec", "-i", "birja-test-postgres-1"])
+        + [
             "psql",
             "-XqAt",
             "-v",

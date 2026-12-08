@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.db import portfolio_bootstrap as bootstrap
 from app.db.portfolio_migrate import require_migrator
 from app.db.schema_contract import require_schema
+from tests.guard import recovery_postgres_exec
 from tests.portfolio_fixtures import economic_snapshot, migrate_to, portfolio_migration_db
 from tests.test_migrations import test_migration_url
 from tests.test_portfolio_management_grants import sql
@@ -95,13 +96,11 @@ async def admin_bootstrap(*, apply):
             (Path(__file__).parents[2] / "deploy/db/bootstrap-roles.sql").read_text(),
         )
     )
+    prefix = await asyncio.to_thread(recovery_postgres_exec)
     result = await asyncio.to_thread(
         subprocess.run,
-        [
-            "/usr/bin/docker",
-            "exec",
-            "-i",
-            "birja-test-postgres-1",
+        (prefix or ["/usr/bin/docker", "exec", "-i", "birja-test-postgres-1"])
+        + [
             "psql",
             "-X",
             "-U",

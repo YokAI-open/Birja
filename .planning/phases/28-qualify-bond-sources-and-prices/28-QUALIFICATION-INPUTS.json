@@ -1,0 +1,448 @@
+{
+  "as_of": "2026-12-06T19:46:18+00:00",
+  "issues": [
+    {
+      "benchmark": {
+        "locator": "December XML feed row NEW_DATE 2026-12-03; BC_2YEAR and BC_3YEAR.",
+        "publisher": "U.S. Treasury",
+        "scope_reference": "https://www.copyright.gov/comp3/chap300/ch300-copyrightable-authorship.pdf#page=36",
+        "sha256": "6a58e46ffa4f4e6ebc9c7c2d1c93d7de32c8f29c8864857da2d88e25ad1e3cbf",
+        "source_url": "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml?data=daily_treasury_yield_curve&field_tdr_date_value_month=202612",
+        "source_version": "treasury-cmt-monotone-convex-2025-02-18"
+      },
+      "observation": {
+        "acquired_at": "2026-12-06T19:41:43.537605+00:00",
+        "cohort": "treasury",
+        "digest": "6a58e46ffa4f4e6ebc9c7c2d1c93d7de32c8f29c8864857da2d88e25ad1e3cbf",
+        "observed_on": "2026-12-03",
+        "points": [
+          {
+            "rate_percent": "4.86",
+            "tenor_years": "2"
+          },
+          {
+            "rate_percent": "4.89",
+            "tenor_years": "3"
+          }
+        ],
+        "source_id": "treasury_cmt",
+        "source_version": "treasury-cmt-monotone-convex-2025-02-18",
+        "use_review": {
+          "purposes": [
+            "collection",
+            "display",
+            "derivation",
+            "retention"
+          ],
+          "reviewed_at": "2026-12-06T19:41:33.620252+00:00",
+          "source_id": "treasury_cmt",
+          "source_version": "treasury-cmt-monotone-convex-2025-02-18",
+          "valid_until": "2027-01-05T19:46:18+00:00"
+        }
+      },
+      "policy": {
+        "business_days": [
+          "2026-11-25",
+          "2026-11-27",
+          "2026-11-30",
+          "2026-12-01",
+          "2026-12-02",
+          "2026-12-03",
+          "2026-12-04",
+          "2026-12-07",
+          "2026-12-08",
+          "2026-12-09",
+          "2026-12-10",
+          "2026-12-11",
+          "2026-12-14",
+          "2026-12-15",
+          "2026-12-16",
+          "2026-12-17",
+          "2026-12-18",
+          "2026-12-21",
+          "2026-12-22",
+          "2026-12-23",
+          "2026-12-24",
+          "2026-12-28",
+          "2026-12-29",
+          "2026-12-30",
+          "2026-12-31",
+          "2027-01-04",
+          "2027-01-05",
+          "2027-01-06",
+          "2027-01-07",
+          "2027-01-08",
+          "2027-01-11",
+          "2027-01-12",
+          "2027-01-13",
+          "2027-01-14",
+          "2027-01-15",
+          "2027-01-19",
+          "2027-01-20",
+          "2027-01-21",
+          "2027-01-22",
+          "2027-01-25",
+          "2027-01-26",
+          "2027-01-27",
+          "2027-01-28",
+          "2027-01-29"
+        ],
+        "calendar_version": "ny-publication-slots-20261125-20270131-v1",
+        "cohort": "treasury",
+        "coverage_end": "2027-01-31",
+        "coverage_start": "2026-11-25",
+        "grace_business_days": 1,
+        "max_age_days": 7,
+        "monthly_release_business_day": null,
+        "policy_version": "cmt-daily-ny-1800-grace1-cap7-v1",
+        "publication_time": "18:00:00",
+        "source_id": "treasury_cmt",
+        "source_version": "treasury-cmt-monotone-convex-2025-02-18"
+      },
+      "terms": {
+        "cohort": "treasury",
+        "coupon_percent": "4.875",
+        "currency": "USD",
+        "dated_date": "2026-10-15",
+        "day_count": "actual_actual",
+        "entitlement_basis": "Fed business-day cash payments. Birja cutoff at start NY fourth preceding Fed business day, informed by TreasuryDirect closed-book practice.",
+        "face_increment": "100",
+        "first_coupon_date": "2027-04-15",
+        "identifier": "91282CRQ6",
+        "issue_date": "2026-10-15",
+        "issue_id": "us-treasury-note-2029-10-15-4875",
+        "maturity_date": "2029-10-15",
+        "minimum_face": "100",
+        "restriction": "plain_fixed_coupon",
+        "review": {
+          "high_grade": false,
+          "identifier": "91282CRQ6",
+          "issue_id": "us-treasury-note-2029-10-15-4875",
+          "outstanding": true,
+          "reviewed_at": "2026-12-06T19:46:18+00:00",
+          "terms_revision": "6bbacad79dbba7dff47694a4fb247d580fd4aa09f367a612714847ac8aa96fd4",
+          "valid_until": "2027-01-05T19:46:18+00:00"
+        },
+        "schedule": [
+          {
+            "entitlement_cutoff": "2027-04-09T04:00:00+00:00",
+            "nominal_date": "2027-04-15",
+            "payment_date": "2027-04-15"
+          },
+          {
+            "entitlement_cutoff": "2027-10-08T04:00:00+00:00",
+            "nominal_date": "2027-10-15",
+            "payment_date": "2027-10-15"
+          },
+          {
+            "entitlement_cutoff": "2028-04-11T04:00:00+00:00",
+            "nominal_date": "2028-04-15",
+            "payment_date": "2028-04-17"
+          },
+          {
+            "entitlement_cutoff": "2028-10-10T04:00:00+00:00",
+            "nominal_date": "2028-10-15",
+            "payment_date": "2028-10-16"
+          },
+          {
+            "entitlement_cutoff": "2029-04-10T04:00:00+00:00",
+            "nominal_date": "2029-04-15",
+            "payment_date": "2029-04-16"
+          },
+          {
+            "entitlement_cutoff": "2029-10-09T04:00:00+00:00",
+            "nominal_date": "2029-10-15",
+            "payment_date": "2029-10-15"
+          }
+        ],
+        "settlement_policy": "hold_from_cutoff_to_payment",
+        "terms_revision": "6bbacad79dbba7dff47694a4fb247d580fd4aa09f367a612714847ac8aa96fd4",
+        "treasury_rows": [
+          {
+            "coupon_percent": "4.875",
+            "dated_date": "2026-10-15",
+            "face_increment": "100",
+            "first_coupon_date": "2027-04-15",
+            "identifier": "91282CRQ6",
+            "issue_date": "2026-10-15",
+            "maturity_date": "2029-10-15",
+            "minimum_face": "100",
+            "reopening": false
+          }
+        ]
+      },
+      "terms_sources": [
+        {
+          "locator": "Final 2026-10-06 3-Year Note original auction, record 2026-10-15",
+          "publisher": "U.S. Treasury",
+          "scope_reference": "https://fiscaldata.treasury.gov/api-documentation/#license-and-authorization",
+          "sha256": "ad8159647ad4c3adb4e2606912927bddfbb2688cceced7e21d4fee9faf38216a",
+          "source_url": "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/treasury_securities_auctions_v2?filter=cusip%3Aeq%3A91282CRQ6&page%5Bsize%5D=100",
+          "source_version": "treasury_securities_auctions_v2"
+        },
+        {
+          "locator": "Matching final auction and explicit first interest payment 2027-04-15",
+          "publisher": "U.S. Treasury",
+          "scope_reference": "https://fiscaldata.treasury.gov/api-documentation/#license-and-authorization",
+          "sha256": "e9d56a78c82dc49c4bfc3464dad1093f2bdf6e2ca6224707718bfc0cfbd9d1af",
+          "source_url": "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/auctions_query?filter=cusip%3Aeq%3A91282CRQ6&page%5Bsize%5D=100",
+          "source_version": "auctions_query"
+        },
+        {
+          "locator": "Table III page 5 outstanding USD millions 59,376. Table V page 18 outstanding USD thousands 59,376,204.",
+          "publisher": "U.S. Treasury",
+          "scope_reference": "https://fiscaldata.treasury.gov/api-documentation/#license-and-authorization",
+          "sha256": "3e5a57762d0cb4ecfc6f18570e11d58cbc046d4d03c648e25d251c3f1161fb62",
+          "source_url": "https://fiscaldata.treasury.gov/static-data/published-reports/mspd-entire/MonthlyStatementPublicDebt_Entire_202611.pdf",
+          "source_version": "MSPD-2026-11-30"
+        },
+        {
+          "locator": "Four business day TreasuryDirect closed-book interval",
+          "publisher": "U.S. Treasury",
+          "scope_reference": "https://www.copyright.gov/comp3/chap300/ch300-copyrightable-authorship.pdf#page=36",
+          "sha256": "16478bfdee5fcd33e5704c47ee13473633e4db8c0d4d541981a853fc5ccbd233",
+          "source_url": "https://treasurydirect.gov/indiv/help/treasurydirect-help/user-guide/201-210/",
+          "source_version": "TreasuryDirect-section-202"
+        },
+        {
+          "locator": "Scheduled principal and interest paid next Fed business day without extra interest",
+          "publisher": "U.S. Treasury",
+          "scope_reference": "https://www.copyright.gov/comp3/chap300/ch300-copyrightable-authorship.pdf#page=36",
+          "sha256": "6fde0dc7b19496ada1cfaa608cc6bb033013e363af9f6414a63c6c2f23125ca4",
+          "source_url": "https://www.govinfo.gov/content/pkg/CFR-2025-title31-vol2/pdf/CFR-2025-title31-vol2-sec356-31.pdf#page=1",
+          "source_version": "31-CFR-356.30"
+        }
+      ]
+    },
+    {
+      "benchmark": {
+        "locator": "Sheet1 year 2026 header AA4, month Nov AK5; tenors A7:A14 and yields AK7:AK14.",
+        "publisher": "U.S. Treasury",
+        "scope_reference": "https://www.copyright.gov/comp3/chap300/ch300-copyrightable-authorship.pdf#page=36",
+        "sha256": "b87130e49820b895742d21767f9771799c631cc4e92e4504ac5159a564385a01",
+        "source_url": "https://home.treasury.gov/system/files/226/hqmeom_24_28.xls",
+        "source_version": "hqmeom-24-28-xrm-2024-11-04"
+      },
+      "observation": {
+        "acquired_at": "2026-12-06T19:41:43.556149+00:00",
+        "cohort": "corporate",
+        "digest": "b87130e49820b895742d21767f9771799c631cc4e92e4504ac5159a564385a01",
+        "observed_on": "2026-11-30",
+        "points": [
+          {
+            "rate_percent": "4.72",
+            "tenor_years": "0.5"
+          },
+          {
+            "rate_percent": "4.92",
+            "tenor_years": "1.0"
+          },
+          {
+            "rate_percent": "5.09",
+            "tenor_years": "1.5"
+          },
+          {
+            "rate_percent": "5.21",
+            "tenor_years": "2.0"
+          },
+          {
+            "rate_percent": "5.29",
+            "tenor_years": "2.5"
+          },
+          {
+            "rate_percent": "5.33",
+            "tenor_years": "3.0"
+          },
+          {
+            "rate_percent": "5.36",
+            "tenor_years": "3.5"
+          },
+          {
+            "rate_percent": "5.38",
+            "tenor_years": "4.0"
+          }
+        ],
+        "source_id": "treasury_hqm_eom",
+        "source_version": "hqmeom-24-28-xrm-2024-11-04",
+        "use_review": {
+          "purposes": [
+            "collection",
+            "display",
+            "derivation",
+            "retention"
+          ],
+          "reviewed_at": "2026-12-06T19:41:33.620252+00:00",
+          "source_id": "treasury_hqm_eom",
+          "source_version": "hqmeom-24-28-xrm-2024-11-04",
+          "valid_until": "2027-01-05T19:46:18+00:00"
+        }
+      },
+      "policy": {
+        "business_days": [
+          "2026-11-25",
+          "2026-11-27",
+          "2026-11-30",
+          "2026-12-01",
+          "2026-12-02",
+          "2026-12-03",
+          "2026-12-04",
+          "2026-12-07",
+          "2026-12-08",
+          "2026-12-09",
+          "2026-12-10",
+          "2026-12-11",
+          "2026-12-14",
+          "2026-12-15",
+          "2026-12-16",
+          "2026-12-17",
+          "2026-12-18",
+          "2026-12-21",
+          "2026-12-22",
+          "2026-12-23",
+          "2026-12-24",
+          "2026-12-28",
+          "2026-12-29",
+          "2026-12-30",
+          "2026-12-31",
+          "2027-01-04",
+          "2027-01-05",
+          "2027-01-06",
+          "2027-01-07",
+          "2027-01-08",
+          "2027-01-11",
+          "2027-01-12",
+          "2027-01-13",
+          "2027-01-14",
+          "2027-01-15",
+          "2027-01-19",
+          "2027-01-20",
+          "2027-01-21",
+          "2027-01-22",
+          "2027-01-25",
+          "2027-01-26",
+          "2027-01-27",
+          "2027-01-28",
+          "2027-01-29"
+        ],
+        "calendar_version": "ny-publication-slots-20261125-20270131-v1",
+        "cohort": "corporate",
+        "coverage_end": "2027-01-31",
+        "coverage_start": "2026-11-25",
+        "grace_business_days": 2,
+        "max_age_days": 50,
+        "monthly_release_business_day": 10,
+        "policy_version": "hqm-monthly-ny-1800-slot10-grace2-cap50-v1",
+        "publication_time": "18:00:00",
+        "source_id": "treasury_hqm_eom",
+        "source_version": "hqmeom-24-28-xrm-2024-11-04"
+      },
+      "terms": {
+        "cohort": "corporate",
+        "coupon_percent": "4.150",
+        "currency": "USD",
+        "dated_date": "2025-11-19",
+        "day_count": "thirty_360",
+        "entitlement_basis": "Indenture May 4 and November 4 at close of business New York even on nonbusiness days. Birja encodes 17:00 New York and holds the entire cutoff date.",
+        "face_increment": "1000",
+        "first_coupon_date": "2026-05-19",
+        "identifier": "US665859AY02",
+        "issue_date": "2025-11-19",
+        "issue_id": "northern-trust-note-2030-11-19-4150",
+        "maturity_date": "2030-11-19",
+        "minimum_face": "2000",
+        "restriction": "plain_fixed_coupon",
+        "review": {
+          "high_grade": true,
+          "identifier": "US665859AY02",
+          "issue_id": "northern-trust-note-2030-11-19-4150",
+          "outstanding": true,
+          "reviewed_at": "2026-12-06T19:46:18+00:00",
+          "terms_revision": "72870f1444b81d65077a762b969ae4549736cf01e19eb41833e23a40479665ec",
+          "valid_until": "2027-01-05T19:46:18+00:00"
+        },
+        "schedule": [
+          {
+            "entitlement_cutoff": "2026-05-04T21:00:00+00:00",
+            "nominal_date": "2026-05-19",
+            "payment_date": "2026-05-19"
+          },
+          {
+            "entitlement_cutoff": "2026-11-04T22:00:00+00:00",
+            "nominal_date": "2026-11-19",
+            "payment_date": "2026-11-19"
+          },
+          {
+            "entitlement_cutoff": "2027-05-04T21:00:00+00:00",
+            "nominal_date": "2027-05-19",
+            "payment_date": "2027-05-19"
+          },
+          {
+            "entitlement_cutoff": "2027-11-04T21:00:00+00:00",
+            "nominal_date": "2027-11-19",
+            "payment_date": "2027-11-19"
+          },
+          {
+            "entitlement_cutoff": "2028-05-04T21:00:00+00:00",
+            "nominal_date": "2028-05-19",
+            "payment_date": "2028-05-19"
+          },
+          {
+            "entitlement_cutoff": "2028-11-04T21:00:00+00:00",
+            "nominal_date": "2028-11-19",
+            "payment_date": "2028-11-20"
+          },
+          {
+            "entitlement_cutoff": "2029-05-04T21:00:00+00:00",
+            "nominal_date": "2029-05-19",
+            "payment_date": "2029-05-21"
+          },
+          {
+            "entitlement_cutoff": "2029-11-04T22:00:00+00:00",
+            "nominal_date": "2029-11-19",
+            "payment_date": "2029-11-19"
+          },
+          {
+            "entitlement_cutoff": "2030-05-04T21:00:00+00:00",
+            "nominal_date": "2030-05-19",
+            "payment_date": "2030-05-20"
+          },
+          {
+            "entitlement_cutoff": "2030-11-04T22:00:00+00:00",
+            "nominal_date": "2030-11-19",
+            "payment_date": "2030-11-19"
+          }
+        ],
+        "settlement_policy": "hold_from_cutoff_to_payment",
+        "terms_revision": "72870f1444b81d65077a762b969ae4549736cf01e19eb41833e23a40479665ec",
+        "treasury_rows": []
+      },
+      "terms_sources": [
+        {
+          "locator": "Sections 2.4-2.6 and form of note. Principal, fixed rate, 30/360, cash dates, record-date, denomination and redemption.",
+          "publisher": "Northern Trust Corporation",
+          "scope_reference": "https://www.sec.gov/about/webmaster-frequently-asked-questions",
+          "sha256": "fda0f04bf423022c6634b8e4dcfbe86d78fab1b2092c98423f6b24b797a7563c",
+          "source_url": "https://www.sec.gov/Archives/edgar/data/73124/000119312525288182/d830310dex41.htm",
+          "source_version": "0001193125-25-288182-EX4.1"
+        },
+        {
+          "locator": "November 2026 filing identifies the 4.15% Senior Notes due 2030 as outstanding senior debt.",
+          "publisher": "Northern Trust Corporation",
+          "scope_reference": "https://www.sec.gov/about/webmaster-frequently-asked-questions",
+          "sha256": "def8ba4d89e3d0d680eff294309a6d510edc12f37361a4aa66721b8b91c6f920",
+          "source_url": "https://www.sec.gov/Archives/edgar/data/73124/000119312526453567/d121504d424b5.htm",
+          "source_version": "0001193125-26-453567-424B5"
+        },
+        {
+          "locator": "Linked issue-level eligibility review. Retained internal outcome and locator only.",
+          "publisher": "Fitch Ratings",
+          "scope_reference": "https://assets.fitchratings.com/downloadFile?reportType=doddFrank&sfReport=false&slug=banks%2Ffitch-affirms-northern-trust-corporation-idrs-at-aa-f1-outlook-stable-09-03-2026#page=18",
+          "sha256": "d81149d3f47ad4a497ef2a1903e90f047cb31e3b1ae032d6c2ab4fb3edfdd11e",
+          "source_url": "https://assets.fitchratings.com/downloadFile?reportType=doddFrank&sfReport=false&slug=banks%2Ffitch-affirms-northern-trust-corporation-idrs-at-aa-f1-outlook-stable-09-03-2026",
+          "source_version": "2026-09-03-instrument-review"
+        }
+      ]
+    }
+  ],
+  "schema_version": 1
+}

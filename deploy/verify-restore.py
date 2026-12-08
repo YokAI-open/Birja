@@ -156,11 +156,33 @@ PORTFOLIO_PAYLOAD_V9 = PORTFOLIO_PAYLOAD_V8 + [
     'backend/app/tasks/dividends.py',
     'backend/app/tasks/scheduler.py',
 ]
-CLOSURE_REVISIONS = ('0023', '0024', '0025', '0026', '0027', '0028', '0029')
-CATALOG_REVISIONS = ('0025', '0026', '0027', '0028', '0029')
-CATALOG_FINANCE_REVISIONS = ('0026', '0027', '0028', '0029')
-DAILY_REVISIONS = ('0028', '0029')
-RECOVERY_PROFILES = tuple('deploy-recovery-v' + str(number) for number in range(2, 11))
+PORTFOLIO_PAYLOAD_V10 = PORTFOLIO_PAYLOAD_V9 + [
+    'backend/alembic/sql/0030_bond_trading.sql',
+    'backend/alembic/sql/0031_bond_payments.sql',
+    'backend/alembic/versions/0030_bond_trading.py',
+    'backend/alembic/versions/0031_bond_payments.py',
+    'backend/app/models/bond.py',
+    'backend/app/models/bond_payment.py',
+    'backend/app/services/bond_authority.py',
+    'backend/app/services/bond_markets.py',
+    'backend/app/services/bond_payment_rules.py',
+    'backend/app/services/bond_qualification.py',
+    'backend/app/services/bond_trade_math.py',
+    'backend/app/services/bond_trading.py',
+    'backend/app/tasks/bond_payments.py',
+    'backend/app/tasks/bond_publish.py',
+    'backend/app/tasks/bond_qualification.py',
+    'backend/app/tasks/bond_release_status.py',
+    'deploy/bond-release-stage.py',
+    'deploy/tests/bond-release-fixture.py',
+]
+CLOSURE_REVISIONS = ('0023', '0024', '0025', '0026', '0027', '0028', '0029', '0031')
+CATALOG_REVISIONS = ('0025', '0026', '0027', '0028', '0029', '0031')
+CATALOG_FINANCE_REVISIONS = ('0026', '0027', '0028', '0029', '0031')
+DAILY_REVISIONS = ('0028', '0029', '0031')
+LAUNCH_REVISIONS = ('0029', '0031')
+BOND_RECOVERY_PROFILE = 'deploy-recovery-v11'
+RECOVERY_PROFILES = tuple('deploy-recovery-v' + str(number) for number in range(2, 12))
 CLOSURE_SOURCE_SHA256 = {
     'backend/app/db/portfolio_bootstrap.py': '15d84249e11bad99c8e259c54680fdc5303e6771c63b501c71f79601ab0bc071',
     'backend/app/db/portfolio_migrate.py': 'bfc2990eca9e70993b228b7ca52ab7c47fb17610719944779ad97b94dd57cd17',
@@ -193,8 +215,8 @@ REPORTED_HALT_SOURCE_SHA256 = {
 
 def closure_source(root=None, *, revision='0023', allow_successor=True):
     """Authenticate successor code before importing authority helpers."""
-    recovery_contract().require_closure_source(root, revision=revision,
-                                               allow_successor=allow_successor)
+    contract = recovery_contract(revision if root is None and revision == '0029' else None)
+    contract.require_closure_source(root, revision=revision, allow_successor=allow_successor)
 
 
 def management_source(root=None):
@@ -209,11 +231,11 @@ def management_source(root=None):
 def portfolio_payload_files(inventory):
     payload = inventory['portfolio_payload']
     version = payload.get('version')
-    require(type(version) is int and version in (1, 2, 3, 4, 5, 6, 7, 8, 9))
+    require(type(version) is int and version in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10))
     return {1: PORTFOLIO_PAYLOAD_V1, 2: PORTFOLIO_PAYLOAD_V2,
             3: PORTFOLIO_PAYLOAD_V3, 4: PORTFOLIO_PAYLOAD_V4, 5: PORTFOLIO_PAYLOAD_V5,
             6: PORTFOLIO_PAYLOAD_V6, 7: PORTFOLIO_PAYLOAD_V7, 8: PORTFOLIO_PAYLOAD_V8,
-            9: PORTFOLIO_PAYLOAD_V9}[version]
+            9: PORTFOLIO_PAYLOAD_V9, 10: PORTFOLIO_PAYLOAD_V10}[version]
 
 
 def require(value):
@@ -560,11 +582,18 @@ def registry_manifests():
 
 
 def successor_postgres(inventory):
+    profile = inventory.get("recovery_profile")
+    payload = inventory.get("portfolio_payload", {})
+    if profile == BOND_RECOVERY_PROFILE or payload.get("version") == 10:
+        require(profile == BOND_RECOVERY_PROFILE and payload.get("version") == 10)
+        require(payload.get("revision") == "0031")
+        require(inventory.get("postgres_profile") == SUCCESSOR_POSTGRES_PROFILE)
+        return True
     if "postgres_profile" not in inventory:
         return False
     require(inventory["postgres_profile"] == SUCCESSOR_POSTGRES_PROFILE)
-    require(inventory.get("recovery_profile") == "deploy-recovery-v10")
-    require(inventory.get("portfolio_payload", {}).get("version") == 9)
+    require(profile == "deploy-recovery-v10")
+    require(payload.get("version") == 9)
     return True
 
 
@@ -580,7 +609,7 @@ def bundle_verify(archive, sha, required_profile=None):
         require({"INVENTORY.json", "SHA256SUMS"} <= names)
         inventory = json.load(t.extractfile("INVENTORY.json"))
         version = inventory.get('portfolio_payload', {}).get('version')
-        if version in (3, 4, 5, 6, 7, 8, 9):
+        if version in (3, 4, 5, 6, 7, 8, 9, 10):
             require({'schema_contract', 'retained_source_payloads'} <= inventory.keys())
             require(inventory['recovery_profile'] == 'deploy-recovery-v' + str(version + 1))
             require(inventory['retained_source_payloads'] == retained_closure_sources(version))
@@ -618,7 +647,7 @@ def bundle_verify(archive, sha, required_profile=None):
             retained = dict(RETAINED_SOURCE_PAYLOADS)
             if inventory.get('portfolio_payload', {}).get('version') == 2:
                 retained['sources/portfolio0017.tar'] = '361a0fafbb6f1645d7beb9caeadb8bd46c85abc739d957dce7fc439b64eba248'
-            elif version in (3, 4, 5, 6, 7, 8, 9):
+            elif version in (3, 4, 5, 6, 7, 8, 9, 10):
                 retained = retained_closure_sources(version)
             require(inventory["retained_source_payloads"] == retained)
             allowed.update(retained)
@@ -687,6 +716,7 @@ def bundle_verify(archive, sha, required_profile=None):
             require((required_profile == 'deploy-recovery-v8') == (version == 7))
             require((required_profile == 'deploy-recovery-v9') == (version == 8))
             require((required_profile == 'deploy-recovery-v10') == (version == 9))
+            require((required_profile == BOND_RECOVERY_PROFILE) == (version == 10))
     runtime()
     return inventory
 
@@ -711,6 +741,9 @@ RETAINED_CLOSURE_SOURCE_PAYLOADS = {
 
 
 def retained_closure_sources(version):
+    if version == 10:
+        return {**retained_closure_sources(9),
+                'sources/portfolio0029.tar': '840cbc2837ca25eb225205569da3e940f9c90e083bd1c5104324ad34c67569c4'}
     if version == 9:
         return {**retained_closure_sources(8),
                 'sources/portfolio0028.tar': 'c98456565ef32d2f74170973232418223050791bed1e4f3e6e8c5c55f12686b2'}
@@ -724,7 +757,7 @@ def verify_contract_inventory(inventory, expected):
     if "schema_contract" in inventory:
         revisions = inventory["schema_contract"].get("revisions")
         version = inventory.get('portfolio_payload', {}).get('version')
-        if version in (3, 4, 5, 6, 7, 8, 9):
+        if version in (3, 4, 5, 6, 7, 8, 9, 10):
             exact_revisions = ['0007','0008','0009','0010','0011','0012','0013','0014','0017','0020']
             exact_revisions.extend(CLOSURE_REVISIONS[:version - 2])
             require(inventory['schema_contract'] == {
@@ -783,6 +816,10 @@ def verify_portfolio_inventory(inventory, expected):
         elif payload['version'] == 9:
             payload['revision'] = '0029'
             pins = recovery_contract().DIVIDEND_LAUNCH_SOURCE_SHA256
+            require(all(expected[name] == value for name, value in pins.items()))
+        elif payload['version'] == 10:
+            payload['revision'] = '0031'
+            pins = recovery_contract().BOND_SOURCE_SHA256
             require(all(expected[name] == value for name, value in pins.items()))
         require(inventory['portfolio_payload'] == payload)
 
@@ -898,33 +935,94 @@ def bundle_package(output, units=False):
     print("archive_sha256=" + sha)
 
 
-def bundle_install(archive, sha, synthetic_root=None, required_profile=None):
+def recovery_root(synthetic_root):
     if synthetic_root:
         root = synthetic_path(synthetic_root, False)
         require(root.name == "host")
+        return root
+    require(os.geteuid() == 0)
+    return Path("/")
+
+
+def _sync_directory(path):
+    descriptor = os.open(path, os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _activate_recovery_link(base, release, *, resumable=False):
+    if resumable:
+        # A previous interruption cannot strand a fixed pending link.
+        with tempfile.TemporaryDirectory(prefix=".activate-", dir=base) as directory:
+            link = Path(directory) / "current"
+            link.symlink_to(release)
+            os.replace(link, base / "current")
     else:
-        require(os.geteuid() == 0)
-        root = Path("/")
-    inventory = bundle_verify(archive, sha, required_profile)
+        link = base / ".current.tmp"
+        require(not link.exists() and not link.is_symlink())
+        link.symlink_to(release)
+        os.replace(link, base / "current")
+    _sync_directory(base)
+
+
+def _verify_staged_bundle(archive, sha, release, inventory):
+    private(release, True)
+    require(digest(archive) == sha)
+    with tarfile.open(archive, "r:") as bundle:
+        members = tar_members(bundle)
+        require(members == set(inventory["files"]) | {"SHA256SUMS", "INVENTORY.json"})
+        sums = bundle.extractfile("SHA256SUMS").read()
+    require(private(release / "SHA256SUMS").read_bytes() == sums)
+    actual = set()
+    for path in release.rglob("*"):
+        private(path, directory=path.is_dir())
+        if path.is_file():
+            actual.add(path.relative_to(release).as_posix())
+    require(actual == members)
+    checksums = {}
+    for line in sums.decode().splitlines():
+        expected, name = line.split("  ")
+        require(re.fullmatch(r"[a-f0-9]{64}", expected) and name not in checksums)
+        require(name in members and name != "SHA256SUMS")
+        require(digest(private(release / name)) == expected)
+        checksums[name] = expected
+    require(set(checksums) == members - {"SHA256SUMS"})
+    require(json.loads(private(release / "INVENTORY.json").read_text()) == inventory)
+
+
+def _extract_verified_release(archive, sha, root, inventory, *, staged=False):
     successor = successor_postgres(inventory)
     image = SUCCESSOR_RECOVERY_IMAGE if successor else RECOVERY_IMAGE
     config_id = SUCCESSOR_IMAGE_ID if successor else IMAGE_ID
     base = root / "var/lib/birja/recovery"
+    base.mkdir(parents=True, exist_ok=True, mode=0o700)
+    private(base, True)
     releases = base / "releases"
-    if base.exists():
-        private(base, True)
-    releases.mkdir(parents=True, exist_ok=True, mode=0o700)
+    releases.mkdir(exist_ok=True, mode=0o700)
+    private(releases, True)
     release = releases / sha
-    require(not release.exists())
+    if staged and release.exists():
+        _verify_staged_bundle(archive, sha, release, inventory)
+        loaded_recovery_image(successor=True)
+        return release
+    require(not release.exists() and not release.is_symlink())
     with tempfile.TemporaryDirectory(prefix=".install-", dir=releases) as tmp:
         stage = Path(tmp)
         with tarfile.open(archive, "r:") as t:
+            tar_members(t)
             for member in t:
                 dest = stage / member.name
                 dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                 with dest.open("xb") as out, t.extractfile(member) as source:
                     shutil.copyfileobj(source, out)
-                dest.chmod(member.mode)
+                    dest.chmod(member.mode)
+                    if staged:
+                        out.flush()
+                        os.fsync(out.fileno())
+        if staged:
+            _verify_staged_bundle(archive, sha, stage, inventory)
         # Verification precedes image load and every executable invocation.
         with (stage / "images/postgres.tar").open("rb") as f:
             result = subprocess.run(
@@ -947,8 +1045,86 @@ def bundle_install(archive, sha, synthetic_root=None, required_profile=None):
             + config_id
             + " platform=linux/amd64 pull_fallback=false"
         )
+        if staged:
+            for directory in sorted({p.parent for p in stage.rglob("*")}, reverse=True):
+                _sync_directory(directory)
         os.rename(stage, release)
+        if staged:
+            _sync_directory(releases)
         # TemporaryDirectory tolerates its renamed staging directory.
+    return release
+
+
+def bundle_stage(archive, sha, synthetic_root=None):
+    """Verify and stage a v11 release without changing the active path."""
+    root = recovery_root(synthetic_root)
+    inventory = bundle_verify(archive, sha, BOND_RECOVERY_PROFILE)
+    require(inventory.get("recovery_profile") == BOND_RECOVERY_PROFILE)
+    return _extract_verified_release(archive, sha, root, inventory, staged=True)
+
+
+def activate_staged(archive, sha, *, previous_sha, source_root, transition,
+                    inherited_fd, synthetic_root=None):
+    """Private activation for the supervisor that verified the serving target.
+
+    The supervisor supplies actual selected volume identities and readiness
+    from this maintenance operation. No activation command accepts operator
+    input directly. Both backup workers and the supervisor use the same lock.
+    """
+    root = recovery_root(synthetic_root)
+    producer = backup_module()
+    require(type(inherited_fd) is str)
+    lock = root.parent / 'operation.lock' if synthetic_root else Path('/var/lock/birja-deploy.lock')
+    with producer.acquire_operation_lock(lock, inherited_fd):
+        require(re.fullmatch(r"[a-f0-9]{64}", previous_sha) and previous_sha != sha)
+        inventory = bundle_verify(archive, sha, BOND_RECOVERY_PROFILE)
+        require(inventory.get("recovery_profile") == BOND_RECOVERY_PROFILE)
+        base = private(root / "var/lib/birja/recovery", True)
+        releases = private(base / "releases", True)
+        release = releases / sha
+        _verify_staged_bundle(archive, sha, release, inventory)
+        loaded_recovery_image(successor=True)
+        previous = releases / previous_sha
+        pointer = base / "current"
+        require(pointer.is_symlink() and pointer.lstat().st_uid == os.geteuid())
+        require(pointer.readlink() in (previous, release))
+        private(previous, True)
+        previous_inventory = json.loads(private(previous / "INVENTORY.json").read_text())
+        require(previous_inventory.get("recovery_profile") == "deploy-recovery-v10")
+        payload = previous_inventory.get("portfolio_payload", {})
+        require((payload.get("version"), payload.get("revision")) == (9, "0029"))
+        require(set(transition) == {"source_release", "source_revision", "serving_ready",
+                                    "writes_may_have_started", "volumes", "backup_config_sha256"})
+        require(transition["source_revision"] == "0031" and transition["serving_ready"] is True)
+        require(transition["writes_may_have_started"] is True)
+        require(re.fullmatch(r"[a-f0-9]{40}", transition["source_release"]))
+        closure_source(Path(source_root).resolve(strict=True), revision="0031", allow_successor=False)
+        bindings_path = private(root / "etc/birja/datastore-bindings.json")
+        require(bindings_path.stat().st_size <= 8192)
+        bindings = producer.strict_json(bindings_path.read_text())
+        config_args = ["--synthetic", str(root.parent / "backup.env")] if synthetic_root else []
+        config = producer.load_config(config_args)
+        require(config["release"] == transition["source_release"])
+        require(str(bindings_path) in config["recovery_files"])
+        require(producer.config_digest(config) == transition["backup_config_sha256"])
+        require(set(bindings) == {"format", "project", "volumes"} and bindings["format"] == 1)
+        require(bindings["project"] == config["source_project"])
+        require(set(bindings["volumes"]) == {"pgdata", "redisdata"})
+        candidates = {key: pair["candidate"] for key, pair in bindings["volumes"].items()}
+        require(candidates == transition["volumes"])
+        require(len({volume["name"] for volume in candidates.values()}) == 2)
+        if pointer.readlink() != release:
+            _activate_recovery_link(base, release, resumable=True)
+        require(pointer.readlink() == release and pointer.resolve(strict=True) == release)
+        return release
+
+
+def bundle_install(archive, sha, synthetic_root=None, required_profile=None):
+    root = recovery_root(synthetic_root)
+    inventory = bundle_verify(archive, sha, required_profile)
+    require(inventory.get("recovery_profile") != BOND_RECOVERY_PROFILE)
+    release = _extract_verified_release(archive, sha, root, inventory)
+    base = release.parent.parent
     bindir = root / "usr/local/sbin"
     bindir.mkdir(parents=True, exist_ok=True, mode=0o700)
     for name, script in [
@@ -973,16 +1149,13 @@ def bundle_install(archive, sha, synthetic_root=None, required_profile=None):
         temp.write_text(content)
         temp.chmod(0o700)
         os.replace(temp, p)
-    link = base / ".current.tmp"
-    require(not link.exists() and not link.is_symlink())
-    link.symlink_to(release)
-    os.replace(link, base / "current")
+    _activate_recovery_link(base, release)
     print("installed=true archive_sha256=" + sha)
 
 
 def bundle(args):
     p = argparse.ArgumentParser()
-    p.add_argument("mode", choices=["package", "verify", "install"])
+    p.add_argument("mode", choices=["package", "verify", "install", "stage"])
     p.add_argument("--archive")
     p.add_argument("--sha")
     p.add_argument("--output")
@@ -1000,6 +1173,10 @@ def bundle(args):
             require(not a.synthetic_root)
             bundle_verify(a.archive, a.sha, a.require_profile)
             print("bundle_verified=true")
+        elif a.mode == "stage":
+            require(a.require_profile == BOND_RECOVERY_PROFILE)
+            release = bundle_stage(a.archive, a.sha, a.synthetic_root)
+            print(f"staged=true archive_sha256={release.name}")
         else:
             bundle_install(a.archive, a.sha, a.synthetic_root, a.require_profile)
 
@@ -1137,12 +1314,12 @@ _RETAINED_CONTRACTS = {}
 
 def recovery_contract(revision=None):
     """Retained authority is imported only from its complete fixed source."""
-    lane = {'0017': 'portfolio0017', '0020': 'portfolio0020'}.get(revision)
+    lane = {'0017': 'portfolio0017', '0020': 'portfolio0020', '0029': 'portfolio0029'}.get(revision)
     if lane:
         archive = HERE.parent / ('sources/' + lane + '.tar')
         if archive.exists():
             require(archive.is_file() and not archive.is_symlink())
-            require(digest(archive) == RETAINED_CLOSURE_SOURCE_PAYLOADS['sources/' + lane + '.tar'])
+            require(digest(archive) == retained_closure_sources(10)['sources/' + lane + '.tar'])
             if lane not in _RETAINED_CONTRACTS:
                 directory = tempfile.TemporaryDirectory(prefix='birja-retained-contract-')
                 with tarfile.open(archive, 'r:') as source:
@@ -1161,6 +1338,12 @@ def recovery_contract(revision=None):
                 module._retained_directory = directory
                 _RETAINED_CONTRACTS[lane] = module
             return _RETAINED_CONTRACTS[lane]
+    if revision == '0029':
+        # A v11 installation must carry the authenticated original authority.
+        # v10 and source-only historical fixtures still use their own program.
+        inventory = HERE.parent / 'INVENTORY.json'
+        if inventory.is_file():
+            require(json.loads(private(inventory).read_text()).get('recovery_profile') != BOND_RECOVERY_PROFILE)
     spec = importlib.util.spec_from_file_location("recovery_contract", HERE / "backup-snapshot.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -1189,21 +1372,14 @@ def verify(dc, manifest, *, quarantined=True):
     actual = canonical(dc)
     if manifest['revision'] in ('0017', '0020', *CLOSURE_REVISIONS):
         contract.validate_manifest(actual, quarantined=quarantined)
-        keys = ['tables','financial','revision','schema','portfolio_state','identity_state']
-        if manifest['revision'] == '0020':
-            keys += ['management_state']
-        elif manifest['revision'] in CLOSURE_REVISIONS:
-            keys += ['management_state', 'closure_state', 'stock_invalid']
-        if manifest['revision'] in CATALOG_REVISIONS:
-            keys.append('catalog_active_generation')
-        if manifest['revision'] in CATALOG_FINANCE_REVISIONS:
-            keys.append('catalog_finance_invalid')
-        if manifest['revision'] in DAILY_REVISIONS:
-            keys.append('daily_value_state')
-        if manifest['revision'] == '0029':
-            keys.append('dividend_launch_policy')
-        for key in keys:
-            require(actual[key] == manifest[key])
+        if manifest['revision'] in CLOSURE_REVISIONS:
+            closure_evidence_matches(actual, manifest)
+        else:
+            keys = ['tables','financial','revision','schema','portfolio_state','identity_state']
+            if manifest['revision'] == '0020':
+                keys.append('management_state')
+            for key in keys:
+                require(actual[key] == manifest[key])
         for table in contract.identity_tables(manifest['revision']):
             # Fixed identifiers only; never execute a manifest-provided name.
             require(sql(dc, "SELECT last_value + CASE WHEN is_called THEN 1 ELSE 0 END > "
@@ -1500,18 +1676,20 @@ def restore_management_authority(dc):
 
 def closure_evidence_matches(actual, expected):
     """Compare immutable source evidence, never a reconstructed expectation."""
+    revision = expected['revision']
     for key in ('tables', 'identity_state', 'financial', 'schema', 'revision',
                 'portfolio_state', 'management_state', 'closure_state', 'stock_invalid'):
         require(actual[key] == expected[key])
-    if expected['revision'] in CATALOG_REVISIONS:
+    if revision in CATALOG_REVISIONS:
         require(actual['catalog_active_generation'] == expected['catalog_active_generation'])
-    if expected['revision'] in CATALOG_FINANCE_REVISIONS:
+    if revision in CATALOG_FINANCE_REVISIONS:
         require(actual['catalog_finance_invalid'] == expected['catalog_finance_invalid'])
-
-    if expected['revision'] in DAILY_REVISIONS:
+    if revision in DAILY_REVISIONS:
         require(actual['daily_value_state'] == expected['daily_value_state'])
-    if expected['revision'] == '0029':
+    if revision in LAUNCH_REVISIONS:
         require(actual['dividend_launch_policy'] == expected['dividend_launch_policy'])
+    if revision == '0031':
+        require(actual['bond_invalid'] == expected['bond_invalid'])
 
 
 def restore_closure_authority(dc, manifest):
@@ -1519,7 +1697,7 @@ def restore_closure_authority(dc, manifest):
     revision = manifest['revision']
     require(revision in CLOSURE_REVISIONS)
     closure_source(revision=revision, allow_successor=True)
-    contract = recovery_contract()
+    contract = recovery_contract(revision)
     contract.validate_manifest(manifest)
     bootstrap = contract.closure_bootstrap(revision)
     preflight = getattr(bootstrap, 'PREFLIGHT_' + revision + '_SQL')
@@ -1531,7 +1709,7 @@ def restore_closure_authority(dc, manifest):
     privilege_query = "SELECT coalesce(json_agg(v ORDER BY v::text),'[]'::json) FROM ("
     grants = json.loads(sql(dc, privilege_query + bootstrap.ACL_SQL.split('FROM (', 1)[1]))
     signatures = {r['signature'] for r in manifest['portfolio_authority']['functions']}
-    expected_functions = {'0026': 26, '0027': 26, '0028': 28, '0029': 31}.get(revision, 21)
+    expected_functions = {'0026': 26, '0027': 26, '0028': 28, '0029': 31, '0031': 39}.get(revision, 21)
     require(len(signatures) == expected_functions)
     require(all(row in [['routine', signature, 'PUBLIC', 'EXECUTE', False]
                         for signature in signatures] for row in grants))
@@ -1556,7 +1734,9 @@ def restore_closure_authority(dc, manifest):
     quarantined = canonical(dc)
     contract.validate_manifest(quarantined, quarantined=True)
     closure_evidence_matches(quarantined, manifest)
-    if revision == '0029':
+    if revision == '0031':
+        grants_sql = bootstrap.GRANTS_0031_SQL
+    elif revision == '0029':
         grants_sql = bootstrap.GRANTS_0029_SQL
     elif revision == '0028':
         grants_sql = bootstrap.GRANTS_0028_SQL

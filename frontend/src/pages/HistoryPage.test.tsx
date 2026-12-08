@@ -7,6 +7,8 @@ import { PortfolioTargetBoundary } from "@/components/PortfolioTargetBoundary";
 import type { PortfolioSummary } from "@/api/portfolios";
 import HistoryPage from "./HistoryPage";
 import type {
+  EventBondCoupon,
+  EventBondPrincipal,
   EventDividend,
   EventDividendCorrection,
   EventHistoryItem,
@@ -78,6 +80,82 @@ const ok = (items: EventHistoryItem[] = [item], next_cursor: string | null = nul
       }),
     ),
   );
+
+it("keeps co-due bond payments separate and scopes compact filters to the open portfolio", async () => {
+  const facts = {
+    asset_type: "bond",
+    issue_key: "corporate-us665859ay02",
+    name: "Northern Trust 4.150% 2030",
+    symbol: "US665859AY02",
+    face: "2000",
+    recorded_at: "2030-11-20T15:00:00.000000Z",
+    effective_on: "2030-11-19",
+  } as const;
+  const coupon: EventBondCoupon = {
+    ...facts,
+    kind: "coupon",
+    id: "coupon:1",
+    cash_delta: "41.50",
+    coupon_percent: "4.150",
+  };
+  const principal: EventBondPrincipal = {
+    ...facts,
+    kind: "principal",
+    id: "principal:2",
+    cash_delta: "2000.00",
+    retired_cost_basis: "1918.15",
+  };
+  const base = "/api/v2/portfolios/1/event-history";
+  const fetch = vi.fn((input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === base) return ok([principal, coupon, item]);
+    if (url === `${base}?asset=bond`) return ok([principal, coupon]);
+    if (url === `${base}?activity=coupon&asset=bond`) return ok([coupon]);
+    if (url === `${base}?activity=principal&asset=bond`) return ok([principal]);
+    return ok([]);
+  });
+  historyFetch(fetch);
+  const { user } = renderWithClient(<HistoryPage />);
+  const list = await screen.findByRole("list", { name: "Account activity" });
+  const [principalRow, couponRow] = within(list).getAllByRole("listitem");
+  expect(principalRow.querySelector("summary")).toHaveTextContent("Principal repayment");
+  expect(principalRow.querySelector("summary")).toHaveTextContent("+$2,000.00");
+  expect(couponRow.querySelector("summary")).toHaveTextContent("Coupon");
+  expect(couponRow.querySelector("summary")).toHaveTextContent("+$41.50");
+  for (const row of [principalRow, couponRow]) {
+    expect(row.querySelector("summary")).toHaveTextContent(facts.name);
+    expect(row.querySelector('summary time[datetime="2030-11-19"]')).toBeVisible();
+  }
+  const activity = screen.getByRole("combobox", { name: "Filter activity" });
+  const asset = screen.getByRole("combobox", { name: "Filter assets" });
+  activity.focus();
+  await user.tab();
+  expect(asset).toHaveFocus();
+  await user.selectOptions(asset, "bond");
+  await screen.findByText("+$41.50");
+  expect(screen.queryByText("Bitcoin")).not.toBeInTheDocument();
+  expect(within(activity).getByRole("option", { name: "Buy" })).toBeEnabled();
+  expect(within(activity).getByRole("option", { name: "Sell" })).toBeEnabled();
+  expect(within(activity).getByRole("option", { name: "Dividend" })).toBeDisabled();
+  await user.selectOptions(activity, "coupon");
+  expect(await screen.findByText("+$41.50")).toBeVisible();
+  expect(screen.queryByText("+$2,000.00")).not.toBeInTheDocument();
+  expect(activity).toHaveFocus();
+  await user.selectOptions(activity, "principal");
+  expect(await screen.findByText("+$2,000.00")).toBeVisible();
+  expect(screen.queryByText("+$41.50")).not.toBeInTheDocument();
+  await user.selectOptions(asset, "stock");
+  expect(await screen.findByText("No matching activity")).toBeVisible();
+  expect(activity).toHaveValue("all");
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    base,
+    `${base}?asset=bond`,
+    `${base}?activity=coupon&asset=bond`,
+    `${base}?activity=principal&asset=bond`,
+    `${base}?asset=stock`,
+  ]);
+});
+
 it("keeps the History page heading for navigation", async () => {
   historyFetch(() => ok([]));
   renderWithClient(<HistoryPage />);

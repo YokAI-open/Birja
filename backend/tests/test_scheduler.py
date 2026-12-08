@@ -139,7 +139,16 @@ async def test_personal_stock_loops_pause_when_another_address_is_listed(monkeyp
     async def unexpected(**kwargs):
         pytest.fail("The personal source was used for a widened audience")
 
-    from app.tasks import dividends, stock_actions, stock_catalog_quotes, stock_scheduler
+    from app.tasks import (
+        bond_payments,
+        dividends,
+        stock_actions,
+        stock_catalog_quotes,
+        stock_scheduler,
+    )
+
+    async def settlement(engine, cursor):
+        return bond_payments.BondPaymentProgress("ok", attempted=1, posted=1)
 
     monkeypatch.setattr(scheduler, "get_scheduler_settings", lambda: settings)
     monkeypatch.setattr(scheduler, "run", run_loop)
@@ -148,6 +157,7 @@ async def test_personal_stock_loops_pause_when_another_address_is_listed(monkeyp
     monkeypatch.setattr(stock_catalog_quotes, "run_catalog_quote_cycle", unexpected)
     monkeypatch.setattr(stock_actions, "run_stock_action_cycle", unexpected)
     monkeypatch.setattr(dividends, "run_dividend_cycle", unexpected)
+    monkeypatch.setattr(bond_payments, "run_bond_payment_cycle", settlement)
     await scheduler.amain()
 
     assert observed == {
@@ -157,6 +167,7 @@ async def test_personal_stock_loops_pause_when_another_address_is_listed(monkeyp
         "catalog_quote_cycle": CycleResult("ok"),
         "action_cycle": CycleResult("ok"),
         "dividend_cycle": CycleResult("ok"),
+        "settlement_cycle": CycleResult("ok", accepted=1),
     }
 
 

@@ -4,21 +4,29 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, fields
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from decimal import Decimal, localcontext
 from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import HTTPException
-from sqlalchemy import BigInteger, and_, case, cast, func, select, true
+from sqlalchemy import BigInteger, Text, and_, case, cast, func, select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.selectable import CTE, Select
 
 from app.core.config import MarketValuationSettings, Settings
+from app.db.schema_contract import SUPPORTED
+from app.models.bond import BondInputVersion, BondIssue
+from app.models.bond_payment import BondContractHead, BondContractReview
 from app.models.price import Coin, Price
 from app.models.stock import StockInstrument, StockQuote
 from app.models.stock_execution import StockFillFacts
 from app.models.trade import Holding
 from app.models.user import Account
 from app.services.access_list import personal_stock_access
+from app.services.bond_authority import NEW_YORK
+from app.services.bond_markets import bond_market_state, contract_refusal
 from app.services.portfolio_math import (
+    PendingBondCash,
     PortfolioValue,
     PositionInput,
     PositionValue,
@@ -43,12 +51,26 @@ PortfolioPriceStatus = Literal["fresh", "aging", "stale", "unpriced"]
 
 
 @dataclass(frozen=True)
+class BondMark:
+    state: Literal["modeled", "principal_due", "unavailable"]
+    reason: str | None = None
+    source_id: str | None = None
+    source_version: str | None = None
+    observed_on: date | None = None
+    valuation_date: date | None = None
+    clean_per_100: Decimal | None = None
+    accrued_per_100: Decimal | None = None
+    dirty_per_100: Decimal | None = None
+
+
+@dataclass(frozen=True)
 class HoldingValue(PositionValue):
     age_seconds: int | None
     status: PortfolioPriceStatus
     stock_mark: StockMark | None
     catalog_id: str | None = None
     listing_exchange: Literal["NYSE", "NASDAQ"] | None = None
+    bond_mark: BondMark | None = None
 
 
 @dataclass(frozen=True)
@@ -61,6 +83,7 @@ class PortfolioSnapshot(PortfolioValue):
     prices_as_of: datetime | None
     fresh_seconds: int
     stale_seconds: int
+    bond_aware: bool
 
 
 async def get_portfolio(
@@ -156,6 +179,16 @@ async def _load_portfolio_snapshots(
         raise HTTPException(422, detail={"code": "invalid_input"})
     if portfolio_ids == []:
         return ()
+    # Compatibility admission is metadata only. Older approved schemas do not
+    # install the 0031 tables/functions, even for an account with no positions.
+    versions = (
+        await (await db.connection()).scalars(
+            text("SELECT version_num FROM public.alembic_version")
+        )
+    ).all()
+    if len(versions) != 1 or versions[0] not in SUPPORTED["portfolio"]:
+        raise HTTPException(503, detail={"code": "service_unavailable"})
+    bond_aware = versions[0] == "0031"
     root_query = select(Account.id).where(
         Account.user_id == owner_id,
         Account.closed_at.is_(None),
@@ -199,7 +232,7 @@ async def _load_portfolio_snapshots(
         .correlate(Account, Coin, StockQuote)
         .scalar_subquery()
     )
-    result = await db.execute(
+    financial = (
         select(
             Account.id.label("portfolio_id"),
             Account.name.label("portfolio_name"),
@@ -241,6 +274,9 @@ async def _load_portfolio_snapshots(
         )
         .order_by(*sort_by)
     )
+    if bond_aware:
+        financial = _include_bond_facts(financial, roots)
+    result = await db.execute(financial)
     rows = result.all()
     grouped: dict[int, list[Any]] = {}
     for row in rows:
@@ -273,6 +309,32 @@ async def _load_portfolio_snapshots(
             catalog_valuation_query(tuple(original_catalog), settings, current_at).label(
                 "catalog_positions"
             )
+        )
+    if bond_aware:
+        issues = {row.BondIssue.id for row in rows if row.BondIssue is not None}
+        issues.update(
+            item["issue_id"]
+            for book in grouped.values()
+            for item in book[0].bond_entitlements or []
+            if item["status"] == "pending"
+        )
+        current_query = current_query.add_columns(
+            func.clock_timestamp().label("bond_checked_at"),
+            select(
+                func.jsonb_object_agg(
+                    BondIssue.id,
+                    func.jsonb_build_array(
+                        BondIssue.active_input_version_id,
+                        BondContractHead.review_id,
+                        BondContractHead.hold_review_id,
+                    ),
+                )
+            )
+            .select_from(BondIssue)
+            .outerjoin(BondContractHead, BondContractHead.issue_id == BondIssue.id)
+            .where(BondIssue.id.in_(issues))
+            .scalar_subquery()
+            .label("bond_authority"),
         )
     current_raw = (await db.execute(current_query)).one()
     valued_at = clock()  # One advancing time after BOTH awaits.
@@ -311,8 +373,190 @@ async def _load_portfolio_snapshots(
             settings,
             valued_at,
             durable_only=daily_root_locked,
+            bond_aware=bond_aware,
         )
         for book in grouped.values()
+    )
+
+
+def _include_bond_facts(statement: Select[Any], roots: CTE) -> Select[Any]:
+    # Capture once after acquiring the financial statement's MVCC snapshot,
+    # so observable committed bond receipts also suppress their own receivables.
+    captured = (
+        select(func.clock_timestamp().label("at"))
+        .cte("bond_valuation_clock")
+        .prefix_with("MATERIALIZED")
+    )
+    scoped_ids = select(func.array_agg(roots.c.id)).scalar_subquery()
+    rows = func.public.bond_payment_entitlements(scoped_ids, captured.c.at).table_valued(
+        "portfolio_id", "issue_id", "kind", "due_on", "status", "amount", "review_id"
+    )
+    cash = (
+        select(
+            rows.c.portfolio_id,
+            func.jsonb_agg(
+                func.jsonb_build_object(
+                    "issue_id",
+                    BondIssue.id,
+                    "issue_key",
+                    BondIssue.issue_key,
+                    "name",
+                    Coin.name,
+                    "kind",
+                    rows.c.kind,
+                    "effective_on",
+                    rows.c.due_on,
+                    "amount",
+                    cast(rows.c.amount, Text),
+                    "status",
+                    rows.c.status,
+                    "review_id",
+                    rows.c.review_id,
+                    "valid_until",
+                    BondContractReview.valid_until,
+                )
+            ).label("entries"),
+        )
+        .select_from(captured)
+        .join(rows, true())
+        .join(BondIssue, BondIssue.id == rows.c.issue_id)
+        .join(Coin, Coin.id == BondIssue.coin_id)
+        .outerjoin(BondContractReview, BondContractReview.id == rows.c.review_id)
+        .where(rows.c.status.in_(("pending", "held", "unavailable", "inconsistent")))
+        .group_by(rows.c.portfolio_id)
+        .cte("owned_bond_entitlements")
+    )
+    return (
+        statement.add_columns(
+            captured.c.at.label("bond_captured_at"),
+            BondIssue,
+            BondInputVersion,
+            BondContractHead,
+            BondContractReview,
+            cash.c.entries.label("bond_entitlements"),
+        )
+        .join(captured, true())
+        .outerjoin(BondIssue, BondIssue.coin_id == Coin.id)
+        .outerjoin(BondInputVersion, BondInputVersion.id == BondIssue.active_input_version_id)
+        .outerjoin(BondContractHead, BondContractHead.issue_id == BondIssue.id)
+        .outerjoin(BondContractReview, BondContractReview.id == BondContractHead.review_id)
+        .outerjoin(cash, cash.c.portfolio_id == Account.id)
+        .execution_options(populate_existing=True)
+    )
+
+
+def _pending_cash(
+    row: Any, current: Any, held_face: dict[str, Decimal]
+) -> tuple[tuple[PendingBondCash, ...], set[str]]:
+    pending = []
+    unresolved = set()
+    authority = current.bond_authority or {}
+    for item in row.bond_entitlements or []:
+        issue_key = item["issue_key"]
+        proof = authority.get(str(item["issue_id"]))
+        if (
+            item["status"] != "pending"
+            or proof is None
+            or proof[1:] != [item["review_id"], None]
+            or datetime.fromisoformat(item["valid_until"]) <= current.bond_checked_at
+        ):
+            unresolved.add(issue_key)
+            continue
+        amount = Decimal(item["amount"])
+        principal = item["kind"] == "principal"
+        if principal and held_face.get(issue_key) != amount:
+            unresolved.add(issue_key)
+            continue
+        pending.append(
+            PendingBondCash(
+                issue_key,
+                item["name"],
+                item["kind"],
+                date.fromisoformat(item["effective_on"]),
+                amount,
+                included_in_holding_value=principal,
+            )
+        )
+    return tuple(sorted(pending, key=lambda x: (x.effective_on, x.issue_key, x.kind))), unresolved
+
+
+def _bond_position(
+    row: Any, current: Any, *, par: PendingBondCash | None, unresolved: bool
+) -> tuple[PositionInput, BondMark]:
+    issue, head, review = row.BondIssue, row.BondContractHead, row.BondContractReview
+    at, checked_at = row.bond_captured_at, current.bond_checked_at
+    reason, mark, mid, as_of, tradable = "contract_review_unavailable", None, None, None, False
+    proof = (current.bond_authority or {}).get(str(issue.id)) if issue is not None else None
+    if unresolved and par is None:
+        reason = "payment_under_review"
+    elif (
+        issue is not None
+        and head is not None
+        and proof is not None
+        and proof[1:] == [head.review_id, head.hold_review_id]
+    ):
+        refusal = contract_refusal(head, review, checked_at)
+        if refusal is not None:
+            reason = refusal
+        elif par is not None and review is not None:
+            mid = Decimal(1)
+            as_of = at
+            mark = BondMark(
+                "principal_due",
+                source_id=review.source_id,
+                source_version=review.source_version,
+                observed_on=review.verified_at.astimezone(NEW_YORK).date(),
+                valuation_date=at.astimezone(NEW_YORK).date(),
+            )
+        elif proof[0] == issue.active_input_version_id:
+            state = bond_market_state(issue, row.BondInputVersion, at, (head, review))
+            qualified, packet = state.qualification, state.packet
+            price, evidence = qualified.price, qualified.evidence
+            reason = qualified.reason
+            if price is not None and evidence is not None and packet is not None:
+                if evidence.expires_at <= checked_at:
+                    reason = "observation_expired"
+                elif (
+                    any(
+                        coupon.entitlement_cutoff <= checked_at
+                        and coupon.payment_date > price.valuation_date
+                        for coupon in packet.issue.terms.schedule
+                    )
+                    or checked_at.astimezone(NEW_YORK).date() > price.valuation_date
+                ):
+                    reason = "payment_under_review"
+                else:
+                    with localcontext() as context:
+                        context.prec = 64
+                        mid = price.dirty_per_100.scaleb(-2)
+                    as_of = at
+                    mark = BondMark(
+                        "modeled",
+                        source_id=evidence.source_id,
+                        source_version=evidence.source_version,
+                        observed_on=packet.issue.observation.observed_on,
+                        valuation_date=price.valuation_date,
+                        clean_per_100=price.clean_per_100,
+                        accrued_per_100=price.accrued_per_100,
+                        dirty_per_100=price.dirty_per_100,
+                    )
+                    tradable = (
+                        state.session.closes_at is not None and checked_at < state.session.closes_at
+                    )
+    return (
+        PositionInput(
+            row.symbol,
+            row.name,
+            row.is_active and tradable,
+            row.quantity,
+            row.cost_basis,
+            mid,
+            as_of,
+            asset_class="bond",
+            coin_id=str(row.coin_id),
+            issue_key=issue.issue_key if issue is not None else None,
+        ),
+        mark or BondMark("unavailable", reason=reason),
     )
 
 
@@ -326,9 +570,22 @@ def _assemble_snapshot(
     valued_at: datetime,
     *,
     durable_only: bool,
+    bond_aware: bool,
 ) -> PortfolioSnapshot:
     positions = []
     marks = {}
+    bond_marks = {}
+    pending: tuple[PendingBondCash, ...] = ()
+    unresolved: set[str] = set()
+    unvalued_bond_count = sum(row.asset_class == "bond" for row in rows) if not bond_aware else 0
+    if bond_aware:
+        held_face = {
+            row.BondIssue.issue_key: row.quantity for row in rows if row.BondIssue is not None
+        }
+        pending, unresolved = _pending_cash(rows[0], current_raw, held_face)
+        par_covered = {item.issue_key for item in pending if item.included_in_holding_value}
+        unvalued_bond_count = len(unresolved.difference(held_face) | (unresolved & par_covered))
+    principal = {item.issue_key: item for item in pending if item.included_in_holding_value}
     for row in rows:
         if row.asset_class != "stock":
             continue
@@ -348,6 +605,18 @@ def _assemble_snapshot(
             )
     for row in rows:
         if row.symbol is None:
+            continue
+        if row.asset_class == "bond":
+            if bond_aware:
+                issue_key = row.BondIssue.issue_key if row.BondIssue is not None else None
+                position, current_bond_mark = _bond_position(
+                    row,
+                    current_raw,
+                    par=principal.get(issue_key or ""),
+                    unresolved=issue_key in unresolved,
+                )
+                positions.append(position)
+                bond_marks[row.coin_id] = current_bond_mark
             continue
         stock = marks.get(row.coin_id)
         candidate = catalog.get(row.coin_id)
@@ -374,7 +643,13 @@ def _assemble_snapshot(
                 units_safe=stock.mark.units_safe if stock is not None else True,
             )
         )
-    value = calculate_portfolio(rows[0].cash, rows[0].starting_cash, positions)
+    value = calculate_portfolio(
+        rows[0].cash,
+        rows[0].starting_cash,
+        positions,
+        unvalued_bond_count=unvalued_bond_count,
+        pending_bond_cash=pending,
+    )
     holdings = []
     for p in value.holdings:
         age = age_seconds(p.as_of, valued_at) if p.as_of is not None else None
@@ -385,6 +660,7 @@ def _assemble_snapshot(
         )
         mark = marks.get(int(p.coin_id))
         candidate = catalog.get(int(p.coin_id))
+        bond_mark = bond_marks.get(int(p.coin_id))
         holdings.append(
             HoldingValue(
                 **asdict(p),
@@ -393,6 +669,7 @@ def _assemble_snapshot(
                 stock_mark=mark.mark if mark is not None else None,
                 catalog_id=candidate.catalog_id if candidate is not None else None,
                 listing_exchange=candidate.exchange if candidate is not None else None,
+                bond_mark=bond_mark,
             )
         )
     return PortfolioSnapshot(
@@ -405,4 +682,5 @@ def _assemble_snapshot(
         prices_as_of=min((p.as_of for p in positions if p.as_of is not None), default=None),
         fresh_seconds=settings.price_fresh_seconds,
         stale_seconds=settings.price_stale_seconds,
+        bond_aware=bond_aware,
     )

@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { fetchPortfolioOverview, parsePortfolioOverview } from "./portfolioOverview";
 import { isPortfolio, type Portfolio } from "./portfolio";
-import { cashPortfolio, mixedPortfolio } from "@/test/portfolioFixtures";
+import { bondPortfolio, cashPortfolio, mixedPortfolio } from "@/test/portfolioFixtures";
 import { ApiError } from "./client";
 
 const root = "9007199254740993";
@@ -86,6 +86,30 @@ it("preserves complete and incomplete mixed books independently and reuses detai
     total_pl_percent: null,
   });
 });
+it("retains unvalued bond counts and exact amounts independently for each book", () => {
+  const missing = incomplete();
+  const bondBook = row({ ...missing, unvalued_holding_count: 2 }, "1");
+  const unaffected = row(cashPortfolio(), "2");
+  const rows = [{ ...bondBook, unvalued_bond_count: 1 }, unaffected];
+  expect(parsePortfolioOverview(rows)).toEqual(rows);
+  expect(parsePortfolioOverview([{ ...unaffected, unvalued_bond_count: 0 }])[0]).toMatchObject({
+    valuation_complete: true,
+    unvalued_bond_count: 0,
+    cash: "10000.00",
+  });
+  for (const count of [0, 2, -1, 0.5, "1", null, undefined]) {
+    expect(() => parsePortfolioOverview([{ ...bondBook, unvalued_bond_count: count }])).toThrow();
+  }
+});
+it("preserves bond settlement facts in the selected book's overview statement", () => {
+  const bond = row(bondPortfolio(), "1");
+  const other = row(cashPortfolio(), "2");
+  expect(parsePortfolioOverview([bond, other])).toEqual([bond, other]);
+  expect(() => parsePortfolioOverview([{ ...bond, pending_bond_cash: other.holdings }])).toThrow(
+    "Unexpected portfolio overview",
+  );
+});
+
 it("retains dated/expired proof and original disclosure for later permission suppression, without renewing times", () => {
   for (const mode of ["closed", "halted"] as const) {
     const p = mixedPortfolio();

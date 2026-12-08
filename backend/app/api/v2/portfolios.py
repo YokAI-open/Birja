@@ -22,7 +22,13 @@ from app.core.deps import (
     RedisDep,
     SettingsDep,
 )
-from app.schemas.portfolio import HoldingOut, PortfolioOut
+from app.schemas.portfolio import (
+    HoldingOut,
+    PendingBondCashOut,
+    PortfolioClassAllocation,
+    PortfolioClassAmounts,
+    PortfolioOut,
+)
 from app.schemas.portfolio_closure import PortfolioClosureReceipt
 from app.schemas.portfolio_daily_values import PortfolioDailyHistory
 from app.schemas.portfolios import (
@@ -46,7 +52,15 @@ from app.services.portfolios import (
 
 router = APIRouter(prefix="/portfolios", tags=["portfolios"], route_class=ManagementRoute)
 
-PortfolioOverview.model_rebuild(_types_namespace={"HoldingOut": HoldingOut, "Money": Money})
+PortfolioOverview.model_rebuild(
+    _types_namespace={
+        "HoldingOut": HoldingOut,
+        "Money": Money,
+        "PendingBondCashOut": PendingBondCashOut,
+        "PortfolioClassAllocation": PortfolioClassAllocation,
+        "PortfolioClassAmounts": PortfolioClassAmounts,
+    }
+)
 
 
 @router.get(

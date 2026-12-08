@@ -21,6 +21,7 @@ from app.db.portfolio_bootstrap import (
     PREFLIGHT_0023_SQL as PREFLIGHT_SQL,
 )
 from app.db.schema_contract import SchemaAdmissionError, require_schema
+from tests.guard import recovery_postgres_exec
 from tests.portfolio_fixtures import reset_disposable_schema, restore_current_test_schema
 from tests.test_migrations import run_test_migration, test_migration_url
 
@@ -275,9 +276,7 @@ async def test_all_private_helpers_have_no_nonowner_execute(current):
         assert set(actual) == private
 
 
-async def production_bootstrap():
-    path = Path(__file__).parents[2] / "deploy/db/bootstrap-roles.sql"
-    password = secrets.token_hex(32)
+async def default_postgres_exec():
     found = await asyncio.to_thread(
         subprocess.run,
         ["/usr/bin/docker", "ps", "--filter", "publish=55432", "--format", "{{.ID}}"],
@@ -301,11 +300,14 @@ async def production_bootstrap():
     assert container["NetworkSettings"]["Ports"]["5432/tcp"] == [
         {"HostIp": "127.0.0.1", "HostPort": "55432"}
     ]
-    command = [
-        "/usr/bin/docker",
-        "exec",
-        "-i",
-        containers[0],
+    return ["/usr/bin/docker", "exec", "-i", containers[0]]
+
+
+async def production_bootstrap():
+    path = Path(__file__).parents[2] / "deploy/db/bootstrap-roles.sql"
+    password = secrets.token_hex(32)
+    prefix = await asyncio.to_thread(recovery_postgres_exec) or await default_postgres_exec()
+    command = prefix + [
         "psql",
         "-X",
         "-U",

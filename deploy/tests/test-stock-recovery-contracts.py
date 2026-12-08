@@ -107,6 +107,7 @@ class RevisionContracts(unittest.TestCase):
             (8, '0028', producer.DAILY_VALUE_SOURCE_SHA256),
             (8, '0028', producer.DIVIDEND_ELIGIBILITY_SOURCE_SHA256),
             (9, '0029', producer.DIVIDEND_LAUNCH_SOURCE_SHA256),
+            (10, '0031', producer.BOND_SOURCE_SHA256),
         ):
             with self.subTest(revision=revision):
                 profile = 'deploy-recovery-v' + str(version + 1)
@@ -143,6 +144,38 @@ class RevisionContracts(unittest.TestCase):
                     forged['portfolio_payload']['sha256'][service] = altered[service]
                     with self.assertRaises(ValueError):
                         restore.verify_portfolio_inventory(forged, altered)
+
+    def test_bond_payload_uses_exact_predecessor_and_patched_image_profile(self):
+        producer = load('backup-snapshot')
+        restore = load('verify-restore')
+        sources = load('tests/portfolio-sources')
+        self.assertEqual(producer.PORTFOLIO_PAYLOAD_V10, restore.PORTFOLIO_PAYLOAD_V10)
+        self.assertTrue(producer.BOND_SOURCE_SHA256.keys() <= set(restore.PORTFOLIO_PAYLOAD_V10))
+        self.assertTrue({
+            'deploy/tests/bond-release-fixture.py', 'deploy/bond-release-stage.py',
+        } <= set(restore.PORTFOLIO_PAYLOAD_V10))
+        retained = restore.retained_closure_sources(10)
+        self.assertEqual(retained, restore.retained_closure_sources(9) | {
+            'sources/portfolio0029.tar': '840cbc2837ca25eb225205569da3e940f9c90e083bd1c5104324ad34c67569c4',
+        })
+        self.assertEqual(hashlib.sha256(sources.source_archive('portfolio0029')).hexdigest(),
+                         retained['sources/portfolio0029.tar'])
+        self.assertEqual(sources.profile_for('0031')['profile'], 'deploy-recovery-v11')
+        with self.assertRaises(ValueError):
+            sources.profile_for('0030')
+        inventory = {
+            'recovery_profile': 'deploy-recovery-v11',
+            'portfolio_payload': {'version': 10, 'revision': '0031'},
+            'postgres_profile': restore.SUCCESSOR_POSTGRES_PROFILE,
+        }
+        self.assertTrue(restore.successor_postgres(inventory))
+        for wrong in (
+            {key: value for key, value in inventory.items() if key != 'postgres_profile'},
+            inventory | {'recovery_profile': 'deploy-recovery-v10'},
+            inventory | {'portfolio_payload': {'version': 10, 'revision': '0030'}},
+        ):
+            with self.assertRaises(ValueError):
+                restore.successor_postgres(wrong)
 
     def test_catalog_nyse_payload_carries_every_pinned_source(self):
         producer = load('backup-snapshot')
@@ -195,7 +228,11 @@ class RevisionContracts(unittest.TestCase):
 
     def test_dividend_launch_inventory_is_exact(self):
         producer, restore = load('backup-snapshot'), load('verify-restore')
-        payload = producer.dividend_launch_payload_inventory(ROOT)
+        sources = load('tests/portfolio-sources')
+        with tempfile.TemporaryDirectory(prefix='birja-retained-0029-') as name:
+            with tarfile.open(fileobj=io.BytesIO(sources.source_archive('portfolio0029'))) as archive:
+                archive.extractall(name, filter='data')
+            payload = producer.dividend_launch_payload_inventory(Path(name))
         self.assertEqual((payload['version'], payload['revision']), (9, '0029'))
         restore.verify_portfolio_inventory({'portfolio_payload': payload}, payload['sha256'])
         self.assertEqual(set(payload['sha256']), set(restore.PORTFOLIO_PAYLOAD_V9))
@@ -224,6 +261,30 @@ class RevisionContracts(unittest.TestCase):
         changed['dividend_launch_policy']['bound_at'] = '2026-12-02T03:04:06.000000Z'
         with self.assertRaises(ValueError):
             restore.closure_evidence_matches(changed, source)
+
+    def test_bond_restore_compares_receipts_sequences_and_inherited_policy(self):
+        restore = load('verify-restore')
+        source = dict.fromkeys(('financial', 'schema', 'portfolio_state',
+                                'management_state', 'closure_state', 'stock_invalid',
+                                'catalog_active_generation', 'catalog_finance_invalid',
+                                'daily_value_state'))
+        source.update(
+            revision='0031', bond_invalid=0,
+            tables={'bond_payment_receipts': {'count': 1, 'sha256': 'a' * 64}},
+            identity_state=[['bond_payment_receipts', 1, True]],
+            dividend_launch_policy={
+                'launch_date': '2026-12-01', 'bound_at': '2026-12-02T03:04:05.000000Z',
+            },
+        )
+        restore.closure_evidence_matches(copy.deepcopy(source), source)
+        for key, wrong in (
+            ('tables', {'bond_payment_receipts': {'count': 2, 'sha256': 'b' * 64}}),
+            ('identity_state', [['bond_payment_receipts', 2, True]]),
+            ('bond_invalid', 1),
+            ('dividend_launch_policy', None),
+        ):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                restore.closure_evidence_matches(source | {key: wrong}, source)
 
     def test_dividend_pregrant_structure_refuses_ambiguous_query(self):
         restore=load('verify-restore')

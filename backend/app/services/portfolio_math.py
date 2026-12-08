@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, replace
-from datetime import datetime
+from datetime import date, datetime
 from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from typing import Literal
 
@@ -16,10 +16,11 @@ class PositionInput:
     cost_basis: Decimal
     mid: Decimal | None
     as_of: datetime | None
-    asset_class: Literal["crypto", "stock"] = field(default="crypto", kw_only=True)
+    asset_class: Literal["crypto", "stock", "bond"] = field(default="crypto", kw_only=True)
     coin_id: str = field(default="0", kw_only=True)
     provider_asset_id: str | None = field(default=None, kw_only=True)
     units_safe: bool = field(default=True, kw_only=True)
+    issue_key: str | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,7 @@ class ClassValues:
     cash: Decimal
     stocks: Decimal | None
     crypto: Decimal | None
+    bonds: Decimal | None
 
 
 @dataclass(frozen=True)
@@ -43,6 +45,17 @@ class ClassAllocation:
     cash: Decimal | None
     stocks: Decimal | None
     crypto: Decimal | None
+    bonds: Decimal | None
+
+
+@dataclass(frozen=True)
+class PendingBondCash:
+    issue_key: str
+    name: str
+    kind: Literal["coupon", "principal"]
+    effective_on: date
+    amount: Decimal
+    included_in_holding_value: bool = False
 
 
 @dataclass(frozen=True)
@@ -57,8 +70,10 @@ class PortfolioValue:
     holdings: tuple[PositionValue, ...]
     known_value: Decimal
     unvalued_holding_count: int
+    unvalued_bond_count: int
     class_values: ClassValues
     class_allocation_percent: ClassAllocation
+    pending_bond_cash: tuple[PendingBondCash, ...]
 
 
 def _round(value: Decimal, places: str = "0.01") -> Decimal:
@@ -67,15 +82,21 @@ def _round(value: Decimal, places: str = "0.01") -> Decimal:
 
 
 def calculate_portfolio(
-    cash: Decimal, starting_cash: Decimal, positions: Sequence[PositionInput]
+    cash: Decimal,
+    starting_cash: Decimal,
+    positions: Sequence[PositionInput],
+    *,
+    unvalued_bond_count: int = 0,
+    pending_bond_cash: tuple[PendingBondCash, ...] = (),
 ) -> PortfolioValue:
     """Value positive positions without rounding inputs or intermediate results.
 
     Missing prices invalidate totals and every allocation, while known positions
     retain their independent value. Zero denominators have no defined percentage.
     """
-    with localcontext() as ctx:
-        ctx.prec = 64
+    # A model mark carries up to 64 significant digits before multiplying by
+    # a NUMERIC(20, 8) quantity. Keep guard digits through portfolio totals.
+    with localcontext(prec=100):
         held = sorted(
             (
                 p if p.units_safe else replace(p, mid=None, as_of=None)
@@ -85,8 +106,20 @@ def calculate_portfolio(
             key=lambda p: (p.symbol, int(p.coin_id)),
         )
         raw_values = [p.quantity * p.mid if p.mid is not None else None for p in held]
-        complete = all(value is not None for value in raw_values)
-        known = cash + sum((v for v in raw_values if v is not None), Decimal(0))
+        unvalued_bond_count += sum(
+            value is None and p.asset_class == "bond"
+            for p, value in zip(held, raw_values, strict=True)
+        )
+        unvalued = unvalued_bond_count + sum(
+            value is None and p.asset_class != "bond"
+            for p, value in zip(held, raw_values, strict=True)
+        )
+        complete = unvalued == 0
+        detached = sum(
+            (item.amount for item in pending_bond_cash if not item.included_in_holding_value),
+            Decimal(0),
+        )
+        known = cash + detached + sum((v for v in raw_values if v is not None), Decimal(0))
         total = known if complete else None
         pl = total - starting_cash if total is not None else None
 
@@ -122,6 +155,16 @@ def calculate_portfolio(
             )
 
         stocks, crypto = class_value("stock"), class_value("crypto")
+        bonds = None
+        if not unvalued_bond_count:
+            bonds = detached + sum(
+                (
+                    v
+                    for p, v in zip(held, raw_values, strict=True)
+                    if p.asset_class == "bond" and v is not None
+                ),
+                Decimal(0),
+            )
         return PortfolioValue(
             cash=_round(cash),
             starting_cash=_round(starting_cash),
@@ -134,13 +177,16 @@ def calculate_portfolio(
             valuation_complete=complete,
             holdings=tuple(holdings),
             known_value=_round(known),
-            unvalued_holding_count=sum(v is None for v in raw_values),
+            unvalued_holding_count=unvalued,
+            unvalued_bond_count=unvalued_bond_count,
             class_values=ClassValues(
                 _round(cash),
                 _round(stocks) if stocks is not None else None,
                 _round(crypto) if crypto is not None else None,
+                _round(bonds) if bonds is not None else None,
             ),
             class_allocation_percent=ClassAllocation(
-                allocation(cash), allocation(stocks), allocation(crypto)
+                allocation(cash), allocation(stocks), allocation(crypto), allocation(bonds)
             ),
+            pending_bond_cash=pending_bond_cash,
         )
