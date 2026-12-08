@@ -1031,6 +1031,29 @@ bash /var/lib/birja/ops/current/deploy/smoke-prod.sh --public
 /usr/local/sbin/birja-restore-check --snapshot "$BIRJA_POSTROLLOUT_SNAPSHOT_ID" --approved-clone
 ```
 
+## Application updates on a serving `0031` database
+
+Use the protected runtime-update lane when the initial cutover is complete
+and the selected release keeps schema `0031` and the existing datastore
+identities. Prepare the exact clean main checkout and its authenticated v11
+archive and hosted CI evidence in `/etc/birja/bond-inputs/runtime-ci`. The
+protected request binds the current release and the approved next release
+to that evidence. Use the same production operation lock and confirmed clone
+scope for the encrypted before-and-after recovery checks.
+
+```bash
+bash deploy/deploy-entrypoint.sh --bond-runtime-update \
+  --approved-operation bond-0031-runtime-update --tested-source "$BIRJA_RELEASE_SHA"
+```
+
+The operator verifies the active application, retained tooling, PostgreSQL
+schema and existing volume bindings before it stages the successor. The
+initial cutover record is retained as historical evidence. The latest
+completed runtime-update receipt becomes the serving status binding once
+the successor's encrypted restore passes. For an interrupted step, inspect
+the protected runtime-update receipt and resume the same approved operation
+with the same checkout and artifacts.
+
 ## Bond source review and live acceptance
 
 At the existing daily backup review, observe the actual `birja-backup.timer`

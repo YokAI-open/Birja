@@ -340,6 +340,7 @@ jobs:
           python3 deploy/tests/test-ci-ops.py
           python3 deploy/tests/test-bond-snapshot-contracts.py
           python3 deploy/tests/test-bond-release-fixture-contracts.py
+          python3 deploy/tests/test-bond-runtime-update.py
           bash deploy/tests/test-backup.sh
           bash deploy/tests/test-deploy-compatibility.sh
           sudo -- bash deploy/tests/test-rollback-db-security.sh --self-test-retained-install
