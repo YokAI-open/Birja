@@ -136,6 +136,24 @@ class RuntimeUpdateContracts(unittest.TestCase):
             "restored_epoch": 1,
         }
 
+    def test_canonical_keeps_fenced_sequence_state_from_the_validated_sql_manifest(self):
+        self.stage.decode = json.loads
+        backup = Mock()
+        backup.schema_guard_sql.return_value = "SELECT 'schema guard';\n"
+        backup.manifest_sql.return_value = "SELECT 'manifest with sequence state';"
+        driver = MODULE.RuntimeUpdate(
+            self.stage, self.request, object(), self.tree, object(), backup, object(), Mock(), Mock()
+        )
+        manifest = {"revision": "0031", "identity_state": [["users", 101, True], ["trades", 1, False]]}
+        driver.compose = Mock(return_value=json.dumps(manifest).encode() + b"\n")
+
+        self.assertEqual(driver.canonical(), manifest)
+        driver.compose.assert_called_once()
+        self.assertIn("psql", driver.compose.call_args.args)
+        self.assertIn(b"REPEATABLE READ READ ONLY", driver.compose.call_args.kwargs["data"])
+        self.assertIn(b"SELECT 'manifest with sequence state';", driver.compose.call_args.kwargs["data"])
+        backup.validate_manifest.assert_called_once_with(manifest)
+
     def test_running_datastores_keep_the_original_cutover_mount(self):
         stage = self.stage
         stage.VOLUME_OVERLAY = stage.OPS / "volume-overlay.json"
