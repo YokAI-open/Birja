@@ -5,11 +5,14 @@ import copy
 import contextlib
 import importlib.util
 import io
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -19,6 +22,783 @@ HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('selected', HERE / 'selected-cutover.py')
 selected = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(selected)
+
+
+def bond_stage():
+    spec = importlib.util.spec_from_file_location(
+        "bond_stage", HERE.parent / "bond-release-stage.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class BondPreflightContracts(unittest.TestCase):
+    def request(self):
+        return {
+            "format": 1,
+            "approved_host": "birja-host",
+            "release": "b" * 40,
+            "hosted_run_id": 123,
+            "archive_sha256": "a" * 64,
+            "receipt_sha256": "b" * 64,
+            "previous_archive_sha256": "c" * 64,
+            "previous_ops_sha256": "d" * 64,
+            "packet_sha256": {
+                name: "e" * 64
+                for name in (
+                    "treasury-quote.json", "treasury-contract.json",
+                    "corporate-quote.json", "corporate-contract.json",
+                )
+            },
+            "volumes": {
+                service: {
+                    kind: {"name": service + "-" + kind, "driver": "local",
+                           "scope": "local", "created_at": "2026-12-07T10:00:00Z"}
+                    for kind in ("original", "candidate")
+                }
+                for service in ("pgdata", "redisdata")
+            },
+        }
+
+    def test_exact_live_request_is_host_bound_and_disallows_execution_overrides(self):
+        stage = bond_stage()
+        request = self.request()
+        self.assertEqual(stage.validate_request(request, "b" * 40, "birja-host"), request)
+        alterations = (
+            {"approved_host": "different-host"},
+            {"release": "a" * 40},
+            {"fixture_id": "unrelated-fixture"},
+            {"clock": "2026-12-07T10:00:00Z"},
+            {"archive_sha256": request["previous_archive_sha256"]},
+            {"volumes": dict.fromkeys(("pgdata", "redisdata"), request["volumes"]["pgdata"])},
+            {"packet_sha256": {"treasury-quote.json": "a" * 64}},
+        )
+        for change in alterations:
+            with self.subTest(fields=tuple(change)), self.assertRaises(ValueError):
+                stage.validate_request(request | change, "b" * 40, "birja-host")
+
+
+class BondSupervisorContracts(unittest.TestCase):
+    def run_stage(self, fail=None, record=None):
+        stage = bond_stage()
+        events = []
+        record = record if record is not None else {"writes_may_have_started": False, "steps": {}}
+
+        class Driver:
+            def assert_lock(self):
+                events.append("lock")
+
+            def save(self, value):
+                events.append("possible-writer" if value["writes_may_have_started"] else "saved")
+
+            def __getattr__(self, step):
+                def task(_record):
+                    events.append(step)
+                    if step == fail:
+                        raise ValueError("synthetic refusal")
+                    return {"step": step}
+                return task
+
+        try:
+            stage.supervise(Driver(), record)
+        except ValueError:
+            self.assertIsNotNone(fail)
+        return events, record
+
+    def test_initial_cutover_orders_authority_and_copy_before_any_writer(self):
+        steps, record = self.run_stage()
+        cursor = -1
+        for expected in ("prepare", "fence", "verify_original", "copy_original", "migrate",
+                         "admit", "confirm_admission", "possible-writer", "start_writers",
+                         "verify_serving", "select_recovery"):
+            cursor = steps.index(expected, cursor + 1)
+        self.assertTrue(record["writes_may_have_started"])
+
+    def test_refusal_before_first_writer_and_resume_after_first_possible_writer(self):
+        events, record = self.run_stage(fail="confirm_admission")
+        self.assertNotIn("start_writers", events)
+        self.assertFalse(record["writes_may_have_started"])
+        self.assertIn("recover_original", events)
+
+        events, record = self.run_stage(fail="select_recovery")
+        self.assertNotIn("recover_original", events)
+        events, record = self.run_stage(record=record)
+        self.assertTrue(record["writes_may_have_started"])
+        self.assertIn("resume", events)
+        self.assertIn("select_recovery", events)
+        self.assertTrue({"fence", "verify_original", "copy_original", "migrate", "admit",
+                         "confirm_admission"}.isdisjoint(events))
+
+    def test_selected_copy_mounts_existing_originals_readonly_and_compares_bytes(self):
+        stage = bond_stage()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            volumes = {}
+            for name in ("pgdata", "redisdata"):
+                original, candidate = root / name, root / (name + "-candidate")
+                original.mkdir()
+                candidate.mkdir()
+                (original / "state").write_text(name)
+                volumes[name] = (original, candidate)
+
+            def transfer(args, *, timeout):
+                self.assertIn("--network", args)
+                origin = next(value for value in args if str(value).endswith("target=/original,readonly"))
+                found = next(value for value in args if str(value).endswith("target=/candidate"))
+                source = origin.removeprefix("type=bind,source=").split(",", 1)[0]
+                dest = found.removeprefix("type=bind,source=").split(",", 1)[0]
+                self.assertIn((Path(source), Path(dest)), volumes.values())
+                shutil.copytree(source, dest, dirs_exist_ok=True)
+
+            with mock.patch.object(stage, "command", side_effect=transfer) as copy_data:
+                evidence = stage.cold_copy_pair(volumes, "sha256:" + "a" * 64)
+                self.assertEqual(copy_data.call_count, 2)
+                self.assertEqual(evidence["pgdata"]["files"], 1)
+                with self.assertRaises(ValueError):
+                    stage.cold_copy_pair(volumes, "sha256:" + "a" * 64)
+                self.assertEqual(copy_data.call_count, 2)
+
+
+class BondHostContracts(unittest.TestCase):
+    def admission_reports(self, stage):
+        now = stage.datetime.now(stage.timezone.utc)
+        opening = now - timedelta(seconds=5)
+        preopen = {"revision": "0031", "status": "ready", "checked_at": (opening - timedelta(seconds=1)).isoformat(),
+                   "issues": [
+            {"category": category, "issue_key": issue, "status": "ready", "reason": "market_closed",
+             "input_digest": "a" * 64, "contract_digest": "b" * 64, "observed_on": now.date().isoformat(),
+             "version_id": 1, "contract_review_id": 1, "expires_at": (now + timedelta(hours=4)).isoformat(),
+             "next_open_at": opening.isoformat()}
+            for category, issue in stage.COHORTS.items()]}
+        opened = copy.deepcopy(preopen)
+        opened["checked_at"] = (opening + timedelta(seconds=1)).isoformat()
+        for issue in opened["issues"]:
+            issue.update(reason="open", next_open_at=None)
+        return preopen, opened
+
+    def test_writer_boundary_compares_independently_eligible_packet_and_app_across_open(self):
+        stage = bond_stage()
+        driver = stage.ProductionCutover.__new__(stage.ProductionCutover)
+        driver.runtime, driver.ops, driver.new_images, driver.packets = "fixture-runtime", None, None, {}
+        driver.writers_stopped = mock.Mock()
+        driver.candidate_readback = mock.Mock()
+        closed, app = self.admission_reports(stage)
+        packet = stage.admission_evidence(closed)
+        driver.dc = mock.Mock(return_value=stage.encode(app))
+        record = {"steps": {"admit": {"packet_admission": packet}}}
+        with mock.patch.object(stage, "check_packets", return_value=packet):
+            proof = driver.confirm_admission(record)
+            self.assertEqual(proof["packet"], packet)
+            self.assertEqual(proof["app"], stage.admission_evidence(app))
+            self.assertNotEqual(proof["packet"]["checked_at"], proof["app"]["checked_at"])
+            app["issues"][0]["input_digest"] = "c" * 64
+            driver.dc.return_value = stage.encode(app)
+            with self.assertRaises(ValueError):
+                driver.confirm_admission(record)
+
+    def test_maintenance_receipt_keeps_closed_boundary_and_open_serving_proof(self):
+        stage = bond_stage()
+        closed, opened = (stage.admission_evidence(report) for report in self.admission_reports(stage))
+        volumes = BondPreflightContracts().request()["volumes"]
+        record = {"source": "a" * 40, "archive_sha256": "b" * 64,
+                  "writer_admission": {"packet": closed, "app": closed}, "serving_admission": opened,
+                  "steps": {"prepare": {"runtime": "fixture"}, "fence": {},
+                            "verify_original": dict.fromkeys(("snapshot_id", "manifest_sha256",
+                                                               "dump_sha256", "canonical_sha256"), "c" * 64),
+                            "copy_original": {"canonical_verified": True,
+                                              "contents": dict.fromkeys(volumes), "volumes": volumes},
+                            "migrate": {"revision": "0031", "runtime_image": "fixture"},
+                            "admit": {"packet_admission": closed},
+                            "start_writers": {"revision": "0031", "writer_image": "fixture"},
+                            "verify_serving": {"runtime_ready": True, "trading_ready": True},
+                            "select_recovery": {}}}
+        status = {"runtime": "fixture", "runtime_ready": True, "trading_ready": True, "trading_reason": "admitted",
+                  "volumes": {name: pair["candidate"] for name, pair in volumes.items()}}
+        file = stage.OPS / "bond-cutover/maintenance.json"
+        with mock.patch.multiple(stage, read_record=lambda _: record, digest=lambda _: "fixture-sha",
+                                 with_active_stage=lambda verify: verify(record, status)):
+            output = io.StringIO()
+            with redirect_stdout(output):
+                stage.verify_maintenance(file)
+            proof = stage.decode(output.getvalue())
+            self.assertTrue(proof["ready"])
+            self.assertTrue(proof["rollout_admission_verified"])
+            for issue in record["serving_admission"]["issues"].values():
+                issue["input_digest"] = "d" * 64
+            output = io.StringIO()
+            with redirect_stdout(output), self.assertRaises(SystemExit):
+                stage.verify_maintenance(file)
+            proof = stage.decode(output.getvalue())
+            self.assertTrue(proof["runtime_ready"])
+            self.assertFalse(proof["rollout_admission_verified"])
+
+    def test_serving_runtime_is_ready_even_when_protected_trading_evidence_is_held(self):
+        stage = bond_stage()
+        release = "a" * 40
+        runtime = "sha256:" + "b" * 64
+        ops = Path("/fixture/ops/selected")
+        binding = {"volumes": BondPreflightContracts().request()["volumes"]}
+        module = mock.Mock()
+        module.read_bindings.return_value = binding
+        services = {name: {"command": [name], "environment": {}} for name in stage.WRITERS}
+        preopen, app = self.admission_reports(stage)
+        expected = stage.admission_evidence(preopen)
+        serving = stage.admission_evidence(app)
+        scheduler = {"revision": "0031", "status": "ready", "mode": "serving", "reason": "cycle_completed",
+                     "cycle_completed_at": "2026-12-07T16:00:00+00:00", "checked_at": "2026-12-07T16:01:00+00:00"}
+        dividend = {"revision": "0031", "status": "disabled"}
+
+        def inspection(name):
+            return {"Id": name, "Image": runtime, "State": {"Health": {"Status": "healthy"}},
+                    "Config": {"Cmd": [name], "Env": []},
+                    "NetworkSettings": {"Networks": ["birja-prod_app", "birja-prod_data"]}}
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "deploys.log").write_text(f"fixture {release} frontend bond-0031-cutover\n")
+            with mock.patch.multiple(stage, STATE=root, verify_ops=mock.Mock(),
+                    current_release=lambda _: ops, protected=lambda path: path,
+                    load_module=lambda *_: module, render=lambda *_, **_options: ([], {}, {"services": services}),
+                    verify_effective=mock.Mock(), inspect_service=inspection, role_binding=mock.Mock(),
+                    command=mock.DEFAULT) as stubs:
+                production = stage.ProductionCutover.__new__(stage.ProductionCutover)
+                production.ops, production.source, production.runtime, production.lock = ops, release, runtime, None
+                production.candidate_readback = mock.Mock()
+                record = {"writer_admission": {"packet": expected, "app": expected},
+                          "steps": {"prepare": {"original_dividend": {"revision": "0029", "status": "disabled"}}}}
+                for change, reason in (
+                    ({}, "admitted"),
+                    ({"contract_digest": "c" * 64}, "admission_differs_from_writer_boundary"),
+                    ({"reason": "market_closed", "next_open_at": app["issues"][0]["expires_at"]},
+                     "admission_expired_or_invalid"),
+                    ({"expires_at": "2000-01-03T18:00:00+00:00"}, "admission_expired_or_invalid"),
+                    ({"status": "refused"}, "admission_refused"),
+                ):
+                    with self.subTest(change=change):
+                        current = copy.deepcopy(app)
+                        if change == {"status": "refused"}:
+                            current = {"status": "refused", "reason": "admission_refused"}
+                        else:
+                            current["issues"][0].update(change)
+                        stubs["command"].side_effect = [
+                            release.encode(), stage.encode(current), stage.encode(scheduler), stage.encode(dividend)]
+                        report = production.verify_serving(record)
+                        self.assertTrue(report["runtime_ready"])
+                        self.assertIs(report["trading_ready"], not change)
+                        self.assertEqual(report["trading_reason"], reason)
+                        self.assertEqual(record["serving_admission"], serving)
+                        self.assertEqual(record["writer_admission"]["app"], expected)
+
+    def test_selected_recovery_is_activated_when_current_bond_admission_is_held(self):
+        stage = bond_stage()
+        driver = stage.ProductionCutover.__new__(stage.ProductionCutover)
+        driver.source = "a" * 40
+        driver.ops = Path("/fixture/ops/selected")
+        driver.original_ops = Path("/fixture/ops/original")
+        driver.original_recovery = Path("/fixture/recovery/original")
+        driver.archive = Path("/fixture/archive")
+        driver.lock = mock.Mock()
+        driver.backup = mock.Mock()
+        driver.candidate_readback = mock.Mock()
+        driver.restore = mock.Mock()
+        release = Path("/fixture/recovery/selected")
+        driver.restore.activate_staged.return_value = release
+        driver.request = BondPreflightContracts().request()
+        config = {"release": stage.ORIGINAL_SOURCE,
+                  "recovery_files": [str(driver.original_ops / "MANIFEST.json")]}
+        backup = mock.Mock()
+        backup.recovery_binding.return_value = {"bundle_sha256": release.name}
+        record = {"steps": {"verify_serving": {"runtime_ready": True, "trading_ready": False}}}
+        with mock.patch.multiple(stage, read_record=lambda _: config, verify_recovery=mock.Mock(),
+                load_module=lambda *_: backup, current_release=lambda base: (
+                    driver.ops if base == stage.OPS else release)):
+            self.assertEqual(driver.select_recovery(record)["archive_sha256"], release.name)
+        self.assertTrue(driver.restore.activate_staged.call_args.kwargs["transition"]["serving_ready"])
+        self.assertEqual(config["release"], driver.source)
+
+    def test_expired_admission_refuses_boundary_but_can_restart_already_selected_writers(self):
+        stage = bond_stage()
+        driver = stage.ProductionCutover.__new__(stage.ProductionCutover)
+        driver.ops = Path("/fixture/ops/selected")
+        driver.runtime = "sha256:" + "a" * 64
+        driver.new_images = Path("/fixture/selected-images.json")
+        driver.source = "b" * 40
+        driver.packets = {}
+        driver.writers_stopped = mock.Mock()
+        driver.candidate_readback = mock.Mock()
+        driver.dc = mock.Mock(side_effect=[b"", b""])
+        driver.activate_ops = mock.Mock()
+        driver.checkout_selected_source = mock.Mock()
+        driver.shell_control = mock.Mock()
+        driver.revision = mock.Mock(return_value="0031")
+        expiry = "2000-01-03T18:00:00+00:00"
+        app = {"checked_at": "2000-01-03T17:00:00+00:00", "issues": {
+            category: {"issue_key": issue, "input_digest": "a" * 64,
+                       "contract_digest": "b" * 64, "expires_at": expiry}
+            for category, issue in stage.COHORTS.items()}}
+        driver.app_admission = mock.Mock(return_value=app)
+        record = {"writes_may_have_started": False, "steps": {"admit": {"packet_admission": app},
+            "prepare": {"frontend": "/fixture/frontend", "frontend_sha256": stage.hash_json({})}}}
+        with mock.patch.object(stage, "check_packets", return_value=app), self.assertRaises(ValueError):
+            driver.confirm_admission(record)
+        record.update(writes_may_have_started=True, writer_admission={"packet": app, "app": app})
+        with mock.patch.multiple(stage, protected=lambda path, **_mode: path,
+                                 filesystem_evidence=lambda _path: {}):
+            self.assertEqual(driver.start_writers(record)["revision"], "0031")
+        driver.checkout_selected_source.assert_called_once_with(record)
+        driver.activate_ops.assert_called_once_with(driver.ops)
+        self.assertEqual(driver.dc.call_args.args,
+            (driver.ops, "up", "-d", "--wait", "--no-build", "--no-deps", *stage.WRITERS))
+
+    def test_ops_switch_preserves_previous_release_after_interruption(self):
+        shell = (HERE.parent / "deploy-entrypoint.sh").read_text()
+        python = shell.split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+        tree = ast.parse(python)
+        activate = next(node for node in tree.body
+                        if isinstance(node, ast.FunctionDef) and node.name == "activate_ops")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            original, release = (root / "releases" / name for name in ("original", "selected"))
+            original.mkdir(parents=True)
+            release.mkdir()
+            pointer = root / "current"
+            pointer.symlink_to(original)
+            (root / "current.tmp").symlink_to(original)
+            orphan = root / ".activate-orphan"
+            orphan.mkdir()
+            (orphan / "current").symlink_to(original)
+            verify = mock.Mock()
+            os_module = mock.Mock(wraps=sys.modules["os"])
+            os_module.O_DIRECTORY = sys.modules["os"].O_DIRECTORY
+            namespace = {"verify": verify, "tempfile": tempfile, "Path": Path, "os": os_module}
+            code = compile(ast.Module(body=[activate], type_ignores=[]), "deploy-entrypoint.sh", "exec")
+            exec(code, namespace)  # noqa: S102 - Execute the repository's activation function in the fixture.
+            os_module.replace.side_effect = OSError("interrupted before pointer replacement")
+            with self.assertRaises(OSError):
+                namespace["activate_ops"](release)
+            self.assertEqual(pointer.readlink(), original)
+            os_module.replace.side_effect = None
+            namespace["activate_ops"](release)
+            namespace["activate_ops"](release)
+            self.assertEqual(pointer.readlink(), release)
+            self.assertEqual((orphan / "current").readlink(), original)
+            self.assertTrue(original.is_dir())
+
+    def test_selected_source_retries_interruption_on_either_git_head(self):
+        stage = bond_stage()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            origin = root / "exact"
+            origin.mkdir()
+
+            def git(repo, *args):
+                result = stage.command(["/usr/bin/git", "-C", repo, *args])
+                return result.decode().strip()
+
+            git(origin, "init", "-b", "main")
+            git(origin, "config", "user.name", "Fixture")
+            git(origin, "config", "user.email", "fixture@example.invalid")
+            (origin / "deploy").mkdir()
+            for name in ("old", "new"):
+                (origin / "tracked").write_text(name + "\n")
+                (origin / "deploy/deploy.sh").write_text(name + " tracked fixture\n")
+                git(origin, "add", "--", "tracked", "deploy/deploy.sh")
+                git(origin, "commit", "-m", name)
+            old = git(origin, "rev-parse", "HEAD^")
+            new = git(origin, "rev-parse", "HEAD")
+            tree = git(origin, "rev-parse", "HEAD^{tree}")
+            for after_checkout in (False, True):
+                with self.subTest(after_checkout=after_checkout):
+                    app = root / str(after_checkout)
+                    git(origin, "clone", "--no-hardlinks", str(origin), str(app))
+                    git(app, "checkout", "--detach", old)
+                    git(app, "sparse-checkout", "set", "--no-cone", "/*", "!/deploy/")
+                    with (app / ".git/info/exclude").open("a") as stream:
+                        stream.write("\n/deploy/\n")
+                    launcher = app / "deploy/deploy.sh"
+                    launcher.parent.mkdir(exist_ok=True)
+                    launcher.write_bytes(stage.LEGACY_LAUNCHER)
+                    launcher.chmod(0o500)
+                    stale = launcher.with_suffix(".sh.handoff")
+                    stale.write_bytes(b"fixture temporary file\n")
+                    orphan = launcher.parent / ".source-handoff-orphan"
+                    orphan.mkdir()
+                    (orphan / "deploy.sh").write_bytes(b"fixture orphan\n")
+                    driver = stage.ProductionCutover.__new__(stage.ProductionCutover)
+                    driver.assert_lock = mock.Mock()
+                    driver.lock, driver.source, driver.tree = None, new, tree
+                    driver.ops = root / "ops-sealed"
+                    driver.receipt = root / f"journal-{after_checkout}.json"
+                    driver.backup = SimpleNamespace(atomic=lambda path, value: path.write_bytes(stage.encode(value)))
+                    record = {"source": new, "tree": tree, "writes_may_have_started": True,
+                              "steps": {"prepare": {"ops_sha256": driver.ops.name}}}
+
+                    def fixture_protected(path, *, directory=False, **_mode):
+                        self.assertEqual(path.resolve(strict=True), path)
+                        self.assertEqual(path.is_dir(), directory)
+                        return path
+
+                    actual_command = stage.command
+
+                    def interrupt(args, **kwargs):
+                        if args[3:5] == ["checkout", "--detach"]:
+                            self.assertFalse(launcher.exists())
+                            self.assertFalse(stage.decode(driver.receipt.read_bytes())["source_handoff"]["completed"])
+                            if after_checkout:
+                                actual_command(args, **kwargs)
+                            os._exit(75)
+                        return actual_command(args, **kwargs)
+
+                    with mock.patch.multiple(stage, APP=app, ROOT=origin, ORIGINAL_SOURCE=old,
+                                             protected=fixture_protected):
+                        if not after_checkout:
+                            launcher.unlink()
+                            with self.assertRaises(ValueError):
+                                driver.checkout_selected_source(record)
+                            launcher.write_bytes(stage.LEGACY_LAUNCHER)
+                            launcher.chmod(0o500)
+                        child = os.fork()
+                        if child == 0:
+                            try:
+                                with mock.patch.object(stage, "command", side_effect=interrupt):
+                                    driver.checkout_selected_source(record)
+                            finally:
+                                os._exit(1)
+                        _, status = os.waitpid(child, 0)
+                        self.assertEqual(os.waitstatus_to_exitcode(status), 75)
+                        self.assertFalse(launcher.exists())
+                        self.assertEqual(git(app, "rev-parse", "HEAD"), new if after_checkout else old)
+                        saved = stage.decode(driver.receipt.read_bytes())
+                        self.assertFalse(saved["source_handoff"]["completed"])
+                        if not after_checkout:
+                            def unavailable_checkout(args, **kwargs):
+                                if args[3:5] == ["checkout", "--detach"]:
+                                    raise OSError("fixture checkout unavailable")
+                                return actual_command(args, **kwargs)
+
+                            with mock.patch.object(stage, "command", side_effect=unavailable_checkout):
+                                with self.assertRaises(OSError):
+                                    driver.checkout_selected_source(saved)
+                            self.assertEqual(git(app, "rev-parse", "HEAD"), old)
+                            self.assertEqual(launcher.read_bytes(), stage.LEGACY_LAUNCHER)
+                            self.assertFalse(saved["source_handoff"]["completed"])
+                        driver.checkout_selected_source(saved)
+                        self.assertEqual(git(app, "rev-parse", "HEAD"), new)
+                        self.assertEqual(launcher.read_bytes(), stage.LEGACY_LAUNCHER)
+                        self.assertEqual(launcher.stat().st_mode & 0o777, 0o500)
+                        inode = launcher.stat().st_ino
+                        driver.checkout_selected_source(saved)
+                        self.assertEqual(launcher.stat().st_ino, inode)
+                        self.assertTrue(stage.decode(driver.receipt.read_bytes())["source_handoff"]["completed"])
+                        self.assertTrue(stale.exists())
+                        self.assertTrue(orphan.exists())
+                        (app / "tracked").write_text("unapproved fixture edit\n")
+                        with self.assertRaises(ValueError):
+                            driver.checkout_selected_source(saved)
+                        self.assertEqual(launcher.read_bytes(), stage.LEGACY_LAUNCHER)
+
+    def test_original_manifest_read_uses_refreshed_inventory_and_verified_bytes(self):
+        stage = bond_stage()
+        driver = stage.ProductionCutover.__new__(stage.ProductionCutover)
+        driver.original_recovery = Path("/fixture/recovery/original")
+        driver.original_ops = Path("/fixture/ops/original")
+        driver.writers_stopped = mock.Mock()
+        driver.assert_lock = mock.Mock()
+        canonical = {"revision": "0029", "ledger": "fixture"}
+        raw = stage.encode(canonical | {"release": stage.ORIGINAL_SOURCE})
+        snapshot = "b" * 64
+        receipt = {"snapshot_id": snapshot, "manifest_sha256": stage.hashlib.sha256(raw).hexdigest()}
+        driver.canonical_original = mock.Mock(return_value=canonical)
+        retained = mock.Mock()
+        driver.backup = retained
+        retained.config_digest.return_value = "fixture-config"
+        retained.strict_json.side_effect = stage.decode
+        retained.Job.return_value.restic.return_value = raw
+        record = {"steps": {"fence": {"stopped_epoch": 1700000000},
+                            "prepare": {"original_config_sha256": "fixture-config"}}}
+
+        def verify_snapshot(*args):
+            self.assertEqual(args, (driver.original_recovery, stage.ORIGINAL_SOURCE, "0029", 1700000000))
+            retained.load_config.return_value = {"quota": "newly refreshed fixture"}
+            return receipt
+
+        driver.recover_snapshot = mock.Mock(side_effect=verify_snapshot)
+        self.assertEqual(driver.verify_original(record)["canonical_sha256"], stage.hash_json(canonical))
+        retained.Job.assert_called_once_with({"quota": "newly refreshed fixture"})
+        retained.Job.return_value.restic.assert_called_once_with("dump", snapshot, "/manifest.json")
+        retained.strict_json.reset_mock()
+        retained.Job.return_value.restic.return_value = raw + b"\n"
+        with self.assertRaises(ValueError):
+            driver.verify_original(record)
+        retained.strict_json.assert_not_called()
+
+    def test_prefence_identity_allows_original_recovery_after_partial_stop_or_failed_backup(self):
+        for failure in ("stop", "backup"):
+            with self.subTest(failure=failure):
+                self.check_original_recovery(failure)
+
+    def check_original_recovery(self, failure):
+        stage = bond_stage()
+        request = BondPreflightContracts().request()
+        driver = stage.ProductionCutover.__new__(stage.ProductionCutover)
+        driver.request = request
+        driver.binding = {"volumes": request["volumes"]}
+        old = copy.deepcopy(driver.binding)
+        for pair in old["volumes"].values():
+            pair["candidate"] = pair["original"]
+        driver.original_ops = Path("/fixture/ops/original")
+        driver.original_recovery = Path("/fixture/recovery/original")
+        driver.old_images = Path("/fixture/images.json")
+        driver.runtime = "unused-fixture-runtime"
+        driver.packets = {}
+        driver.assert_lock = mock.Mock()
+        driver.save = mock.Mock()
+        posture = {"backend": {"PRICE_SOURCE": "kraken"}, "scheduler": {}}
+        images = {"backend": "sha256:" + "a" * 64, "scheduler": "sha256:" + "b" * 64}
+        binding_module = mock.Mock()
+        binding_module.read_bindings.return_value = old
+        binding_module.overlay_value.return_value = {"volumes": stage.binding_overlay(old)}
+        driver.backup = mock.Mock()
+        driver.backup.config_digest.return_value = "fixture-config"
+        driver.canonical_original = mock.Mock(return_value={"revision": "0029"})
+        driver.recover_snapshot = mock.Mock(side_effect=OSError("backup does not complete"))
+        driver.prepare = mock.Mock(return_value={"original_binding": old, "packet_admission": {},
+            "posture_sha256": stage.hash_json(posture), "original_config_sha256": "fixture-config"})
+        driver.mounted_datastores = mock.Mock(return_value={
+            name: (pair["candidate"]["name"], "fixture-" + name, True)
+            for name, pair in old["volumes"].items()})
+        record = {"steps": {}, "writes_may_have_started": False}
+        running = dict.fromkeys(stage.WRITERS, True)
+        journal = {}
+        driver.save.side_effect = lambda value: journal.update(copy.deepcopy(value))
+
+        def dc(ops, action, *options, **kwargs):
+            self.assertEqual(ops, driver.original_ops)
+            self.assertEqual(journal["fence_intent"]["writer_images"], images)
+            if action == "stop":
+                running["backend"] = False
+                if failure == "stop":
+                    raise OSError("stop interrupted between writers")
+                running["scheduler"] = False
+            else:
+                self.assertIn("--no-deps", options)
+                self.assertEqual(kwargs["images"], driver.old_images)
+                self.assertTrue(journal["original_writers_reopen_pending"])
+                running.update(dict.fromkeys(running, True))
+
+        def inspect(service, *, running: bool | None = True):
+            state = writer_running[service]
+            self.assertTrue(running is None or state is running)
+            return {"Image": images[service]}
+
+        writer_running = running
+        driver.dc = mock.Mock(side_effect=dc)
+        with mock.patch.multiple(stage,
+                check_packets=lambda *_: {}, same_inputs=lambda *_: True,
+                original_serving=mock.Mock(return_value=(old, {}, posture, images, {})),
+                current_release=lambda base: driver.original_ops if base == stage.OPS else driver.original_recovery,
+                verify_ops=mock.Mock(), verify_recovery=mock.Mock(), load_module=lambda *_: binding_module,
+                container_ids=lambda name: [name], inspect_service=inspect,
+                read_record=lambda path: {"services": {name: {"image": image, "pull_policy": "never"}
+                    for name, image in images.items()}} if path == driver.old_images
+                    else binding_module.overlay_value(old)):
+            with self.assertRaises(OSError):
+                stage.supervise(driver, record)
+            self.assertTrue(journal["original_reopened"])
+            self.assertTrue(all(running.values()))
+            self.assertNotIn("verify_original", record["steps"])
+            self.assertFalse(record["writes_may_have_started"])
+            with self.assertRaises(ValueError):
+                stage.supervise(driver, copy.deepcopy(journal))
+            self.assertTrue(all(running.values()))
+            self.assertEqual(driver.prepare.call_count, 1)
+
+    def test_partial_binding_selection_replays_to_renderable_compose_overlay(self):
+        stage = bond_stage()
+        request = BondPreflightContracts().request()
+        new = {"format": 1, "project": "birja-prod", "volumes": request["volumes"]}
+        old = copy.deepcopy(new)
+        for pair in old["volumes"].values():
+            pair["candidate"] = pair["original"]
+        record = {"steps": {"prepare": {"original_binding": old}}}
+        driver = stage.ProductionCutover.__new__(stage.ProductionCutover)
+        driver.original_ops = HERE.parent.parent
+        driver.request = request
+        driver.binding = new
+        driver.assert_lock = mock.Mock()
+        driver.mounted_datastores = mock.Mock(return_value={})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binding, overlay, journal = (root / name for name in ("binding.json", "volumes.json", "journal.json"))
+            binding.write_bytes(stage.encode(old))
+            overlay.write_bytes(stage.encode({"volumes": stage.binding_overlay(old)}))
+
+            def put(path, value):
+                if path == overlay:
+                    self.assertEqual(stage.decode(journal.read_bytes())["routing"]["binding"], new)
+                    raise OSError("interrupted between routing files")
+                path.write_bytes(stage.encode(value))
+
+            driver.backup = SimpleNamespace(atomic=put)
+            driver.save = lambda saved: journal.write_bytes(stage.encode(saved))
+            with mock.patch.multiple(stage, BINDINGS=binding, VOLUME_OVERLAY=overlay,
+                                     protected=lambda path, **_mode: path,
+                                     read_record=lambda path: stage.decode(path.read_bytes())):
+                with self.assertRaises(OSError):
+                    driver.select_binding(record, new)
+                self.assertEqual(stage.decode(binding.read_bytes()), new)
+                self.assertEqual(stage.decode(overlay.read_bytes())["volumes"], stage.binding_overlay(old))
+                driver.backup.atomic = lambda path, value: path.write_bytes(stage.encode(value))
+                driver.select_binding(stage.decode(journal.read_bytes()), new)
+                self.assertEqual(stage.decode(overlay.read_bytes())["volumes"], stage.binding_overlay(new))
+
+            if shutil.which("docker") is not None:
+                base = root / "compose.json"
+                base.write_bytes(stage.encode({
+                    "services": {"postgres": {"image": "fixture",
+                                              "volumes": ["pgdata:/var/lib/postgresql"]},
+                                 "redis": {"image": "fixture", "volumes": ["redisdata:/data"]}},
+                    "volumes": {"pgdata": {}, "redisdata": {}},
+                }))
+                rendered = subprocess.run(
+                    [stage.DOCKER, "compose", "--project-name", "birja-bond-review-fixture",
+                     "-f", base, "-f", overlay, "config", "--format", "json"],
+                    check=True, capture_output=True,
+                )
+                self.assertEqual(stage.decode(rendered.stdout)["volumes"], stage.binding_overlay(new))
+
+            self.check_reverse_route(stage, driver, record, binding, overlay, old)
+
+    def check_reverse_route(self, stage, driver, record, binding, overlay, old):
+        # Candidate PostgreSQL started and Redis is still stopped on the original route.
+        original_recovery = Path("/fixture/recovery/original")
+        driver.original_recovery = original_recovery
+        driver.old_images = binding.with_name("old-images.json")
+        driver.lock = None
+        driver.writers_stopped = mock.Mock()
+        driver.dc = mock.Mock()
+        driver.backup.config_digest = lambda _: "fixture-config"
+        driver.backup.load_config = lambda _: {}
+        canonical = {"revision": "0029"}
+        driver.canonical_original = mock.Mock(return_value=canonical)
+        writer_images = {"backend": "sha256:" + "a" * 64, "scheduler": "sha256:" + "b" * 64}
+        driver.old_images.write_bytes(stage.encode({"services": {
+            name: {"image": image, "pull_policy": "never"} for name, image in writer_images.items()}}))
+        record["writes_may_have_started"] = False
+        record["fence_intent"] = {"ops": driver.original_ops.name,
+                                  "recovery": original_recovery.name, "writer_images": writer_images}
+        record["steps"]["prepare"]["original_config_sha256"] = "fixture-config"
+        record["steps"]["verify_original"] = {"canonical_sha256": stage.hash_json(canonical)}
+        driver.mounted_datastores.return_value = {
+            "pgdata": ("pgdata-candidate", "selected-postgres", True),
+            "redisdata": ("redisdata-original", "original-redis", False),
+        }
+        # Model interruption in the forward route before Compose sees a coherent pair.
+        overlay.write_bytes(stage.encode({"volumes": stage.binding_overlay(old)}))
+        module = SimpleNamespace(overlay_value=lambda value: {"volumes": stage.binding_overlay(value)},
+                                 read_bindings=lambda: stage.decode(binding.read_bytes()),
+                                 inspect_volumes=lambda _: {}, check_running=mock.Mock())
+
+        def dc(_ops, action, *options, **kwargs):
+            self.assertEqual(action, "up")
+            self.assertEqual(stage.decode(binding.read_bytes()), old)
+            self.assertEqual(stage.decode(overlay.read_bytes()), module.overlay_value(old))
+            if kwargs.get("images") is not None:
+                self.assertIn("--no-deps", options)
+
+        driver.dc.side_effect = dc
+        with mock.patch.multiple(stage, BINDINGS=binding, VOLUME_OVERLAY=overlay,
+                read_record=lambda path: stage.decode(path.read_bytes()),
+                current_release=lambda base: driver.original_ops if base == stage.OPS else original_recovery,
+                verify_ops=mock.Mock(), verify_recovery=mock.Mock(), load_module=lambda *_: module,
+                command=mock.DEFAULT, container_ids=lambda _: [], original_serving=mock.Mock()) as stubs:
+            driver.recover_original(record)
+        stubs["command"].assert_called_once_with([stage.DOCKER, "stop", "selected-postgres"], lock=None, timeout=120)
+        module.check_running.assert_called_once_with(old)
+        self.assertEqual(driver.dc.call_count, 2)
+        self.assertTrue(record["original_reopened"])
+
+
+class BondReceiptContracts(unittest.TestCase):
+    def evidence(self, stage):
+        value = {"format": 1, "scope": "production-bond-0031", "hostname": "test-host",
+                 "source": "a" * 40, "archive_sha256": "b" * 64, "portfolio_id": 21, "user_id": 8,
+                 "fills": [], "daily_review": {}, "recovery": {}}
+        for count, (issue, side) in enumerate(((issue, side) for issue in stage.COHORTS.values()
+                                               for side in ("buy", "sell")), start=1):
+            buying = side == "buy"
+            leg = {"trade_id": count, "idempotency_key": f"00000000-0000-0000-0000-{count:012d}",
+                   "side": side, "issue_key": issue, "face": "100.00", "clean_amount": "98.00",
+                   "accrued_interest": "1.00", "total": "99.00", "cash_before": "1000.00" if buying else "901.00",
+                   "cash_delta": "-99.00" if buying else "99.00", "cash_after": "901.00" if buying else "1000.00",
+                   "face_before": "0.00" if buying else "100.00", "face_after": "100.00" if buying else "0.00",
+                   "basis_before": "0.00" if buying else "99.00", "basis_after": "99.00" if buying else "0.00",
+                   "opens_at": "2026-12-07T14:30:00Z", "closes_at": "2026-12-07T21:00:00Z",
+                   "preview_at": f"2026-12-07T15:0{count}:00Z", "executed_at": f"2026-12-07T15:0{count}:01Z",
+                   "preview_expires_at": f"2026-12-07T15:0{count}:45Z", "confirmation_digest": str(count) * 64,
+                   "input_digest": "c" * 64, "source_id": "test-source", "model_version": "test-model"}
+            leg["history"] = {key: leg[key] for key in ("trade_id", "issue_key", "side", "face", "cash_delta")}
+            leg["history"]["portfolio_id"] = value["portfolio_id"]
+            leg["history_sha256"] = stage.hash_json(leg["history"])
+            value["fills"].append(leg)
+        value["replay"] = {"trade_ids": [1, 2, 3, 4], "before_sha256": "f" * 64, "after_sha256": "f" * 64}
+        return value
+
+    def test_receipt_requires_four_original_fills_and_scoped_history(self):
+        stage = bond_stage()
+        with mock.patch.object(stage.socket, "gethostname", return_value="test-host"):
+            value = self.evidence(stage)
+            self.assertEqual(stage.validate_live_pass(value, "a" * 40, "b" * 64), value["fills"])
+            for alteration in ({"cash_delta": "-98.00"}, {"trade_id": 2}, {"history_sha256": "a" * 64},
+                               {"executed_at": "2026-12-07T21:00:00Z"}, {"basis_after": "100.00"}):
+                value = self.evidence(stage)
+                value["fills"][0].update(alteration)
+                with self.subTest(alteration=alteration), self.assertRaises(ValueError):
+                    stage.validate_live_pass(value, "a" * 40, "b" * 64)
+            value = self.evidence(stage)
+            value["replay"]["after_sha256"] = "4" * 64
+            with self.assertRaises(ValueError):
+                stage.validate_live_pass(value, "a" * 40, "b" * 64)
+
+    def test_receipt_matches_exact_midpoint_prices_and_partial_basis_in_ledger(self):
+        stage = bond_stage()
+        value = self.evidence(stage)
+        buy, sell = value["fills"][:2]
+        buy.update({"clean_amount": "10.00", "accrued_interest": "0.01", "total": "10.01",
+                    "cash_delta": "-10.01", "cash_after": "989.99",
+                    "face_before": "100.00", "face_after": "200.00",
+                    "basis_before": "10.00", "basis_after": "20.01"})
+        sell.update({"clean_amount": "10.00", "accrued_interest": "0.01", "total": "10.01",
+                     "cash_delta": "10.01", "cash_before": "989.99",
+                     "face_before": "200.00", "face_after": "100.00",
+                     "basis_before": "20.01", "basis_after": "10.01"})
+        rows = []
+        for index, leg in enumerate(value["fills"]):
+            leg["history"]["cash_delta"] = leg["cash_delta"]
+            leg["history_sha256"] = stage.hash_json(leg["history"])
+            row = {key: data for key, data in leg.items() if key not in {"clean_amount", "accrued_interest", "total"}}
+            row.update(clean_per_100="10.005" if index < 2 else "98.00",
+                       dirty_per_100="10.005000000000000000000000000000001" if index < 2 else "99.00",
+                       fact_cash_after=row["cash_after"])
+            rows.append(row)
+        rows.extend([{"cash": "1000.00"}, {"issue_key": sell["issue_key"], "quantity": "100.00", "basis": "10.01"}])
+
+        def db_read(_args, *, data, lock):
+            self.assertIn(b"f.clean_per_100::text, f.dirty_per_100::text", data)
+            self.assertNotIn(b"round(", data)
+            return b"\n".join(stage.encode(row) for row in rows)
+
+        with mock.patch.object(stage.socket, "gethostname", return_value="test-host"):
+            self.assertEqual(stage.validate_live_pass(value, "a" * 40, "b" * 64), value["fills"])
+        with mock.patch.multiple(stage, inspect_service=lambda _: {"Id": "fixture-pg"}, command=db_read):
+            stage.reconcile_database(value, None)
+            for alteration in ({"cash_delta": "10.00"}, {"dirty_per_100": "10.005"}, {"fact_cash_after": "999.99"}):
+                original = rows[1].copy()
+                rows[1].update(alteration)
+                with self.subTest(alteration=alteration), self.assertRaises(ValueError):
+                    stage.reconcile_database(value, None)
+                rows[1] = original
 
 
 class Contracts(unittest.TestCase):

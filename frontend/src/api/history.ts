@@ -14,9 +14,19 @@ export type HistoryItem = {
 };
 export type HistoryPage = { items: HistoryItem[]; next_cursor: string | null };
 
+export const historyActivities = [
+  "all",
+  "buy",
+  "sell",
+  "dividend",
+  "split",
+  "coupon",
+  "principal",
+] as const;
+export const historyAssets = ["all", "stock", "crypto", "bond"] as const;
 export type EventHistoryFilters = {
-  activity: "all" | "buy" | "sell" | "dividend" | "split";
-  asset: "all" | "stock" | "crypto";
+  activity: (typeof historyActivities)[number];
+  asset: (typeof historyAssets)[number];
 };
 export const DEFAULT_EVENT_HISTORY_FILTERS: Readonly<EventHistoryFilters> = {
   activity: "all",
@@ -49,6 +59,22 @@ function isItem(v: unknown): v is HistoryItem {
     unsigned(v.fee) &&
     decimal(v.total)
   );
+}
+function isMixedHistoryBoundary(version: unknown, rank: unknown, filters: EventHistoryFilters) {
+  const { activity, asset } = filters;
+  if (rank === 1 || rank === 2 || rank === 3 || rank === 4) {
+    const filtered = activity !== "all" || asset !== "all";
+    return (
+      version === (filtered ? 4 : 3) &&
+      asset !== "bond" &&
+      activity !== "coupon" &&
+      activity !== "principal"
+    );
+  }
+  if (version !== 5 || (asset !== "all" && asset !== "bond")) return false;
+  if (rank === 5) return activity === "all" || activity === "buy" || activity === "sell";
+  if (rank === 6) return activity === "all" || activity === "coupon";
+  return rank === 7 && (activity === "all" || activity === "principal");
 }
 /** Scope/shape validation only: callers forward the opaque token unchanged, never select a root from it. */
 export function isPortfolioHistoryCursor(
@@ -85,10 +111,9 @@ export function isPortfolioHistoryCursor(
     if (!timestamp(stamp) || !/\.\d{6}Z$/.test(stamp)) return false;
     return kind === "trade"
       ? decoded.v === 2 && identifier(decoded.id)
-      : decoded.v === (filtered ? 4 : 3) &&
+      : isMixedHistoryBoundary(decoded.v, decoded.kind_rank, filters) &&
           (!filtered ||
             (decoded.activity === filters.activity && decoded.asset === filters.asset)) &&
-          [1, 2, 3, 4].includes(decoded.kind_rank as number) &&
           identifier(decoded.source_id);
   } catch {
     return false;

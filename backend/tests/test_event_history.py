@@ -251,17 +251,15 @@ def assert_current_ts_parser(page, directory):
     sources = Path(__file__).resolve().parents[2] / "frontend/src/api"
     # Retain the actual transitive cursor/root validators. Only network I/O
     # is unavailable in this read-only Node parser proof.
-    for name in ("eventHistory", "history", "portfolios"):
-        source = (
-            (sources / f"{name}.ts")
-            .read_text()
-            .replace(
-                'import { apiFetch } from "./client";',
-                "const apiFetch = async (..._args: any[]): Promise<any> => "
-                '{ throw new Error("unused"); };',
-            )
-        )
-        for dependency in ("history", "portfolios"):
+    (directory / "client.ts").write_text(
+        "export class ApiError extends Error {}\n"
+        'export const apiFetch = () => { throw new Error("unused"); };\n'
+        "export const guardedJsonRequest = apiFetch;\n"
+    )
+    dependencies = ("bonds", "client", "history", "portfolios")
+    for name in ("bonds", "eventHistory", "history", "portfolios"):
+        source = (sources / f"{name}.ts").read_text()
+        for dependency in dependencies:
             source = source.replace(f'from "./{dependency}"', f'from "./{dependency}.ts"')
         (directory / f"{name}.ts").write_text(source)
     module = directory / "eventHistory.ts"

@@ -117,6 +117,28 @@ def recovery_ports(source: Path, project: str) -> tuple[int, int]:
     return ports["postgres"], ports["redis"]
 
 
+def recovery_postgres_exec() -> list[str] | None:
+    """Reuse the verified scratch identity for tests that exercise psql scripts."""
+    replay = dividend_replay_stack()
+    if replay is None:
+        return None
+    source, project = replay
+    recovery_ports(source, project)
+    return [
+        "/usr/bin/docker",
+        "compose",
+        "--env-file",
+        "/dev/null",
+        "-p",
+        project,
+        "-f",
+        str(source),
+        "exec",
+        "-T",
+        "postgres",
+    ]
+
+
 def ensure_test_stack(database_url: str, redis_url: str) -> None:
     db = urlsplit(database_url.replace("+asyncpg", "", 1))
     redis = urlsplit(redis_url)

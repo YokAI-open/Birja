@@ -87,3 +87,17 @@ it("plots only real adjacent days, preserves gaps, and describes the exact signe
   expect(ctx.arc).toHaveBeenCalledOnce();
   expect(ctx.arc.mock.calls[0][0]).toBe(44);
 });
+
+it("compares a new bond-inclusive observation with the old recorded value across a gap", () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  draw([point(8, "9980.12"), point(9, null), point(10, "10041.50")]);
+  expect(screen.getByRole("link")).toHaveAccessibleDescription(
+    "30-day value history (UTC). First recorded value on Oct 8, 2026, $9,980.12. Last recorded value on Oct 10, 2026, $10,041.50. Change +$61.38. Some days have no recorded value.",
+  );
+});

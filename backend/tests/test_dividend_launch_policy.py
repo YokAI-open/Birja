@@ -20,19 +20,26 @@ EFFECTS = (
 )
 
 
-async def test_unbound_launch_refuses_both_effects_on_fresh_head(scratch_database):
+@pytest.mark.parametrize("revision", ["0029", "0031"])
+async def test_unbound_launch_refuses_both_effects_on_fresh_schema(scratch_database, revision):
     admin, migrator = scratch_database
-    await run_migration(migrator, "head")
+    await run_migration(migrator, revision)
     async with admin.begin() as conn:
         raw = await conn.get_raw_connection()
-        await _authorize_portfolios(raw.driver_connection, "0029")
-        assert await require_schema(conn, consumer="portfolio_daily") == "0029"
+        await _authorize_portfolios(raw.driver_connection, revision)
+        assert await require_schema(conn, consumer="portfolio_daily") == revision
     async with migrator.connect() as conn:
         assert (await conn.execute(POLICY)).one_or_none() is None
         for effect in EFFECTS:
             with pytest.raises(DBAPIError, match="dividend launch policy is not bound"):
                 async with conn.begin_nested():
                     await conn.execute(effect)
+    if revision == "0031":
+        with pytest.raises(RuntimeError, match="Bond payment migration is irreversible"):
+            await run_migration(migrator, "0030", down=True)
+        async with admin.connect() as conn:
+            assert await require_schema(conn) == "0031"
+        return
     await run_migration(migrator, "0028", down=True)
     async with admin.connect() as conn:
         assert await conn.scalar(text("SELECT version_num FROM public.alembic_version")) == "0028"

@@ -24,6 +24,14 @@ export default function PortfolioPage() {
   const { state } = useLocation();
   const { metadata } = usePortfolioManagement(target.portfolioId);
   const { data, isPending, isError, isFetching, refetch, dataUpdatedAt } = usePortfolio(target);
+  const unvaluedBonds = data?.unvalued_bond_count ?? 0;
+  const excludesBonds = unvaluedBonds > 0 && data?.pending_bond_cash === undefined;
+  const hasUnresolvedDetachedCash =
+    data?.pending_bond_cash !== undefined &&
+    unvaluedBonds >
+      data.holdings.filter(
+        (holding) => holding.asset_class === "bond" && holding.current_value === null,
+      ).length;
   const now = useNow();
   const returnDirection = data?.total_pl != null ? outcome(data.total_pl) : "zero";
   const elapsed = Math.max(0, Math.floor((now - dataUpdatedAt) / 1000));
@@ -178,9 +186,17 @@ export default function PortfolioPage() {
                 )}
                 {!data.valuation_complete && (
                   <p className="text-sm text-warn-text">
-                    {data.unvalued_holding_count}{" "}
-                    {data.unvalued_holding_count === 1 ? "holding cannot" : "holdings cannot"} be
-                    valued. Overall gain/loss and allocation are unavailable.
+                    {excludesBonds ? (
+                      "Valuation excludes bond holdings."
+                    ) : hasUnresolvedDetachedCash ? (
+                      "Bond payment under review. Overall gain/loss and allocation are unavailable."
+                    ) : (
+                      <>
+                        {data.unvalued_holding_count}{" "}
+                        {data.unvalued_holding_count === 1 ? "holding cannot" : "holdings cannot"}{" "}
+                        be valued. Overall gain/loss and allocation are unavailable.
+                      </>
+                    )}
                   </p>
                 )}
                 {metadata?.description && (
@@ -199,13 +215,16 @@ export default function PortfolioPage() {
               </div>
               <PortfolioAllocation portfolio={data} />
             </section>
-            <PortfolioHoldings
-              target={target}
-              holdings={data.holdings}
-              elapsed={elapsed}
-              freshSeconds={data.fresh_seconds}
-              staleSeconds={data.stale_seconds}
-            />
+            {(!excludesBonds || data.holdings.length > 0) && (
+              <PortfolioHoldings
+                target={target}
+                holdings={data.holdings}
+                pendingBondCash={data.pending_bond_cash}
+                elapsed={elapsed}
+                freshSeconds={data.fresh_seconds}
+                staleSeconds={data.stale_seconds}
+              />
+            )}
             {data.holdings.some((h) => h.asset_class === "stock") && (
               <StockAttribution context="valuation" />
             )}

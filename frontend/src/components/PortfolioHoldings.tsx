@@ -2,7 +2,8 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { ArrowDown, ArrowUp, ChevronDown } from "lucide-react";
 import { stockFixed } from "@/api/stockTrades";
-import type { PortfolioHolding } from "@/api/portfolio";
+import { bondTradeRoute, formatBondDate, formatBondFace } from "@/api/bonds";
+import type { PendingBondCash, PortfolioBondMark, PortfolioHolding } from "@/api/portfolio";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatAge, freshnessStatus, statusLabel } from "@/lib/age";
@@ -94,6 +95,19 @@ function Return({ holding }: { holding: PortfolioHolding }) {
 }
 
 function Trade({ holding, target }: { holding: PortfolioHolding; target: PortfolioTarget }) {
+  if (holding.asset_class === "bond") {
+    if (!holding.is_active || !holding.issue_key) return null;
+    return (
+      <Button asChild variant="secondary" className="min-h-11 min-w-11 px-4">
+        <Link
+          aria-label={`Trade ${holding.name}`}
+          to={bondTradeRoute(target.portfolioId, holding.issue_key)}
+        >
+          Trade
+        </Link>
+      </Button>
+    );
+  }
   if (holding.catalog_id !== undefined) {
     if (!holding.listing_exchange) return <span>Trading unavailable</span>;
     return (
@@ -135,6 +149,17 @@ function HoldingStatus({
   freshSeconds: number;
   staleSeconds: number;
 }) {
+  if (holding.asset_class === "bond") {
+    if (holding.bond_mark?.state !== "unavailable") return null;
+    const reason = holding.bond_mark.reason;
+    const message =
+      reason === "observation_expired"
+        ? "Bond price is out of date."
+        : reason === "payment_under_review" || reason?.startsWith("contract_review_")
+          ? "Bond payment under review."
+          : "Bond price needs a verified update.";
+    return <p className="text-sm text-warn-text">{message}</p>;
+  }
   const mark = holding.stock_mark;
   if (mark?.mark_mode === "closed" || mark?.mark_mode === "halted") {
     return (
@@ -171,6 +196,73 @@ function HoldingStatus({
     />
   );
 }
+
+function BondPriceDetails({ mark }: { mark: PortfolioBondMark | undefined }) {
+  if (
+    mark?.state !== "modeled" ||
+    mark.clean_per_100 === null ||
+    mark.accrued_per_100 === null ||
+    mark.dirty_per_100 === null
+  )
+    return null;
+  const monthly = mark.source_id === "treasury_hqm_eom";
+  return (
+    <>
+      <div>
+        <dt className="text-muted-foreground">Modeled price per $100</dt>
+        <dd title={`$${mark.dirty_per_100}`}>{formatUsd(mark.dirty_per_100)}</dd>
+      </div>
+      <div>
+        <dt className="text-muted-foreground">Clean price per $100</dt>
+        <dd title={`$${mark.clean_per_100}`}>{formatUsd(mark.clean_per_100)}</dd>
+      </div>
+      <div>
+        <dt className="text-muted-foreground">Accrued interest per $100</dt>
+        <dd title={`$${mark.accrued_per_100}`}>{formatUsd(mark.accrued_per_100)}</dd>
+      </div>
+      {mark.observed_on && (
+        <div>
+          <dt className="text-muted-foreground">{monthly ? "Treasury HQM" : "Treasury CMT"}</dt>
+          <dd>
+            <time dateTime={mark.observed_on}>{formatBondDate(mark.observed_on, monthly)}</time>
+          </dd>
+        </div>
+      )}
+    </>
+  );
+}
+
+function BondPayments({
+  pending,
+  issueName,
+}: {
+  pending: readonly PendingBondCash[];
+  issueName?: string;
+}) {
+  return (
+    <dl
+      aria-label={issueName ? `Pending payments for ${issueName}` : undefined}
+      className="flex flex-col gap-2 text-sm tabular-nums"
+    >
+      {pending.map((payment) => (
+        <div
+          key={`${payment.issue_key}/${payment.kind}/${payment.effective_on}`}
+          className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1"
+        >
+          <dt className="min-w-0 wrap-anywhere text-muted-foreground">
+            {!issueName && (
+              <span className="block font-medium text-foreground">{payment.name}</span>
+            )}
+            {payment.kind === "coupon" ? "Coupon due " : "Principal due "}
+            <time dateTime={payment.effective_on}>{formatBondDate(payment.effective_on)}</time>
+          </dt>
+          <dd className="min-w-0 font-medium wrap-anywhere">{formatUsd(payment.amount)}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 function compareAmountDescending(first: string | null, second: string | null) {
   const a = stockFixed(first, true);
   const b = stockFixed(second, true);
@@ -183,18 +275,30 @@ function compareAmountDescending(first: string | null, second: string | null) {
 export function PortfolioHoldings({
   target,
   holdings,
+  pendingBondCash = [],
   elapsed,
   freshSeconds,
   staleSeconds,
 }: {
   target: PortfolioTarget;
   holdings: PortfolioHolding[];
+  pendingBondCash?: readonly PendingBondCash[];
   elapsed: number;
   freshSeconds: number;
   staleSeconds: number;
 }) {
   const [filter, setFilter] = useState("all");
   const [sort, setSort] = useState("value");
+  const paymentsByIssue = new Map<string, PendingBondCash[]>();
+  const detachedPayments: PendingBondCash[] = [];
+  for (const holding of holdings) {
+    if (holding.issue_key) paymentsByIssue.set(holding.issue_key, []);
+  }
+  for (const payment of pendingBondCash) {
+    const payments = paymentsByIssue.get(payment.issue_key);
+    if (payments) payments.push(payment);
+    else detachedPayments.push(payment);
+  }
   const results = holdings
     .filter((holding) => filter === "all" || holding.asset_class === filter)
     .sort((a, b) => {
@@ -229,6 +333,9 @@ export function PortfolioHoldings({
               <option value="all">All assets</option>
               <option value="stock">Stocks</option>
               <option value="crypto">Crypto</option>
+              {(paymentsByIssue.size > 0 || filter === "bond") && (
+                <option value="bond">Bonds</option>
+              )}
             </select>
             <select
               aria-label="Sort holdings"
@@ -256,97 +363,132 @@ export function PortfolioHoldings({
         </p>
       ) : (
         <ul aria-label="Holdings" className="portfolio-holding-grid">
-          {results.map((h) => (
-            <li
-              key={h.coin_id}
-              className="flex min-w-0 flex-col gap-3 rounded-card border border-border bg-card p-4"
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                <span
-                  aria-hidden="true"
-                  className="grid size-10 shrink-0 place-items-center rounded-control bg-muted font-semibold"
-                >
-                  {h.asset_class === "crypto" && h.symbol === "BTC" ? "₿" : h.symbol[0]}
-                </span>
-                <div className="min-w-0">
-                  <h3 className="font-semibold wrap-anywhere">{h.symbol}</h3>
-                  <p className="text-sm wrap-anywhere text-muted-foreground">
-                    {h.symbol !== h.name && (
+          {results.map((h) => {
+            const isBond = h.asset_class === "bond";
+            const name = isBond ? h.name : h.symbol;
+            const payments = h.issue_key ? paymentsByIssue.get(h.issue_key) : undefined;
+            return (
+              <li
+                key={h.coin_id}
+                className="flex min-w-0 flex-col gap-3 rounded-card border border-border bg-card p-4"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className="grid size-10 shrink-0 place-items-center rounded-control bg-muted font-semibold"
+                  >
+                    {h.asset_class === "crypto" && h.symbol === "BTC" ? "₿" : h.symbol[0]}
+                  </span>
+                  <div className="min-w-0">
+                    <h3 className="font-semibold wrap-anywhere">{name}</h3>
+                    <p className="text-sm wrap-anywhere text-muted-foreground">
+                      {!isBond && h.symbol !== h.name && (
+                        <>
+                          <span>{h.name}</span>
+                          {" · "}
+                        </>
+                      )}
+                      {isBond ? "Bond" : h.asset_class === "stock" ? "Stock" : "Crypto"}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                  <p className="text-2xl leading-tight font-semibold tracking-tight wrap-anywhere tabular-nums">
+                    <span className="sr-only">Current value: </span>
+                    <span>
+                      {h.current_value === null ? "Unavailable" : formatUsd(h.current_value)}
+                    </span>
+                  </p>
+                  {(!isBond || h.unrealized_pl !== null) && (
+                    <p className="text-sm wrap-anywhere tabular-nums">
+                      <span className="sr-only">Gain/loss: </span>
+                      <Return holding={h} />
+                    </p>
+                  )}
+                </div>
+                <HoldingStatus
+                  holding={h}
+                  elapsed={elapsed}
+                  freshSeconds={freshSeconds}
+                  staleSeconds={staleSeconds}
+                />
+                <div className="mt-auto flex flex-wrap items-end justify-between gap-3 border-t border-border pt-3">
+                  <p className="min-w-0 text-sm wrap-anywhere text-muted-foreground tabular-nums">
+                    {isBond ? (
+                      `${formatBondFace(h.quantity)} face · Cost ${formatUsd(h.cost_basis)}`
+                    ) : (
                       <>
-                        <span>{h.name}</span>
-                        {" · "}
+                        <span className="sr-only">Quantity: </span>
+                        {h.stock_mark && !h.stock_mark.units_safe
+                          ? "Quantity unavailable"
+                          : `${h.asset_class === "stock" ? h.quantity.split(".")[0] : formatQuantity(h.quantity)} ${h.symbol}`}
                       </>
                     )}
-                    {h.asset_class === "stock" ? "Stock" : "Crypto"}
                   </p>
+                  <Trade holding={h} target={target} />
                 </div>
-              </div>
-              <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-                <p className="text-2xl leading-tight font-semibold tracking-tight wrap-anywhere tabular-nums">
-                  <span className="sr-only">Current value: </span>
-                  <span>
-                    {h.current_value === null ? "Unavailable" : formatUsd(h.current_value)}
-                  </span>
-                </p>
-                <p className="text-sm wrap-anywhere tabular-nums">
-                  <span className="sr-only">Gain/loss: </span>
-                  <Return holding={h} />
-                </p>
-              </div>
-              <HoldingStatus
-                holding={h}
-                elapsed={elapsed}
-                freshSeconds={freshSeconds}
-                staleSeconds={staleSeconds}
-              />
-              <div className="mt-auto flex flex-wrap items-end justify-between gap-3 border-t border-border pt-3">
-                <p className="min-w-0 text-sm wrap-anywhere text-muted-foreground tabular-nums">
-                  <span className="sr-only">Quantity: </span>
-                  {h.stock_mark && !h.stock_mark.units_safe
-                    ? "Quantity unavailable"
-                    : `${h.asset_class === "stock" ? h.quantity.split(".")[0] : formatQuantity(h.quantity)} ${h.symbol}`}
-                </p>
-                <Trade holding={h} target={target} />
-              </div>
-              <details className="group">
-                <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 text-sm text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
-                  <ChevronDown aria-hidden="true" className="size-4 group-open:rotate-180" />
-                  Cost and price<span className="sr-only"> for {h.symbol}</span>
-                </summary>
-                <dl className="grid grid-cols-2 gap-3 pt-2 text-sm wrap-anywhere tabular-nums">
-                  <div>
-                    <dt className="text-muted-foreground">Average cost</dt>
-                    <dd>
-                      {h.average_cost === null ? "Unavailable" : formatUnitPrice(h.average_cost)}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-muted-foreground">Cost basis</dt>
-                    <dd>{formatUsd(h.cost_basis)}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-muted-foreground">Price used</dt>
-                    <dd>{h.mid === null ? "Unavailable" : formatUnitPrice(h.mid)}</dd>
-                    {h.mid !== null &&
-                      h.as_of &&
-                      h.stock_mark?.mark_mode !== "closed" &&
-                      h.stock_mark?.mark_mode !== "halted" && (
-                        <dd className="text-muted-foreground">
-                          <time dateTime={h.as_of}>{fullLocalTimestamp(h.as_of)}</time>
-                        </dd>
+                {!!payments?.length && <BondPayments pending={payments} issueName={h.name} />}
+                {(!isBond || h.bond_mark?.state === "modeled") && (
+                  <details className="group">
+                    <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 text-sm text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+                      <ChevronDown aria-hidden="true" className="size-4 group-open:rotate-180" />
+                      Cost and price<span className="sr-only"> for {name}</span>
+                    </summary>
+                    <dl className="grid grid-cols-2 gap-3 pt-2 text-sm wrap-anywhere tabular-nums">
+                      {isBond ? (
+                        <BondPriceDetails mark={h.bond_mark} />
+                      ) : (
+                        <>
+                          <div>
+                            <dt className="text-muted-foreground">Average cost</dt>
+                            <dd>
+                              {h.average_cost === null
+                                ? "Unavailable"
+                                : formatUnitPrice(h.average_cost)}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-muted-foreground">Cost basis</dt>
+                            <dd>{formatUsd(h.cost_basis)}</dd>
+                          </div>
+                          <div>
+                            <dt className="text-muted-foreground">Price used</dt>
+                            <dd>{h.mid === null ? "Unavailable" : formatUnitPrice(h.mid)}</dd>
+                            {h.mid !== null &&
+                              h.as_of &&
+                              h.stock_mark?.mark_mode !== "closed" &&
+                              h.stock_mark?.mark_mode !== "halted" && (
+                                <dd className="text-muted-foreground">
+                                  <time dateTime={h.as_of}>{fullLocalTimestamp(h.as_of)}</time>
+                                </dd>
+                              )}
+                          </div>
+                        </>
                       )}
-                  </div>
-                  <div>
-                    <dt className="text-muted-foreground">Allocation</dt>
-                    <dd>
-                      {h.allocation_percent === null ? "Unavailable" : `${h.allocation_percent}%`}
-                    </dd>
-                  </div>
-                </dl>
-              </details>
-            </li>
-          ))}
+                      <div>
+                        <dt className="text-muted-foreground">Allocation</dt>
+                        <dd>
+                          {h.allocation_percent === null
+                            ? "Unavailable"
+                            : `${h.allocation_percent}%`}
+                        </dd>
+                      </div>
+                    </dl>
+                  </details>
+                )}
+              </li>
+            );
+          })}
         </ul>
+      )}
+      {detachedPayments.length > 0 && (
+        <section
+          aria-label="Pending bond cash"
+          className="flex min-w-0 flex-col gap-2 rounded-card border border-border bg-card p-4"
+        >
+          <h3 className="font-medium">Pending bond cash</h3>
+          <BondPayments pending={detachedPayments} />
+        </section>
       )}
     </section>
   );

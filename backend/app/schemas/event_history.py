@@ -4,8 +4,13 @@ import re
 from datetime import date, datetime
 from decimal import Decimal, localcontext
 from typing import Annotated, Literal, Self
+from zoneinfo import ZoneInfo
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+
+from app.services.bond_qualification import PriceModel
+
+_NEW_YORK = ZoneInfo("America/New_York")
 
 
 def _fixed(value: str) -> str:
@@ -60,6 +65,7 @@ NonnegativeCash = Annotated[Cash, AfterValidator(_nonnegative)]
 Shares = Annotated[Nonnegative, AfterValidator(_whole)]
 Instant = Annotated[str, AfterValidator(_instant)]
 CalendarDate = Annotated[str, AfterValidator(_date)]
+BondPriceValue = Annotated[str, Field(pattern=r"^(?:0|[1-9][0-9]{0,13})(?:\.[0-9]{1,100})?$")]
 
 
 class WireModel(BaseModel):
@@ -69,6 +75,15 @@ class WireModel(BaseModel):
 class EventHistoryFilters(WireModel):
     activity: Literal["all", "buy", "sell", "dividend", "split"] = "all"
     asset: Literal["all", "stock", "crypto"] = "all"
+
+    @property
+    def filtered(self) -> bool:
+        return (self.activity, self.asset) != ("all", "all")
+
+
+class BondEventHistoryFilters(WireModel):
+    activity: Literal["all", "buy", "sell", "dividend", "split", "coupon", "principal"] = "all"
+    asset: Literal["all", "stock", "crypto", "bond"] = "all"
 
     @property
     def filtered(self) -> bool:
@@ -260,8 +275,102 @@ class EventDividendCorrection(EventBase):
         return self
 
 
+class EventBondBase(EventBase):
+    asset_type: Literal["bond"]
+    issue_key: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
+    effective_on: CalendarDate
+    face: Shares
+
+    @model_validator(mode="after")
+    def bond_facts(self) -> Self:
+        local_date = datetime.fromisoformat(self.recorded_at).astimezone(_NEW_YORK).date()
+        if Decimal(self.face) <= 0 or self.effective_on > local_date.isoformat():
+            raise ValueError("Invalid bond face or effective date")
+        return self
+
+
+class EventBondPrice(WireModel):
+    price_kind: Literal["modeled"]
+    model_version: PriceModel
+    clean_per_100: BondPriceValue
+    accrued_per_100: BondPriceValue
+    dirty_per_100: BondPriceValue
+    source_id: Annotated[str, Field(max_length=512), AfterValidator(_name)]
+    source_version: Annotated[str, Field(max_length=512), AfterValidator(_name)]
+    observed_on: CalendarDate
+
+    @model_validator(mode="after")
+    def locked_amounts(self) -> Self:
+        with localcontext(prec=128):
+            clean = Decimal(self.clean_per_100)
+            accrued = Decimal(self.accrued_per_100)
+            dirty = Decimal(self.dirty_per_100)
+            if clean <= 0 or dirty <= 0 or abs(dirty - clean - accrued) >= Decimal("1e-48"):
+                raise ValueError("Invalid locked bond price")
+        return self
+
+
+class EventBondTrade(EventBondBase):
+    kind: Literal["bond_trade"]
+    side: Literal["buy", "sell"]
+    filled_at: Instant
+    price: EventBondPrice
+
+    @model_validator(mode="after")
+    def fill_facts(self) -> Self:
+        fill_date = datetime.fromisoformat(self.filled_at).astimezone(_NEW_YORK).date().isoformat()
+        if (
+            self.filled_at > self.recorded_at
+            or self.effective_on != fill_date
+            or self.price.observed_on > self.effective_on
+        ):
+            raise ValueError("Invalid bond fill dates")
+        with localcontext(prec=128):
+            total = (Decimal(self.face) * Decimal(self.price.dirty_per_100) / 100).quantize(
+                Decimal(".01"), rounding="ROUND_HALF_EVEN"
+            )
+        cash = Decimal(self.cash_delta)
+        if total <= 0 or cash != (-total if self.side == "buy" else total):
+            raise ValueError("Invalid bond fill cash")
+        return self
+
+
+class EventBondCoupon(EventBondBase):
+    kind: Literal["coupon"]
+    coupon_percent: BondPriceValue
+
+    @model_validator(mode="after")
+    def coupon_facts(self) -> Self:
+        percent = Decimal(self.coupon_percent)
+        with localcontext(prec=128):
+            amount = (Decimal(self.face) * percent * Decimal(".005")).quantize(
+                Decimal(".01"), rounding="ROUND_HALF_EVEN"
+            )
+        if not 0 < percent < 100 or amount <= 0 or Decimal(self.cash_delta) != amount:
+            raise ValueError("Invalid coupon cash")
+        return self
+
+
+class EventBondPrincipal(EventBondBase):
+    kind: Literal["principal"]
+    retired_cost_basis: NonnegativeCash
+
+    @model_validator(mode="after")
+    def principal_facts(self) -> Self:
+        if Decimal(self.cash_delta) != Decimal(self.face):
+            raise ValueError("Invalid principal cash")
+        return self
+
+
 EventHistoryItem = Annotated[
-    EventTrade | EventDividend | EventSplit | EventDividendCorrection, Field(discriminator="kind")
+    EventTrade
+    | EventDividend
+    | EventSplit
+    | EventDividendCorrection
+    | EventBondTrade
+    | EventBondCoupon
+    | EventBondPrincipal,
+    Field(discriminator="kind"),
 ]
 
 

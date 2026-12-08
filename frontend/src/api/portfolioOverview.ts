@@ -1,7 +1,7 @@
 import { apiFetch } from "./client";
-import { isPortfolio, type Portfolio } from "./portfolio";
+import { isPortfolio, oldestPortfolioMark, type Portfolio } from "./portfolio";
 import { parsePortfolioMetadata } from "./portfolioManagement";
-import { stockExact, stockRecord } from "./stockTrades";
+import { stockRecord } from "./stockTrades";
 import { stockInstant } from "./stocks";
 
 export type PortfolioOverview = Omit<Portfolio, "portfolio_id"> & {
@@ -17,36 +17,21 @@ export function parsePortfolioOverview(value: unknown): readonly PortfolioOvervi
   let previous = 0n;
   let valuedAt: bigint | undefined;
   const result = value.map((entry: unknown) => {
-    if (
-      !stockRecord(entry) ||
-      !stockExact(
-        entry,
-        "id name description cash starting_cash total_value total_pl total_pl_percent cash_allocation_percent valuation_complete known_value unvalued_holding_count class_values class_allocation_percent valued_at prices_as_of fresh_seconds stale_seconds holdings",
-      )
-    )
-      return invalid();
+    if (!stockRecord(entry) || Object.hasOwn(entry, "portfolio_id")) return invalid();
     const { id, description, ...statement } = entry;
     try {
       parsePortfolioMetadata({ id, name: entry.name, description });
     } catch {
       return invalid();
     }
-    // The exact-key check precedes adaptation: callers cannot inject/override a
-    // second root. All financial/holding/mark guards remain the detail parser's.
+    // Both statement shapes use the detail parser's exact-key and financial checks.
     const detail = { ...statement, portfolio_id: id };
     if (!isPortfolio(detail) || BigInt(detail.portfolio_id) <= previous) return invalid();
     previous = BigInt(detail.portfolio_id);
     const instant = stockInstant(detail.valued_at);
     if (valuedAt !== undefined && instant !== valuedAt) return invalid();
     valuedAt = instant;
-    let oldest: string | null = null;
-    for (const holding of detail.holdings) {
-      if (
-        holding.as_of !== null &&
-        (oldest === null || stockInstant(holding.as_of) < stockInstant(oldest))
-      )
-        oldest = holding.as_of;
-    }
+    const oldest = oldestPortfolioMark(detail.holdings);
     if (
       (oldest === null) !== (detail.prices_as_of === null) ||
       (oldest !== null &&

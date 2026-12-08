@@ -46,6 +46,8 @@ vi.mock("@/pages/HistoryPage", () => ({ default: () => <FinancialProbe page="His
 vi.mock("@/pages/TradePage", () => ({ default: () => <FinancialProbe page="Crypto" /> }));
 vi.mock("@/pages/StockTradePage", () => ({ default: () => <FinancialProbe page="Stock" /> }));
 
+vi.mock("@/pages/BondTradePage", () => ({ default: () => <FinancialProbe page="Bond" /> }));
+
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const unauthorized = () =>
   json({ detail: { code: "not_authenticated", message: "Unavailable" } }, 401);
@@ -1153,3 +1155,17 @@ it.each(["route", "owner"])(
     expect(fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
   },
 );
+
+it("passes an explicit owned portfolio to the bond route and keeps the issue on switch", async () => {
+  api({ metadata: () => json([first, second]) });
+  const { user } = setup("/portfolios/2/trade/bonds/northern-trust-note");
+  expect(await screen.findByRole("heading", { name: "Bond" })).toBeVisible();
+  expect(screen.getByText("Private alice@example.test root 2")).toBeVisible();
+  const chooser = screen.getByRole("combobox");
+  await user.selectOptions(chooser, "1");
+  expect(await screen.findByText("Private alice@example.test root 1")).toBeVisible();
+  expect(probes.mounted).toHaveBeenLastCalledWith(
+    "/portfolios/1/trade/bonds/northern-trust-note",
+    expect.objectContaining({ portfolioId: "1" }),
+  );
+});

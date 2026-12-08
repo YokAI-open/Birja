@@ -30,6 +30,7 @@ FIXED_FILES = {
     'deploy/tests/dividend-execution-fixture.py': '74c3fda06e53b141cfcecfa92b082419d208fd95',
 }
 FIXED_RELEASES = {
+    "portfolio0029": ("c558d7d4deb2e13d005013033c6ae74d3ddffe4e", "840cbc2837ca25eb225205569da3e940f9c90e083bd1c5104324ad34c67569c4"),
     "portfolio0028": ("ad67c345da074258e3907082331c44721bece68a", "c98456565ef32d2f74170973232418223050791bed1e4f3e6e8c5c55f12686b2"),
     "portfolio0027": ("0c26810fb0bcb15323705a38aae63b531d69b992", "c97958efd402c26a4e81452bda8019c066d977625ff12e5507dcf1d1fa3f9daf"),
     "portfolio0020": ("9527e358bc6953cec7580043703324db194ba396", "2ecec604674c7b18ef864b32883b9a6f67d42f9a3080b949b6e126dd47810291"),
@@ -66,6 +67,13 @@ PORTFOLIO0028 = {
     "app_tree": "0ea5fbd61d6a6efe81cf6e4f389605e87d08ca60",
     "alembic_tree": "227c0f419906bea1aef7810af8cad44e7cfac8c6",
 }
+PORTFOLIO0029 = {
+    "revision": "0029", "payload_version": 9,
+    "commit": FIXED_RELEASES["portfolio0029"][0],
+    "archive_sha256": FIXED_RELEASES["portfolio0029"][1],
+    "app_tree": "40945d8611bda2ca3fb2a1097e21cd4b14d8e456",
+    "alembic_tree": "6adf5f15afc817e08aeeca08034ba70c1d631ad7",
+}
 CATALOG_FINANCE = {
     "revision": "0026", "payload_version": 6, "profile": "deploy-recovery-v7",
 }
@@ -81,6 +89,8 @@ def profile_for(revision):
         return dict(MATRIX["current"])
     if revision == "0026":
         return dict(CATALOG_FINANCE)
+    if revision == "0031":
+        return {"revision": "0031", "payload_version": 10, "profile": "deploy-recovery-v11"}
     if revision == "0029":
         return {"revision": "0029", "payload_version": 9, "profile": "deploy-recovery-v10"}
     if revision == "0028":
@@ -106,6 +116,7 @@ def validate_matrix(matrix=MATRIX):
             or matrix.get("portfolio0020") != PORTFOLIO0020
             or matrix.get("portfolio0027") != PORTFOLIO0027
             or matrix.get("portfolio0028") != PORTFOLIO0028
+            or matrix.get("portfolio0029") != PORTFOLIO0029
             or retained["commit"] != FIXED_COMMIT or retained["app_tree"] != FIXED_APP
             or retained["alembic_tree"] != FIXED_ALEMBIC
             or retained['files'] != FIXED_FILES):
@@ -113,7 +124,7 @@ def validate_matrix(matrix=MATRIX):
     if any((matrix[lane]["commit"], matrix[lane]["archive_sha256"]) != identity
            for lane, identity in FIXED_RELEASES.items()):
         raise ValueError("immutable source release substituted")
-    for profile in (PORTFOLIO0017, PORTFOLIO0020, PORTFOLIO0027, PORTFOLIO0028):
+    for profile in (PORTFOLIO0017, PORTFOLIO0020, PORTFOLIO0027, PORTFOLIO0028, PORTFOLIO0029):
         for key, path in (("app_tree", "backend/app"), ("alembic_tree", "backend/alembic")):
             if git("rev-parse", profile["commit"] + ":" + path).decode().strip() != profile[key]:
                 raise ValueError("retained complete tree substitution")
@@ -145,12 +156,14 @@ def source_archive(lane="retained", *, archive=None, archive_sha=None):
     return data
 
 
-def archive_payloads(*, include_0027=False, include_0028=False):
+def archive_payloads(*, include_0027=False, include_0028=False, include_0029=False):
     lanes = ("retained", "legacy0008", "legacy0007", "portfolio0017", "portfolio0020")
     if include_0027:
         lanes += ("portfolio0027",)
     if include_0028:
         lanes += ("portfolio0028",)
+    if include_0029:
+        lanes += ("portfolio0029",)
     return {"sources/" + lane + ".tar": source_archive(lane) for lane in lanes}
 
 

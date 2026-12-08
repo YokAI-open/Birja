@@ -7,15 +7,21 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 root = Path(sys.argv[1]).resolve()
 project = os.environ.get("BIRJA_TEST_PROJECT", "birja-test")
-if not re.fullmatch(r"birja-(?:test|p14-15(?:-[a-z0-9]+)?|p14-16-preflight|p15-01-preflight)", project):
+dynamic = re.fullmatch(r"birja-dividend-recovery-phase31-preflight-[a-f0-9]{16}", project) is not None
+if not re.fullmatch(
+    r"birja-(?:test|p14-15(?:-[a-z0-9]+)?|p14-16-preflight|p15-01-preflight|dividend-recovery-phase31-preflight-[a-f0-9]{16})",
+    project,
+):
     raise ValueError("explicit owned or authenticated campaign test project required")
-compose = ["docker", "compose", "--env-file", "/dev/null", "-p", project,
-           "-f", str(root / "docker-compose.test.yml")]
+config_file = root / "docker-compose.test.yml"
+compose_base = ["docker", "compose", "--env-file", "/dev/null", "-p", project]
+compose = compose_base + ["-f", str(config_file)]
 datastores = ["bash", "deploy/datastores/build.sh"]
 env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG") if key in os.environ}
 env.update(ENV="test", PRICE_SOURCE="fake", EMAIL_BACKEND="console",
@@ -29,6 +35,35 @@ def output(argv):
     return subprocess.check_output(argv, cwd=root, env=env, text=True, timeout=30)
 
 
+def loopback_manifest(directory):
+    settings = json.loads(output(compose + ["config", "--format", "json"]))
+    images = dict(line.split() for line in output(datastores + ["--verify"]).splitlines())
+    expected = {"postgres": 5432, "redis": 6379}
+    assert set(settings["services"]) == set(expected)
+    settings.pop("name", None)
+    settings["networks"] = {"default": {}}
+    for service, port in expected.items():
+        service_config = settings["services"][service]
+        assert re.fullmatch(r"sha256:[a-f0-9]{64}", images[service])
+        service_config["image"] = images[service]
+        service_config.pop("build", None)
+        published, = service_config["ports"]
+        assert (published["host_ip"], published["target"], published["protocol"]) == ("127.0.0.1", port, "tcp")
+        published["published"] = "0"
+    path = Path(directory) / "dividend-replay-compose.json"
+    path.write_text(json.dumps(settings))
+    path.chmod(0o600)
+    return path
+
+
+manifest = None
+if dynamic:
+    manifest = tempfile.TemporaryDirectory(prefix="birja-backup-test-phase31-db-config-", dir="/tmp")
+    config_file = loopback_manifest(manifest.name)
+    compose = compose_base + ["-f", str(config_file)]
+    env.update(BIRJA_DIVIDEND_TEST_PROJECT=project, BIRJA_DIVIDEND_TEST_COMPOSE=str(config_file))
+
+
 def validate_stack(identities, image_ids):
     expected = json.loads(output(compose + ["config", "--format", "json"]))["services"]
     assert set(expected) == {"postgres", "redis"}
@@ -39,8 +74,8 @@ def validate_stack(identities, image_ids):
         labels = row["Config"]["Labels"]
         service = labels.get("com.docker.compose.service")
         assert labels.get("com.docker.compose.project") == project
-        assert labels.get("com.docker.compose.project.working_dir") == str(root)
-        assert labels.get("com.docker.compose.project.config_files") == str(root / "docker-compose.test.yml")
+        assert labels.get("com.docker.compose.project.working_dir") == str(config_file.parent)
+        assert labels.get("com.docker.compose.project.config_files") == str(config_file)
         assert service in expected and service not in seen
         seen.add(service)
         assert row["State"]["Status"] == "running"
@@ -48,10 +83,24 @@ def validate_stack(identities, image_ids):
         image = expected[service]["image"]
         assert row["Config"]["Image"] == image
         assert row["Image"] == image_ids[service], "Refuse a different datastore image"
-        ports = {str(port["target"]) + "/" + port["protocol"]:
-                 [{"HostIp": port["host_ip"], "HostPort": str(port["published"])}]
-                 for port in expected[service]["ports"]}
-        assert row["NetworkSettings"]["Ports"] == ports
+        ports = row["NetworkSettings"]["Ports"]
+        if dynamic:
+            port, = expected[service]["ports"]
+            socket = f"{port['target']}/{port['protocol']}"
+            assert set(ports) == {socket}
+            actual, = ports[socket]
+            assert actual["HostIp"] == "127.0.0.1" and 1024 <= int(actual["HostPort"]) <= 65535
+            variable, address = (
+                ("DATABASE_URL", "postgresql+asyncpg://birja_test:test@127.0.0.1:" + actual["HostPort"] + "/birja_test")
+                if service == "postgres" else
+                ("REDIS_URL", "redis://:test@127.0.0.1:" + actual["HostPort"] + "/0")
+            )
+            env[variable] = address
+            env["TEST_" + variable] = address
+        else:
+            assert ports == {str(port["target"]) + "/" + port["protocol"]:
+                             [{"HostIp": port["host_ip"], "HostPort": str(port["published"])}]
+                             for port in expected[service]["ports"]}
         assert set(row["NetworkSettings"]["Networks"]) == {project + "_default"}
     assert seen == set(expected)
 
@@ -62,6 +111,8 @@ existing = output(compose + ["ps", "--all", "-q"]).splitlines()
 started = time.monotonic()
 status = 1
 owns_stack = not existing
+if dynamic and not owns_stack:
+    raise ValueError("refuse a pre-existing dynamic Phase 31 stack")
 if owns_stack:
     for kind in ("network", "volume"):
         if output(["docker", kind, "ls", "-q", "--filter",
@@ -98,5 +149,7 @@ finally:
         cleanup = subprocess.run(compose + ["down", "-v"], cwd=root, env=env, timeout=120)
         if status == 0 and cleanup.returncode:
             status = cleanup.returncode
+    if manifest is not None:
+        manifest.cleanup()
 sys.exit(status)
 PY

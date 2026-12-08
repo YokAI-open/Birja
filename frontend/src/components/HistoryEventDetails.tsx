@@ -28,21 +28,28 @@ export function HistoryEventTime({ value }: { value: string }) {
 }
 
 export function HistoryEventTitle({ item }: { item: EventHistoryItem }) {
-  const title =
-    item.kind === "trade"
-      ? item.side === "buy"
-        ? "Buy"
-        : "Sell"
-      : item.kind === "dividend"
-        ? "Dividend"
-        : item.kind === "split"
-          ? "Forward split"
-          : item.outcome.startsWith("held_")
-            ? "Dividend correction held"
-            : item.outcome === "verified_no_change"
-              ? "Dividend correction — no cash adjustment"
-              : "Dividend correction";
-  return <span className="font-medium">{title}</span>;
+  return <span className="font-medium">{eventTitle(item)}</span>;
+}
+
+function eventTitle(item: EventHistoryItem): string {
+  switch (item.kind) {
+    case "trade":
+      return item.side === "buy" ? "Buy" : "Sell";
+    case "bond_trade":
+      return item.side === "buy" ? "Bought" : "Sold";
+    case "dividend":
+      return "Dividend";
+    case "split":
+      return "Forward split";
+    case "coupon":
+      return "Coupon";
+    case "principal":
+      return "Principal repayment";
+    case "dividend_correction":
+      if (item.outcome.startsWith("held_")) return "Dividend correction held";
+      if (item.outcome === "verified_no_change") return "Dividend correction — no cash adjustment";
+      return "Dividend correction";
+  }
 }
 
 export function HistoryEventCash({ item }: { item: EventHistoryItem }) {
@@ -69,9 +76,7 @@ function Detail({ label, children }: { label: string; children: ReactNode }) {
 }
 
 function Terms({ terms }: { terms: DividendTerms }) {
-  const rate = terms.rate.includes(".")
-    ? terms.rate.replace(/0+$/, "").replace(/\.$/, "")
-    : terms.rate;
+  const rate = compactDecimal(terms.rate);
   return (
     <>
       <Detail label="Eligible shares at cutoff">{formatQuantity(terms.eligible_quantity)}</Detail>
@@ -82,6 +87,31 @@ function Terms({ terms }: { terms: DividendTerms }) {
       <Detail label="Ex-dividend date">{terms.ex_date ?? "Not provided"}</Detail>
       <Detail label="Record date">{terms.record_date ?? "Not provided"}</Detail>
       <Detail label="Payable date (New York calendar date)">{terms.payable_date}</Detail>
+    </>
+  );
+}
+
+function compactDecimal(value: string) {
+  return value.includes(".") ? value.replace(/0+$/, "").replace(/\.$/, "") : value;
+}
+
+function BondDetails({ item }: { item: Extract<EventHistoryItem, { asset_type: "bond" }> }) {
+  return (
+    <>
+      <Detail label="Face value">{formatUsd(item.face)}</Detail>
+      {item.kind === "coupon" && (
+        <Detail label="Annual coupon rate">{compactDecimal(item.coupon_percent)}%</Detail>
+      )}
+      {item.kind === "principal" && (
+        <Detail label="Cost basis retired">{formatUsd(item.retired_cost_basis)}</Detail>
+      )}
+      {item.kind === "bond_trade" && (
+        <Detail label="Model price per $100 face">
+          <span title={`${item.price.dirty_per_100} USD per $100 face`}>
+            {formatUsd(item.price.dirty_per_100)}
+          </span>
+        </Detail>
+      )}
     </>
   );
 }
@@ -131,7 +161,9 @@ function OwnedEventDetails({
   return (
     <div className="flex min-w-0 flex-col gap-4 text-[13px] leading-[18px]">
       <dl className="grid min-w-0 gap-x-6 gap-y-3 sm:grid-cols-2">
-        {item.kind === "trade" ? (
+        {item.asset_type === "bond" ? (
+          <BondDetails item={item} />
+        ) : item.kind === "trade" ? (
           <>
             <Detail label={item.asset_type === "stock" ? "Shares" : "Quantity"}>
               {formatQuantity(item.quantity)}

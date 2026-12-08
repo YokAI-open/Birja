@@ -154,7 +154,9 @@ async def test_shared_stock_proof_is_original_to_each_root(stock_books, settings
             )
     finally:
         event.remove(engine, "before_cursor_execute", capture)
-    assert len(queries) == 2
+    assert len(queries) == 3
+    assert queries[0] == "SELECT version_num FROM public.alembic_version"
+    assert "accounts.cash" in queries[1] and "accounts.cash" not in queries[2]
     assert len(extra) == count - 2
     assert all(p.known_value == 1010 and p.total_value is None for p in extra)
     assert p.total_value == 998 and p.valuation_complete

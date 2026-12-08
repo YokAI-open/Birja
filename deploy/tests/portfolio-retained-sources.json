@@ -50,6 +50,14 @@
     "app_tree": "6f4fca6bb9f5915b783c71132db15a5b89c1e485",
     "alembic_tree": "856cca12c640b84be757ca7d6979c996bd97fb15"
   },
+  "portfolio0029": {
+    "revision": "0029",
+    "payload_version": 9,
+    "commit": "c558d7d4deb2e13d005013033c6ae74d3ddffe4e",
+    "archive_sha256": "840cbc2837ca25eb225205569da3e940f9c90e083bd1c5104324ad34c67569c4",
+    "app_tree": "40945d8611bda2ca3fb2a1097e21cd4b14d8e456",
+    "alembic_tree": "6adf5f15afc817e08aeeca08034ba70c1d631ad7"
+  },
   "portfolio0028": {
     "revision": "0028",
     "payload_version": 8,

@@ -111,6 +111,10 @@ async function signIn(page: Page, email: string) {
   await button(page, "Sign in").click();
   await expect(page.getByRole("heading", { name: "Markets", exact: true })).toBeVisible();
 }
+async function signOut(page: Page) {
+  await button(page, "Sign out").click();
+  await expect(page.getByLabel("Email", { exact: true })).toBeVisible();
+}
 async function cryptoBuy(page: Page, id: string, amount = "100") {
   await page.goto(`/portfolios/${id}/trade/BTC`);
   await page.getByLabel("Amount", { exact: true }).fill(amount);
@@ -650,7 +654,7 @@ test("Phase13 zero-book returning identity gets no implicit grant and closed nam
   const before = fixture("economic", email);
   await overview(page);
   await expect(page.getByRole("heading", { name: "No portfolios yet", exact: true })).toBeVisible();
-  await button(page, "Sign out").click();
+  await signOut(page);
   await signIn(page, email);
   expect(await list(page)).toEqual([]);
   expect(fixture("economic", email)).toEqual(before);
@@ -863,7 +867,7 @@ test("Phase13 renewal and logout cannot replay private unresolved creation into 
   await openCreate(page, "Owner private unresolved");
   await submitCreate(page);
   await expect(button(page, "Retry creation")).toBeVisible();
-  await button(page, "Sign out").click();
+  await signOut(page);
   await signInNewUser(page);
   await overview(page);
   await expect(button(page, "Review original creation")).toHaveCount(0);
@@ -1041,7 +1045,9 @@ test("Phase13 failed refresh suppresses expired stock proof while cash sibling r
   await page.clock.fastForward(Math.max(1, Date.parse(mark.valid_until) - Date.now() + 2000));
   const expired = openCard(page, "Expiring stock evidence");
   await expect(expired).toHaveAttribute("href", `/portfolios/${a.id}`);
-  await expect(expired.getByText("Value unavailable — refresh required")).toBeVisible();
+  await expect(
+    expired.getByText(`Known value: ${formatUsd(value.cash)} — incomplete`),
+  ).toBeVisible();
   await expect(expired.getByText("Return unavailable", { exact: true })).toBeVisible();
   await expect(expired.getByText("1 holding cannot be valued.", { exact: true })).toBeVisible();
   await expect(expired.getByText(`${formatUsd(value.cash)} cash`, { exact: true })).toBeVisible();

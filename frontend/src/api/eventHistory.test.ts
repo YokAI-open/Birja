@@ -151,6 +151,118 @@ it("accepts a successful empty result for a single selected filter", async () =>
     expect.any(Object),
   );
 });
+
+const bondFacts = {
+  asset_type: "bond",
+  issue_key: "corporate-us665859ay02",
+  symbol: "US665859AY02",
+  name: "Northern Trust 4.150% 2030",
+  face: "2000",
+  effective_on: "2030-11-19",
+  recorded_at: "2030-11-20T01:03:00.000000Z",
+};
+const bondCoupon = {
+  ...bondFacts,
+  kind: "coupon",
+  id: "coupon:3",
+  cash_delta: "41.50",
+  coupon_percent: "4.150",
+};
+const bondPrincipal = {
+  ...bondFacts,
+  kind: "principal",
+  id: "principal:4",
+  cash_delta: "2000.00",
+  retired_cost_basis: "1918.15",
+};
+const bondBuy = {
+  ...bondFacts,
+  kind: "bond_trade",
+  id: "bond_trade:9007199254740993",
+  side: "buy",
+  effective_on: "2026-11-10",
+  recorded_at: "2026-11-11T00:15:00.000002Z",
+  filled_at: "2026-11-11T00:15:00.000001Z",
+  cash_delta: "-1918.15",
+  price: {
+    price_kind: "modeled",
+    model_version: "corporate_hqm_spot_v1",
+    clean_per_100: "94.90749999999999999999999999999999999999999999999999",
+    accrued_per_100: "1",
+    dirty_per_100: "95.90749999999999999999999999999999999999999999999999",
+    source_id: "treasury_hqm_eom",
+    source_version: "curve-2026-10",
+    observed_on: "2026-10-30",
+  },
+};
+
+it("preserves co-due receipts, New York fill dates and the full precision locked price", () => {
+  const sell = { ...bondBuy, id: "bond_trade:2", side: "sell", cash_delta: "1918.15" };
+  expect(isEventHistoryPage(page([bondPrincipal, bondCoupon, trade, bondBuy, sell]))).toBe(true);
+  expect(isEventHistoryPage(page([bondBuy]), "1", { activity: "buy", asset: "bond" })).toBe(true);
+  expect(isEventHistoryPage(page([sell]), "1", { activity: "sell", asset: "bond" })).toBe(true);
+  expect(isEventHistoryPage(page([bondBuy]), "1", { activity: "sell", asset: "bond" })).toBe(false);
+  expect(isEventHistoryPage(page([bondCoupon]), "1", { activity: "dividend", asset: "all" })).toBe(
+    false,
+  );
+});
+
+it("reconciles an exact half-even tie and the smallest retained price difference", () => {
+  for (const [price, amount] of [
+    ["100.005", "-100.00"],
+    ["100.005" + "0".repeat(96) + "1", "-100.01"],
+  ]) {
+    const fill = {
+      ...bondBuy,
+      face: "100",
+      cash_delta: amount,
+      price: { ...bondBuy.price, clean_per_100: price, accrued_per_100: "0", dirty_per_100: price },
+    };
+    expect(isEventHistoryPage(page([fill]))).toBe(true);
+    expect(isEventHistoryPage(page([{ ...fill, cash_delta: "-100.02" }]))).toBe(false);
+  }
+});
+
+it("rejects malformed or inconsistent bond dates, economics and issue identity", () => {
+  for (const mutated of [
+    { ...bondCoupon, issue_key: "" },
+    { ...bondCoupon, effective_on: "2030-02-31" },
+    { ...bondCoupon, effective_on: "2030-11-20" },
+    { ...bondCoupon, face: "2000.25" },
+    { ...bondCoupon, cash_delta: "41.49" },
+    { ...bondCoupon, coupon_percent: "4.15e0" },
+    { ...bondCoupon, catalog_id: "2" },
+    { ...bondPrincipal, retired_cost_basis: "-1918.15" },
+    { ...bondPrincipal, cash_delta: "-2000.00" },
+    { ...bondBuy, recorded_at: "2026-11-11T00:15:00Z" },
+    { ...bondBuy, effective_on: "2026-11-11" },
+    { ...bondBuy, filled_at: "2026-11-11T00:15:00.000003Z" },
+    { ...bondBuy, cash_delta: "1918.15" },
+    { ...bondBuy, price: { ...bondBuy.price, clean_per_100: 94.9075 } },
+    { ...bondBuy, price: { ...bondBuy.price, dirty_per_100: "95.9076" } },
+    { ...bondBuy, price: { ...bondBuy.price, observed_on: "2026-11-11" } },
+  ]) {
+    expect(isEventHistoryPage(page([mutated])), JSON.stringify(mutated)).toBe(false);
+  }
+});
+
+it("sends a v5 coupon cursor unchanged and accepts an empty incompatible filter", async () => {
+  const filters = { activity: "coupon", asset: "bond" } as const;
+  const cursor = token(
+    JSON.stringify({ ...cursorBody, v: 5, kind_rank: 6, source_id: "3", ...filters }),
+  );
+  const mock = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify(page([bondCoupon]))))
+    .mockResolvedValueOnce(new Response(JSON.stringify(page([]))));
+  vi.stubGlobal("fetch", mock);
+
+  expect(await fetchEventHistory("1", { ...filters, cursor })).toEqual(page([bondCoupon]));
+  expect(mock.mock.calls[0]?.[0]).toBe(
+    `/api/v2/portfolios/1/event-history?cursor=${cursor}&activity=coupon&asset=bond`,
+  );
+  expect(await fetchEventHistory("1", { activity: "coupon", asset: "stock" })).toEqual(page([]));
+});
 it.each([
   "!",
   "a",

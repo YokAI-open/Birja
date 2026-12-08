@@ -17,12 +17,15 @@ if (( $# )); then
   [[ ( $# == 6 || $# == 8 ) && $1 == --lane && $3 == --archive && $5 == --sha256 ]]
   lane=$2 archive=$4 archive_sha=$6
   if (( $# == 8 )); then
-    [[ $7 == --revision && ( $8 == 0028 || $8 == 0029 ) ]]
+    [[ $7 == --revision && ( $8 == 0028 || $8 == 0029 || $8 == 0031 ) ]]
     revision=$8
     if [[ $revision == 0028 ]]; then
       predecessor_revision=0027
-    else
+    elif [[ $revision == 0029 ]]; then
       predecessor_revision=0028
+    else
+      predecessor_revision=0029
+      [[ $lane != cold && $lane != rollback ]]
     fi
     predecessor_binding=portfolio$predecessor_revision
   fi
@@ -38,7 +41,7 @@ if (( $# )); then
       "$archive_dir/$predecessor_binding-image-binding.json")
     [[ $predecessor_image =~ ^sha256:[a-f0-9]{64}$ ]]
   fi
-  if [[ $revision == 0029 && $lane != retained0025 ]]; then
+  if [[ ( $revision == 0029 || $revision == 0031 ) && $lane != retained0025 ]]; then
     read -r postgres_image redis_image < <("$PYTHON" -c '
 import runpy
 images = runpy.run_path("deploy/datastore-bindings.py")["images"]()
@@ -266,12 +269,13 @@ runtime() {
 
 dividend_launch() {
   local mode=$1 database=$2
+  local launch_image=${3:-$current_image} launch_revision=${4:-$revision}
   local plan="$stage/dividend-compose.json" test_project
   test_project="birja-launch-proof-${stage##*.}"
   test_project=${test_project,,}
   # Exercise the production stage/readback functions with an isolated Compose
   # scheduler using the authenticated image and scheduler TLS role.
-  "$PYTHON" - "$plan" "$stage" "$network" "$current_image" "$database" <<'PY'
+  "$PYTHON" - "$plan" "$stage" "$network" "$launch_image" "$database" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -300,13 +304,32 @@ PY
     dc() {
       docker compose --env-file /dev/null -p "$test_project" -f "$plan" "$@"
     }
-    stage_dividend_scheduler
+    if [[ $launch_revision == 0031 ]]; then
+      # The retained deploy shell only acknowledges its original 0029
+      # runtime. Keep that check on the predecessor and inspect the successor
+      # through its restricted role with the same staged posting posture.
+      dividend_stage_config
+      dc run --rm --no-deps -T --entrypoint python scheduler \
+        -m app.tasks.stock_dividend_activation --check |
+        "$PYTHON" -c '
+import json, sys
+from datetime import date
+value = json.load(sys.stdin)
+assert set(value) == {"status", "revision", "configured_date", "bound_date", "posting_enabled"}
+assert (value["status"], value["revision"], value["posting_enabled"]) == ("disabled", "0031", False)
+assert value["configured_date"] is None
+bound = value["bound_date"]
+assert (bound is None and sys.argv[1] in {"fresh", "roles"}) or date.fromisoformat(bound).isoformat() == bound
+' "$lane"
+    else
+      stage_dividend_scheduler
+    fi
     if [[ $mode == bind ]]; then
       local day
       day=$(sql -d "$database" -c "SELECT (clock_timestamp() AT TIME ZONE 'America/New_York')::date")
       dc run --rm --no-deps -T --entrypoint python migrate \
         -m app.tasks.stock_dividend_activation --bind --launch-date "$day" |
-        "$PYTHON" -c 'import json,sys; v=json.load(sys.stdin); assert v["status"]=="bound" and v["revision"]=="0029" and v["configured_date"]==v["bound_date"]==sys.argv[1]' "$day"
+        "$PYTHON" -c 'import json,sys; v=json.load(sys.stdin); assert v["status"]=="bound" and v["revision"]==sys.argv[2] and v["configured_date"]==v["bound_date"]==sys.argv[1]' "$day" "$launch_revision"
       stage_dividend_scheduler
     fi
   )
@@ -356,7 +379,7 @@ downgrade_refuses() {
 
 current_authority() {
   local database=$1
-  if [[ $revision == 0029 ]]; then dividend_launch check "$database"; fi
+  if [[ $revision == 0029 || $revision == 0031 ]]; then dividend_launch check "$database"; fi
   "$PYTHON" "$contracts" --catalog-runtime-program roles /run/birja/catalog-receipts.json "$revision" |
     runtime "$current_image" "$database"
   observe "$installed" "$database" authority
@@ -378,7 +401,7 @@ if [[ $lane =~ ^(cold|upgraded|rollback)$ ]]; then
   # The independently pinned predecessor opens the existing restricted roles.
   if [[ $predecessor_revision != 0023 ]]; then
     seed_source=$predecessor
-    if [[ $predecessor_revision == 0028 ]]; then
+    if [[ $predecessor_revision == 0028 || $predecessor_revision == 0029 ]]; then
       seed_source="$stage/seed-0027"
       mkdir "$seed_source"
       "$PYTHON" "$contracts" --materialize-0027 "$seed_source" "$archive" "$archive_sha"
@@ -388,9 +411,12 @@ if [[ $lane =~ ^(cold|upgraded|rollback)$ ]]; then
     (cd "$seed_source" && PYTHONPATH="$PWD/backend" "$PYTHON" "$contracts" \
       --catalog-economics seed "$stage/current-receipts.json" 0027)
     seed_nyse_provenance
-    if [[ $predecessor_revision == 0028 ]]; then
-      migrate "$predecessor" 0028
+    if [[ $predecessor_revision == 0028 || $predecessor_revision == 0029 ]]; then
+      migrate "$predecessor" "$predecessor_revision"
       bootstrap "$predecessor"
+      if [[ $predecessor_revision == 0029 ]]; then
+        dividend_launch bind birja_test "$predecessor_image" 0029
+      fi
     fi
     old_runtime roles | grep -Fx 'catalog_runtime_verified_tls=true'
   else

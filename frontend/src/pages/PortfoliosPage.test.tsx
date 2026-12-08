@@ -1,10 +1,12 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import PortfoliosPage from "./PortfoliosPage";
 import { usePortfolioOverview } from "@/hooks/usePortfolioOverview";
 import { usePortfolioManagement } from "@/hooks/usePortfolioManagement";
-import { cashPortfolio } from "@/test/portfolioFixtures";
+import { bondPortfolio, cashPortfolio } from "@/test/portfolioFixtures";
+import { parsePortfolioOverview } from "@/api/portfolioOverview";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { usePortfolioDeletion } from "@/hooks/usePortfolioDeletion";
 import { usePortfolioValueHistory } from "@/hooks/usePortfolioValueHistory";
@@ -187,6 +189,74 @@ it("shows server values and incomplete returns without a valuation disclosure", 
   ]);
   expect(screen.queryByText("No description.")).toBeNull();
 });
+it("shows a bond valuation reason only on the affected portfolio card", () => {
+  const { portfolio_id, ...statement } = cashPortfolio();
+  const sibling = { ...statement, id: portfolio_id, description: "" };
+  const bonds = {
+    ...sibling,
+    id: "2",
+    name: "Bond strategy",
+    cash: "9796.00",
+    known_value: "9796.00",
+    class_values: { ...sibling.class_values, cash: "9796.00" },
+    class_allocation_percent: { cash: null, stocks: null, crypto: null },
+    unvalued_bond_count: 1,
+    unvalued_holding_count: 1,
+    valuation_complete: false,
+    total_value: null,
+    total_pl: null,
+    total_pl_percent: null,
+    cash_allocation_percent: null,
+  };
+  show(parsePortfolioOverview([sibling, bonds]));
+  const bondCard = screen.getByRole("link", { name: "Bond strategy" });
+  expect(bondCard).toHaveTextContent("Known value: $9,796.00 — incomplete");
+  expect(bondCard).toHaveTextContent("$9,796.00 cash");
+  expect(within(bondCard).getAllByText("Valuation excludes bond holdings.")).toHaveLength(1);
+  const siblingCard = screen.getByRole("link", { name: "My portfolio" });
+  expect(siblingCard).toHaveTextContent("$10,000.00 cash");
+  expect(siblingCard).not.toHaveTextContent("bond holdings");
+});
+
+it("keeps the bond total and a sibling's incomplete cash on distinct keyboard links", async () => {
+  const { portfolio_id, ...bond } = bondPortfolio();
+  const { portfolio_id: siblingId, ...cash } = cashPortfolio();
+  const statements = parsePortfolioOverview([
+    { ...bond, id: portfolio_id, name: "Income strategy", description: "" },
+    {
+      ...cash,
+      id: String(BigInt(siblingId) + 1n),
+      name: "Under review",
+      description: "",
+      valuation_complete: false,
+      total_value: null,
+      total_pl: null,
+      total_pl_percent: null,
+      cash_allocation_percent: null,
+      class_values: { ...cash.class_values, bonds: null },
+      class_allocation_percent: { cash: null, stocks: null, crypto: null, bonds: null },
+      pending_bond_cash: [],
+      unvalued_bond_count: 1,
+      unvalued_holding_count: 1,
+    },
+  ]);
+  show(statements);
+  const income = screen.getByRole("link", { name: "Income strategy" });
+  const review = screen.getByRole("link", { name: "Under review" });
+  expect(income).toHaveAttribute("href", "/portfolios/1");
+  expect(income).toHaveTextContent("$10,041.50");
+  expect(income).toHaveTextContent("$8,000.00 cash");
+  expect(income).toHaveTextContent("+0.42%");
+  expect(review).toHaveAttribute("href", "/portfolios/2");
+  expect(review).toHaveTextContent("Known value: $10,000.00 — incomplete");
+  expect(review).toHaveTextContent("A bond price or payment needs verification.");
+  expect(review).toHaveTextContent("Return unavailable");
+  expect(review).not.toHaveTextContent("$10,041.50");
+  income.focus();
+  await userEvent.setup().tab();
+  expect(review).toHaveFocus();
+});
+
 it("distinguishes loading, initial error and failed refresh without hiding permitted rows", () => {
   const view = show(undefined, { isPending: true });
   expect(screen.getByRole("status")).toHaveTextContent("Loading portfolios");

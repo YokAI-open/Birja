@@ -198,7 +198,7 @@ async def _check_connection(
         ).scalar_one()
     else:
         revision = await require_migrator(conn)
-    allowed = {"0026", "0027", "0028", "0029"}
+    allowed = {"0026", "0027", "0028", "0029", "0030", "0031"}
     if not for_finance:
         allowed.add("0025")
     if revision not in allowed:

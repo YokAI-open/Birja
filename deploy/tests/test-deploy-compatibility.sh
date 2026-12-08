@@ -391,7 +391,7 @@ done
 # 0029 stages only from the reviewed 0028 or current 0029 database, and the
 # older scheduler cannot start against the new authority.
 git -C "$APP_DIR" checkout -q --detach "$DAILY_TESTED"
-git -C "$HERE/../.." archive HEAD backend deploy/db/bootstrap-roles.sql \
+git -C "$HERE/../.." archive c558d7d4deb2e13d005013033c6ae74d3ddffe4e backend deploy/db/bootstrap-roles.sql \
   deploy/tests/portfolio-{closure-recovery,execution}-fixture.py | tar -xf - -C "$APP_DIR"
 git -C "$APP_DIR" add backend deploy/db/bootstrap-roles.sql deploy/tests/portfolio-{closure-recovery,execution}-fixture.py
 git -C "$APP_DIR" -c user.name=Test -c user.email=test@example.invalid commit -q -m dividend-launch-tested

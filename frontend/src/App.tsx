@@ -19,6 +19,7 @@ import { useMe } from "@/hooks/useMe";
 import { useLogout } from "@/hooks/useAuthMutations";
 import HealthPage from "@/pages/HealthPage";
 import SignInPage from "@/pages/SignInPage";
+import BondTradePage from "@/pages/BondTradePage";
 import StockCatalogTradePage from "@/pages/StockCatalogTradePage";
 import StockTradePage from "@/pages/StockTradePage";
 import TradePage from "@/pages/TradePage";
@@ -30,6 +31,7 @@ import { PortfolioTargetBoundary } from "@/components/PortfolioTargetBoundary";
 import { PortfolioToolbarSlot } from "@/components/PortfolioToolbarSlot";
 import { usePortfolioTarget } from "@/hooks/usePortfolioTarget";
 import { isPortfolioId } from "@/api/portfolios";
+import { bondTradeRoute, isBondIssueKey } from "@/api/bonds";
 import { isCatalogId } from "@/api/stockCatalog";
 import { usePortfolioManagement } from "@/hooks/usePortfolioManagement";
 import { PortfolioMetadataForm } from "@/components/PortfolioMetadataForm";
@@ -240,6 +242,17 @@ function CatalogTradeEntry() {
   );
 }
 
+function BondTradeEntry() {
+  const { issueId } = useParams();
+  if (!isBondIssueKey(issueId)) return <BondTradePage />;
+  return (
+    <PortfolioTargetBoundary
+      tradeSymbol="this bond"
+      legacyDestination={(portfolioId) => bondTradeRoute(portfolioId, issueId)}
+    />
+  );
+}
+
 function SignedIn({ onSignedOut }: { onSignedOut: () => void }) {
   const { pathname } = useLocation();
   const logout = useLogout();
@@ -266,9 +279,10 @@ function SignedIn({ onSignedOut }: { onSignedOut: () => void }) {
   const portfolioDetail = useMatch({ path: "/portfolios/:portfolioId", end: true });
   const portfolioHistory = useMatch({ path: "/portfolios/:portfolioId/history", end: true });
   const catalogId = useMatch("/portfolios/:portfolioId/trade/catalog/:catalogId")?.params.catalogId;
+  const bondId = useMatch("/portfolios/:portfolioId/trade/bonds/:issueId")?.params.issueId;
   const curatedTrade = useMatch("/portfolios/:portfolioId/trade/stocks/:symbol");
   const cryptoTrade = useMatch("/portfolios/:portfolioId/trade/:symbol");
-  const tradeRoute = Boolean(catalogId || curatedTrade || cryptoTrade);
+  const tradeRoute = Boolean(catalogId || bondId || curatedTrade || cryptoTrade);
   const portfolioNavigation = useMatch("/portfolios/*");
   const portfoliosActive = Boolean(portfolioNavigation && !portfolioHistory);
   const navigation = usePortfolioTarget(explicitId ?? openedId);
@@ -344,7 +358,9 @@ function SignedIn({ onSignedOut }: { onSignedOut: () => void }) {
                   ? (id) => `/portfolios/${id}/history`
                   : isCatalogId(catalogId)
                     ? (id) => catalogTradePath(id, catalogId)
-                    : undefined
+                    : isBondIssueKey(bondId)
+                      ? (id) => bondTradeRoute(id, bondId)
+                      : undefined
               }
             />
           </div>
@@ -365,6 +381,7 @@ function SignedIn({ onSignedOut }: { onSignedOut: () => void }) {
             <Route index element={<PortfolioPage />} />
             <Route path="history" element={<HistoryPage />} />
             <Route path="trade/catalog/:catalogId" element={<StockCatalogTradePage />} />
+            <Route path="trade/bonds/:issueId" element={<BondTradePage />} />
             <Route path="trade/stocks/:symbol" element={<StockTradePage />} />
             <Route path="trade/:symbol" element={<TradePage />} />
           </Route>
@@ -389,6 +406,7 @@ function SignedIn({ onSignedOut }: { onSignedOut: () => void }) {
           />
           <Route path="trade/stocks/:symbol" element={<LegacyTrade stock />} />
           <Route path="trade/catalog/:catalogId" element={<CatalogTradeEntry />} />
+          <Route path="trade/bonds/:issueId" element={<BondTradeEntry />} />
           <Route path="trade/:symbol" element={<LegacyTrade />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

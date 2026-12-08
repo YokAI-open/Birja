@@ -95,7 +95,7 @@ def catalog_snapshot(root, revision, stage, restic_path):
     if revision in ('0026', '0027', '0028', '0029'):
         assert source['catalog_finance_invalid'] == 0
         assert source['tables']['stock_catalog_fill_evidence']['count'] == 2
-    if revision == '0028' and root == stage / 'predecessor':
+    if revision in ('0028', '0029') and root == stage / 'predecessor':
         assert source['daily_value_state'] == {'complete': 0, 'incomplete': 0, 'terminal': 0}
     elif revision in ('0028', '0029'):
         assert source['daily_value_state'] == {'complete': 3, 'incomplete': 1, 'terminal': 1}
@@ -156,7 +156,7 @@ def compare_predecessor(before, after):
     prior = json.loads(before.read_text())
     successor = json.loads(after.read_text())
     transition = prior['revision'], successor['revision']
-    assert transition in {('0023', '0027'), ('0027', '0028'), ('0028', '0029')}
+    assert transition in {('0023', '0027'), ('0027', '0028'), ('0028', '0029'), ('0029', '0031')}
     for key in ('financial', 'portfolio_state', 'management_state', 'closure_state'):
         assert prior[key] == successor[key], key
     for table, entry in prior['tables'].items():
@@ -177,6 +177,21 @@ def compare_predecessor(before, after):
         assert successor['tables'][policy]['count'] == 0
         assert successor['dividend_launch_policy'] is None
         assert successor['daily_value_state'] == prior['daily_value_state']
+    if transition == ('0029', '0031'):
+        additions = {
+            'bond_issues', 'bond_input_versions', 'bond_fill_facts', 'bond_contract_reviews',
+            'bond_contract_heads', 'bond_obligations', 'bond_payment_receipts',
+        }
+        assert set(successor['tables']) == set(prior['tables']) | additions
+        assert all(successor['tables'][name]['count'] == 0 for name in additions)
+        additional_sequences = [row for row in successor['identity_state'] if row[0] in additions]
+        assert len(additional_sequences) == 5
+        assert all(row[1:] == [1, False] for row in additional_sequences)
+        for key in ('catalog_active_generation', 'catalog_finance_invalid', 'stock_invalid',
+                    'daily_value_state', 'dividend_launch_policy'):
+            assert prior[key] == successor[key], key
+        assert prior['dividend_launch_policy'] is not None
+        assert prior['tables']['stock_dividend_payments']['count'] > 0
 
 
 def catalog_authority(path):
@@ -196,7 +211,7 @@ def catalog_runtime_program(kind, path, revision="0027"):
         spec.loader.exec_module(fixture)
         print(fixture.program(mode='create' if kind == 'predecessor-seed' else 'projection'))
         return
-    if revision not in {'0027', '0028', '0029'}:
+    if revision not in {'0027', '0028', '0029', '0031'}:
         raise ValueError('Unexpected disposable runtime schema')
     if kind == 'roles' and path == Path('/run/birja/catalog-receipts.json'):
         print(f'EXPECTED_REVISION = {revision!r}\n' + CATALOG_ROLE_PROBE)
@@ -288,13 +303,30 @@ async def catalog_economics(mode, receipt_path, revision='0027'):
         from tests.test_stock_catalog_trading import _confirmation
         from tests.test_stock_sessions import evidence
 
-    if mode not in {'seed', 'replay'} or revision not in {'0027', '0028', '0029'}:
+    if mode not in {'seed', 'replay'} or revision not in {'0027', '0028', '0029', '0031'}:
         raise ValueError('Unknown synthetic economics mode')
     settings = Settings(stock_data_enabled=mode == 'seed', stock_data_account='birja',
                         stock_data_server='birja')
     url = urlsplit(settings.database_url)
     databases = {'/birja_test'} if mode == 'seed' else {'/birja_restore_test'}
     fixture_hosts = {('127.0.0.1', 55434)}
+    if mode == 'seed' and os.environ.get('BIRJA_BOND_FIXTURE_ID'):
+        fixture_id = os.environ['BIRJA_BOND_FIXTURE_ID']
+        container = os.environ['BIRJA_CATALOG_TEST_CONTAINER']
+        if not (re.fullmatch(r'[a-f0-9]{32}', fixture_id)
+                and re.fullmatch(r'[a-f0-9]{64}', container)):
+            raise ValueError('Owned seed container identity required')
+        metadata, = json.loads(subprocess.check_output(
+            ['/usr/bin/docker', 'inspect', '--type', 'container', container],
+        ))
+        labels = metadata['Config']['Labels']
+        ports = metadata['NetworkSettings']['Ports']['5432/tcp']
+        if (metadata['Id'] != container or labels.get('org.birja.fixture') != 'bond-release'
+                or labels.get('org.birja.fixture.id') != fixture_id
+                or metadata['HostConfig']['Privileged'] or not metadata['State']['Running']
+                or ports != [{'HostIp': '127.0.0.1', 'HostPort': str(url.port)}]):
+            raise ValueError('Owned loopback seed container required')
+        fixture_hosts = {('127.0.0.1', url.port)}
     if mode == 'replay' and receipt_path == Path('/run/birja/catalog-receipts.json'):
         fixture_hosts.add(('postgres', 5432))
         databases.add('/birja_test')
@@ -558,6 +590,11 @@ class PortfolioRecoveryContracts(unittest.TestCase):
         cls.retained_0028 = Path(directory.name)
         with tarfile.open(fileobj=io.BytesIO(sources.source_archive('portfolio0028'))) as archive:
             archive.extractall(cls.retained_0028, filter='data')
+        directory = tempfile.TemporaryDirectory(prefix='birja-retained-0029-')
+        cls.addClassCleanup(directory.cleanup)
+        cls.retained_0029 = Path(directory.name)
+        with tarfile.open(fileobj=io.BytesIO(sources.source_archive('portfolio0029'))) as archive:
+            archive.extractall(cls.retained_0029, filter='data')
 
     def test_ops_archive_family_is_authenticated_and_finite(self):
         spec=importlib.util.spec_from_file_location('ops_contracts',ROOT/'deploy/tests/ops-fixtures.py')
@@ -710,7 +747,8 @@ class PortfolioRecoveryContracts(unittest.TestCase):
             ('0025', self.retained_0025, historical, current.CATALOG_SOURCE_SHA256),
             ('0027', self.retained_0027, current, current.CATALOG_NYSE_SOURCE_SHA256),
             ('0028', self.retained_0028, current, current.DAILY_VALUE_SOURCE_SHA256),
-            ('0029', ROOT, current, current.DIVIDEND_LAUNCH_SOURCE_SHA256),
+            ('0029', self.retained_0029, current, current.DIVIDEND_LAUNCH_SOURCE_SHA256),
+            ('0031', ROOT, current, current.BOND_SOURCE_SHA256),
         )
         for revision, source, producer, pins in profiles:
             with tempfile.TemporaryDirectory(prefix='birja-closure-source-') as tmp:
@@ -732,6 +770,109 @@ class PortfolioRecoveryContracts(unittest.TestCase):
                         producer.closure_bootstrap(revision)
                     path.write_bytes(original)
 
+    def test_bond_recovery_stage_and_locked_activation(self):
+        producer = load('backup-snapshot')
+        consumer = load('verify-restore')
+        with tempfile.TemporaryDirectory(prefix='birja-backup-test-bond-bundle-') as name:
+            fixture = Path(name)
+            host = fixture / 'host'
+            old_sha = '1' * 64
+            old = host / 'var/lib/birja/recovery/releases' / old_sha
+            old.mkdir(mode=0o700, parents=True)
+            old.parent.chmod(0o700)
+            old.parent.parent.chmod(0o700)
+            current = old.parent.parent / 'current'
+            current.symlink_to(old)
+            old_inventory = old / 'INVENTORY.json'
+            old_inventory.write_text(json.dumps({
+                'recovery_profile': 'deploy-recovery-v10',
+                'portfolio_payload': {'version': 9, 'revision': '0029'},
+            }))
+            old_inventory.chmod(0o600)
+            launcher = host / 'usr/local/sbin/birja-backup'
+            launcher.parent.mkdir(parents=True)
+            launcher.write_text('fixture launcher pointing to recovery/current\n')
+            old_launcher = launcher.read_bytes()
+
+            data = b'isolated archive image bytes\n'
+            member = 'images/postgres.tar'
+            inventory = {
+                'recovery_profile': 'deploy-recovery-v11',
+                'portfolio_payload': {'version': 10, 'revision': '0031'},
+                'postgres_profile': consumer.SUCCESSOR_POSTGRES_PROFILE,
+                'files': [member],
+            }
+            serialized = json.dumps(inventory).encode()
+            checksums = ''.join(
+                f'{hashlib.sha256(value).hexdigest()}  {path}\n'
+                for path, value in ((member, data), ('INVENTORY.json', serialized))
+            ).encode()
+            archive = fixture / 'successor.tar'
+            with tarfile.open(archive, 'w') as bundle:
+                for path, value in ((member, data), ('INVENTORY.json', serialized), ('SHA256SUMS', checksums)):
+                    info = tarfile.TarInfo(path)
+                    info.size = len(value)
+                    info.mode = 0o600
+                    bundle.addfile(info, io.BytesIO(value))
+            archive.chmod(0o600)
+            sha = consumer.digest(archive)
+            bindings_path = host / 'etc/birja/datastore-bindings.json'
+            bindings_path.parent.mkdir(parents=True)
+            selected = {
+                key: {'name': f'owned-fixture-{key}', 'created_at': '2026-12-07T04:00:00Z',
+                      'driver': 'local', 'scope': 'local'}
+                for key in ('pgdata', 'redisdata')
+            }
+            bindings_path.write_text(json.dumps({
+                'format': 1, 'project': 'birja-ops-test',
+                'volumes': {key: {'candidate': value, 'original': value | {'name': 'old-' + key}}
+                            for key, value in selected.items()},
+            }))
+            bindings_path.chmod(0o600)
+            config = {'release': 'd' * 40, 'source_project': 'birja-ops-test',
+                      'recovery_files': [str(bindings_path)], 'quota': {}}
+            receipt = {'source_release': config['release'], 'source_revision': '0031',
+                       'serving_ready': True, 'writes_may_have_started': True, 'volumes': selected,
+                       'backup_config_sha256': producer.config_digest(config)}
+            lock_path = fixture / 'operation.lock'
+            with mock.patch.object(consumer, 'bundle_verify', return_value=inventory), \
+                    mock.patch.object(consumer, 'bind_recovery_image', return_value='fixture-image'), \
+                    mock.patch.object(consumer, 'loaded_recovery_image', return_value='fixture-image'), \
+                    mock.patch.object(consumer.subprocess, 'run', return_value=mock.Mock(returncode=0)), \
+                    mock.patch.object(producer, 'load_config', return_value=config), \
+                    mock.patch.object(consumer, 'backup_module', return_value=producer):
+                with self.assertRaises(ValueError):
+                    consumer.bundle_install(archive, sha, host, 'deploy-recovery-v11')
+                release = consumer.bundle_stage(archive, sha, host)
+                self.assertEqual(release, old.parent / sha)
+                self.assertEqual(consumer.bundle_stage(archive, sha, host), release)
+                self.assertEqual(current.readlink(), old)
+                self.assertEqual(launcher.read_bytes(), old_launcher)
+                with producer.acquire_operation_lock(lock_path) as lock:
+                    options = dict(previous_sha=old_sha, source_root=ROOT, transition=receipt,
+                                   inherited_fd=str(lock.fileno()), synthetic_root=host)
+                    for wrong in (
+                        {'previous_sha': '2' * 64},
+                        {'transition': receipt | {'source_revision': '0029'}},
+                        {'transition': receipt | {'serving_ready': False}},
+                        {'transition': receipt | {'backup_config_sha256': '3' * 64}},
+                        {'transition': receipt | {'volumes': selected | {'pgdata': selected['redisdata']}}},
+                    ):
+                        with self.subTest(wrong=wrong.keys()), self.assertRaises(ValueError):
+                            consumer.activate_staged(archive, sha, **(options | wrong))
+                        self.assertEqual(current.readlink(), old)
+                    (release / member).write_bytes(b'different fixture bytes\n')
+                    with self.assertRaises(ValueError):
+                        consumer.activate_staged(archive, sha, **options)
+                    (release / member).write_bytes(data)
+                    self.assertEqual(consumer.activate_staged(archive, sha, **options), release)
+                    self.assertEqual(consumer.activate_staged(archive, sha, **options), release)
+                with self.assertRaises((OSError, ValueError)):
+                    consumer.activate_staged(archive, sha, **options)
+            self.assertEqual(current.readlink(), release)
+            self.assertEqual(launcher.read_bytes(), old_launcher)
+            self.assertTrue(old_inventory.is_file())
+
     def test_v1_inventory_remains_explicit_and_cannot_inherit_current_revision(self):
         consumer = load("verify-restore")
         hashes = {name: "a" * 64 for name in consumer.PORTFOLIO_PAYLOAD_V1}
@@ -742,6 +883,25 @@ class PortfolioRecoveryContracts(unittest.TestCase):
             damaged["portfolio_payload"][field] = value
             with self.assertRaises((ValueError, KeyError)):
                 consumer.verify_portfolio_inventory(damaged, hashes)
+
+    def test_bond_successor_resolves_dividend_authority_from_released_archive(self):
+        consumer = load('verify-restore')
+        sources = load('tests/portfolio-sources')
+        with tempfile.TemporaryDirectory(prefix='birja-retained-0029-authority-') as name:
+            root = Path(name)
+            archive = root / 'sources/portfolio0029.tar'
+            archive.parent.mkdir()
+            inventory = root / 'INVENTORY.json'
+            inventory.write_text(json.dumps({'recovery_profile': 'deploy-recovery-v11'}))
+            inventory.chmod(0o600)
+            with mock.patch.object(consumer, 'HERE', root / 'deploy'):
+                with self.assertRaises(ValueError):
+                    consumer.recovery_contract('0029')
+                archive.write_bytes(sources.source_archive('portfolio0029'))
+                contract = consumer.recovery_contract('0029')
+                self.assertNotIn('0031', contract.SUPPORTED_REVISIONS)
+                self.assertEqual(contract.HERE.parent.joinpath('backend/app/db/portfolio_bootstrap.py').read_bytes(),
+                                 self.retained_0029.joinpath('backend/app/db/portfolio_bootstrap.py').read_bytes())
 
     def test_final_columns_have_complete_owned_lineage_and_global_marker(self):
         producer = load("backup-snapshot")
@@ -1083,7 +1243,7 @@ if __name__ == "__main__":
         else:
             retained_catalog(destination, runtime=True)
         sys.exit(0)
-    if len(sys.argv) == 5 and sys.argv[1] in {'--materialize-0027', '--materialize-0028'}:
+    if len(sys.argv) == 5 and sys.argv[1] in {'--materialize-0027', '--materialize-0028', '--materialize-0029'}:
         destination = Path(sys.argv[2]).resolve()
         if not destination.is_dir() or any(destination.iterdir()):
             raise ValueError('Expected an empty disposable source directory')
@@ -1098,12 +1258,15 @@ if __name__ == "__main__":
         host = Path(sys.argv[2])
         consumer = load('verify-restore')
         profile = {'0027': 'deploy-recovery-v8', '0028': 'deploy-recovery-v9',
-                   '0029': 'deploy-recovery-v10'}.get(sys.argv[5])
+                   '0029': 'deploy-recovery-v10', '0031': 'deploy-recovery-v11'}.get(sys.argv[5])
         if profile is None:
             raise ValueError('Only exact successor releases are supported')
-        consumer.bundle_install(
-            Path(sys.argv[3]), sys.argv[4], str(host), required_profile=profile,
-        )
+        if profile == consumer.BOND_RECOVERY_PROFILE:
+            consumer.bundle_stage(Path(sys.argv[3]), sys.argv[4], str(host))
+        else:
+            consumer.bundle_install(
+                Path(sys.argv[3]), sys.argv[4], str(host), required_profile=profile,
+            )
         release = host / 'var/lib/birja/recovery/releases' / sys.argv[4]
         consumer.private(release / 'deploy' / 'verify-restore.py')
         if consumer.digest(release / 'tools/restic') != consumer.RESTIC_SHA:

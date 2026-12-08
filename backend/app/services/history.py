@@ -144,7 +144,11 @@ async def list_history(
             Trade.cash_delta.label("total"),
         )
         .join(Coin, Coin.id == Trade.coin_id)
-        .where(Trade.user_id == portfolio.user_id, Trade.portfolio_id == portfolio.portfolio_id)
+        .where(
+            Trade.user_id == portfolio.user_id,
+            Trade.portfolio_id == portfolio.portfolio_id,
+            Coin.asset_class.in_(("crypto", "stock")),
+        )
         .order_by(Trade.created_at.desc(), Trade.id.desc())
         .limit(limit + 1)
     )

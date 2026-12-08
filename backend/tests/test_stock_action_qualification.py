@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -18,6 +19,7 @@ from app.services.dividend_source_evidence import DIVIDEND_EVIDENCE_FIELDS
 from app.tasks import stock_action_qualification as qualification
 from app.tasks import stock_actions
 from app.tasks.stock_actions import WINDOW_KEY
+from tests.guard import dividend_replay_stack, ensure_test_stack
 from tests.test_migrations import install_current_test_grants, run_test_migration
 from tests.test_stock_action_monitoring import (
     catalog_monitor as catalog_monitor,
@@ -115,6 +117,22 @@ async def test_both_cohorts_complete_qualification_within_campaign_caps(
             "stock_account_requests_per_minute": 200,
         }
     )
+    if dividend_replay_stack() is not None:
+        # run_command validates its fixed CLI profile even when the caller
+        # supplies the database and cache. The injected clients stay on the
+        # verified owned pair, and the CLI's actual target guard still runs.
+        ensure_test_stack(
+            engine.url.render_as_string(hide_password=False),
+            os.environ["TEST_REDIS_URL"],
+        )
+        default_redis = "redis://:test@127.0.0.1:56379/0"
+        settings = settings.model_copy(
+            update={
+                "database_url": "postgresql+asyncpg://birja_test:test@127.0.0.1:55432/birja_test",
+                "redis_url": default_redis,
+                "catalog_quote_redis_url": default_redis,
+            }
+        )
     source_digest = await qualification.source_digest(
         factory,
         settings,

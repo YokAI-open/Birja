@@ -118,7 +118,11 @@ async def test_actual_overview_contract_and_constant_financial_queries(managemen
     finally:
         event.remove(engine, "before_cursor_execute", capture)
     assert response.status_code == 200, response.text
-    assert len(queries) <= 3  # One session/auth check plus <=2 financial SQL.
+    # One session check, schema admission, one financial read and one fence
+    # for a populated result. The count remains independent of portfolio size.
+    assert len(queries) == (4 if count else 3)
+    assert queries.count("SELECT version_num FROM public.alembic_version") == 1
+    assert sum("accounts.cash" in stmt for stmt in queries) == 1
     assert response.headers["cache-control"] == "no-store"
     assert response.headers["vary"] == "Cookie, Authorization"
     payload = response.json()
@@ -199,7 +203,9 @@ async def test_bounded_batch_matches_detail_exactly(management_api, settings, co
         batch = await load(api, settings, now=now)
     finally:
         event.remove(api.restricted.sync_engine, "before_cursor_execute", capture)
-    assert len(queries) <= 2
+    assert len(queries) == (3 if count else 2)
+    assert queries.count("SELECT version_num FROM public.alembic_version") == 1
+    assert sum("accounts.cash" in stmt for stmt in queries) == 1
     assert [p.portfolio_id for p in batch] == [str(r.portfolio_id) for r in roots]
     for result in batch:
         assert result.cash == result.starting_cash == result.total_value == Decimal("10000")

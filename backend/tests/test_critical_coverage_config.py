@@ -69,6 +69,11 @@ CRITICAL_MODULES = (
     "app/services/portfolio_closure.py",
     "app/services/portfolio_lifecycle.py",
     "app/schemas/portfolio_closure.py",
+    "app/services/bond_trade_math.py",
+    "app/services/bond_trading.py",
+    "app/services/bond_payment_rules.py",
+    "app/tasks/bond_publish.py",
+    "app/tasks/bond_payments.py",
 )
 
 

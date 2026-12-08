@@ -1,16 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search } from "lucide-react";
 import { MarketHistoryChange, MarketHistoryChart } from "@/components/MarketHistoryChart";
 import { MarketOpening } from "@/components/MarketOpening";
 import { PortfolioSwitcher } from "@/components/PortfolioSwitcher";
 import { StockHistoryChart } from "@/components/StockHistoryChart";
 import { ApiError } from "@/api/client";
+import {
+  bondSourceLabel,
+  bondStateMessage,
+  bondTradeRoute,
+  fetchBondIssue,
+  fetchBonds,
+  formatBondDate,
+  formatBondFace,
+} from "@/api/bonds";
 import type { HistoryInstrument, HistoryRange } from "@/api/marketHistory";
 import type { StockCatalogItem } from "@/api/stockCatalog";
 import type { StockItem } from "@/api/stocks";
 import { stockActionSummary } from "@/lib/stockActionCopy";
 import { useNow } from "@/hooks/useNow";
+import { eventHistorySession } from "@/hooks/useEventHistory";
 import { useMarketHistory } from "@/hooks/useMarketHistory";
 import { usePrices } from "@/hooks/usePrices";
 import {
@@ -22,7 +33,7 @@ import { useStocks } from "@/hooks/useStocks";
 import { formatAge, freshnessStatus, statusLabel } from "@/lib/age";
 import { fullLocalTimestamp } from "@/lib/financialDisplay";
 import krakenReference from "@/lib/krakenAssets.json";
-import { formatUnitPrice } from "@/lib/money";
+import { formatQuantity, formatUnitPrice, formatUsd } from "@/lib/money";
 import "./markets.css";
 
 type Market = "crypto" | "stock";
@@ -80,6 +91,304 @@ function AssetStamp({ symbol, crypto }: { symbol: string; crypto: boolean }) {
   );
 }
 
+function BondMarkets({
+  search,
+  onSearch,
+  selection,
+  onSelection,
+  portfolioId,
+  portfolioBlock,
+  now,
+}: {
+  search: string;
+  onSearch: (value: string) => void;
+  selection: string | undefined;
+  onSelection: (key: string) => void;
+  portfolioId?: string;
+  portfolioBlock?: "pending" | "unavailable";
+  now: number;
+}) {
+  const client = useQueryClient();
+  const { email, epoch } = eventHistorySession(client);
+  const [composing, setComposing] = useState(false);
+  const input = search.trim();
+  const [submitted, setSubmitted] = useState(input);
+  const [expiredCutoff, setExpiredCutoff] = useState<string | null>(null);
+  const searchField = useRef<HTMLInputElement>(null);
+  const selectedRow = useRef<HTMLButtonElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (composing || submitted === input) return;
+    const timeout = window.setTimeout(() => setSubmitted(input), 200);
+    return () => window.clearTimeout(timeout);
+  }, [composing, input, submitted]);
+  const ready = email !== null && !composing && submitted === input;
+  const list = useQuery({
+    queryKey: ["bonds", email, epoch, "search", submitted],
+    queryFn: ({ signal }) => fetchBonds(submitted, signal),
+    enabled: ready,
+    retry: false,
+    gcTime: 0,
+    refetchInterval: 30_000,
+  });
+  const items = ready && !list.isError ? list.data : undefined;
+  const selected = items?.find((item) => item.issue_key === selection) ?? items?.[0];
+  const issueKey = selected?.issue_key;
+  const detail = useQuery({
+    queryKey: ["bonds", email, epoch, "detail", issueKey],
+    queryFn: async ({ signal }) => {
+      const started = performance.now();
+      const bond = await fetchBondIssue(issueKey!, signal);
+      // Anchor server time to the start of the request. This includes the
+      // entire round trip in elapsed time and keeps a skewed device clock out.
+      const tradeUntil =
+        bond.valid_until === null
+          ? null
+          : started + (Date.parse(bond.valid_until) - Date.parse(bond.as_of));
+      const expiredOnArrival = tradeUntil !== null && performance.now() >= tradeUntil;
+      return { bond, tradeUntil, expiredOnArrival };
+    },
+    enabled: ready && issueKey !== undefined,
+    retry: false,
+    gcTime: 0,
+    refetchInterval: 30_000,
+  });
+  const timedDetail = !detail.isError ? detail.data : undefined;
+  const bond = timedDetail?.bond;
+  const tradeUntil = timedDetail?.tradeUntil ?? null;
+  const cutoff = bond?.valid_until ? bond.issue_key + "/" + bond.valid_until : null;
+  const expired =
+    cutoff !== null && (cutoff === expiredCutoff || timedDetail?.expiredOnArrival === true);
+  const { refetch: refetchDetail } = detail;
+  useEffect(() => {
+    if (cutoff === null || tradeUntil === null || cutoff === expiredCutoff) return;
+    const timer = window.setTimeout(
+      () => {
+        setExpiredCutoff(cutoff);
+        void refetchDetail({ cancelRefetch: false });
+      },
+      Math.max(0, Math.ceil(tradeUntil - performance.now())),
+    );
+    return () => window.clearTimeout(timer);
+  }, [cutoff, expiredCutoff, refetchDetail, tradeUntil]);
+  const closed = bond?.market_session === "market_closed";
+  const reason = expired ? "Checking trading availability…" : bond && bondStateMessage(bond.state);
+  const category = selected?.category === "treasury" ? "Treasury" : "Corporate";
+  const restoreFocus = useCallback((panel: HTMLElement | null) => {
+    if (!panel) return;
+    return () => {
+      if (!panel.contains(document.activeElement)) return;
+      requestAnimationFrame(() => {
+        if (!panel.isConnected && document.activeElement === document.body)
+          searchField.current?.focus();
+      });
+    };
+  }, []);
+
+  return (
+    <div className="market-workspace">
+      <section aria-label="Find a bond" className="min-w-0">
+        <label htmlFor="bond-search" className="sr-only">
+          Search bonds
+        </label>
+        <div className="market-search">
+          <Search aria-hidden="true" size={16} />
+          <input
+            id="bond-search"
+            ref={searchField}
+            type="search"
+            value={search}
+            maxLength={80}
+            placeholder="Issuer or issue ID"
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={(event) => {
+              onSearch(event.currentTarget.value);
+              setComposing(false);
+            }}
+            onChange={(event) => onSearch(event.target.value)}
+          />
+        </div>
+        {!ready || list.isPending ? (
+          <p role="status">{input ? "Searching bonds…" : "Loading bonds…"}</p>
+        ) : list.isError ? (
+          <div className="flex flex-wrap items-center gap-3 text-sm">
+            <p role="status">Couldn’t load bonds.</p>
+            <button
+              type="button"
+              className="min-h-11 underline"
+              onClick={() => void list.refetch()}
+            >
+              Try again
+            </button>
+          </div>
+        ) : items?.length ? (
+          <>
+            <div className="market-list-columns bond-market-columns" aria-hidden="true">
+              <span>Issuer</span>
+              <span>Price per $100 face</span>
+            </div>
+            <ul aria-label="Bonds" className="market-list">
+              {items.map((item) => {
+                const active = item.issue_key === issueKey;
+                const mark = active && bond ? bond.price : item.price;
+                return (
+                  <li key={item.issue_key} className="border-b border-border last:border-b-0">
+                    <button
+                      type="button"
+                      ref={active ? selectedRow : undefined}
+                      aria-current={active ? true : undefined}
+                      className="market-row bond-market-columns"
+                      onClick={() => {
+                        onSelection(item.issue_key);
+                        if (window.matchMedia?.("(width < 48rem)").matches)
+                          requestAnimationFrame(() => heading.current?.focus());
+                      }}
+                    >
+                      <span className="min-w-0 wrap-anywhere">
+                        <span className="block font-semibold">{item.issuer}</span>
+                        <span className="text-sm text-muted-foreground">
+                          {item.coupon_percent !== null &&
+                            formatQuantity(item.coupon_percent) + "% · "}
+                          {item.maturity_date
+                            ? formatBondDate(item.maturity_date)
+                            : item.category === "treasury"
+                              ? "Treasury"
+                              : "Corporate"}
+                        </span>
+                      </span>
+                      {mark && (
+                        <span className="market-row-price">
+                          {formatUsd(mark.clean_per_100)}
+                          <span className="sr-only"> modeled price per $100 face</span>
+                        </span>
+                      )}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </>
+        ) : (
+          <p role="status">
+            {input
+              ? "No matching bonds. Try another issuer or issue ID."
+              : "No bonds are available yet."}
+          </p>
+        )}
+      </section>
+      {selected && (
+        <section ref={restoreFocus} className="market-detail" aria-labelledby="market-bond">
+          <button
+            type="button"
+            className="mb-3 min-h-11 underline md:hidden"
+            onClick={() => (selectedRow.current ?? searchField.current)?.focus()}
+          >
+            Back to results
+          </button>
+          <h2
+            id="market-bond"
+            ref={heading}
+            tabIndex={-1}
+            className="scroll-mt-4 text-2xl leading-tight font-semibold tracking-tight wrap-anywhere"
+          >
+            {selected.issuer}
+          </h2>
+          <p className="text-sm text-muted-foreground">{category}</p>
+          {detail.isError ? (
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <p role="status">Couldn’t load this bond.</p>
+              <button
+                type="button"
+                className="min-h-11 underline"
+                onClick={() => void detail.refetch()}
+              >
+                Try again
+              </button>
+            </div>
+          ) : !bond ? (
+            <p role="status" className="mt-4">
+              Loading bond details…
+            </p>
+          ) : (
+            <>
+              <div className="mt-4 space-y-2 border-y border-border py-4">
+                {bond.price && (
+                  <div>
+                    <p className="text-3xl font-semibold tabular-nums wrap-anywhere">
+                      {formatUsd(bond.price.clean_per_100)}
+                    </p>
+                    <p className="text-sm text-muted-foreground">
+                      Modeled price per $100 face · {bondSourceLabel(bond.price)}
+                    </p>
+                  </div>
+                )}
+                {(closed || reason) && (
+                  <div className="text-sm text-muted-foreground">
+                    <p role="status">{closed ? "Market closed." : reason}</p>
+                    {closed && <MarketOpening nextOpen={bond.next_open_at} now={now} />}
+                    {closed && bond.state !== "market_closed" && <p>{reason}</p>}
+                  </div>
+                )}
+              </div>
+              <dl className="bond-market-terms py-4">
+                {bond.coupon_percent !== null && (
+                  <div>
+                    <dt>Coupon</dt>
+                    <dd>{formatQuantity(bond.coupon_percent)}%</dd>
+                  </div>
+                )}
+                {bond.maturity_date && (
+                  <div>
+                    <dt>Maturity</dt>
+                    <dd>{formatBondDate(bond.maturity_date)}</dd>
+                  </div>
+                )}
+                {bond.next_coupon_date && (
+                  <div>
+                    <dt>Next coupon</dt>
+                    <dd>{formatBondDate(bond.next_coupon_date)}</dd>
+                  </div>
+                )}
+              </dl>
+              {bond.minimum_face && bond.face_increment && (
+                <p className="text-sm text-muted-foreground">
+                  Minimum {formatBondFace(bond.minimum_face)} face ·{" "}
+                  {formatBondFace(bond.face_increment)} increments
+                </p>
+              )}
+              {bond.state === "open" && bond.price && !expired && (
+                <div className="market-action-row">
+                  {portfolioBlock === "pending" ? (
+                    <p role="status" className="text-muted-foreground">
+                      Checking your trading portfolio…
+                    </p>
+                  ) : portfolioBlock === "unavailable" ? (
+                    <Link className="inline-flex min-h-11 items-center underline" to="/portfolios">
+                      Choose an available portfolio
+                    </Link>
+                  ) : (
+                    <Link
+                      className="market-action inline-flex min-h-11 items-center justify-center rounded-pill px-5 py-2 font-semibold"
+                      aria-label={"Trade " + bond.issuer}
+                      to={
+                        portfolioId
+                          ? bondTradeRoute(portfolioId, bond.issue_key)
+                          : "/trade/bonds/" + bond.issue_key
+                      }
+                    >
+                      Trade
+                    </Link>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}
+
 export default function MarketsPage({
   portfolioId,
   onSelectPortfolio,
@@ -90,6 +399,9 @@ export default function MarketsPage({
   portfolioBlock?: "pending" | "unavailable";
 }) {
   const [market, setMarket] = useState<Market>("stock");
+  const [bondMarket, setBondMarket] = useState(false);
+  const [bondSearch, setBondSearch] = useState("");
+  const [bondSelection, setBondSelection] = useState<string>();
   const [search, setSearch] = useState("");
   const [composing, setComposing] = useState(false);
   const [submittedSearch, setSubmittedSearch] = useState("");
@@ -270,6 +582,7 @@ export default function MarketsPage({
     !marketClosed && (stockRestriction === "Market open" || quoteView?.session.state === "open");
 
   function selectMarket(next: Market) {
+    setBondMarket(false);
     if (next === market) return;
     setMarket(next);
     setSearch("");
@@ -289,14 +602,14 @@ export default function MarketsPage({
     }
   }
 
-  return (
-    <div className="markets">
+  const header = (
+    <>
       <h1 className="sr-only">Markets</h1>
       <div className="market-toolbar">
-        <div role="group" aria-label="Asset class" className="flex gap-6">
+        <div role="group" aria-label="Asset class" className="flex flex-wrap gap-x-6">
           <button
             type="button"
-            aria-pressed={stockMarket}
+            aria-pressed={!bondMarket && stockMarket}
             className="market-tab"
             onClick={() => selectMarket("stock")}
           >
@@ -304,17 +617,46 @@ export default function MarketsPage({
           </button>
           <button
             type="button"
-            aria-pressed={!stockMarket}
+            aria-pressed={!bondMarket && !stockMarket}
             className="market-tab"
             onClick={() => selectMarket("crypto")}
           >
             Crypto
+          </button>
+          <button
+            type="button"
+            aria-pressed={bondMarket}
+            className="market-tab"
+            onClick={() => setBondMarket(true)}
+          >
+            Bonds
           </button>
         </div>
         {onSelectPortfolio && (
           <PortfolioSwitcher portfolioId={portfolioId} onSelect={onSelectPortfolio} inline />
         )}
       </div>
+    </>
+  );
+  if (bondMarket)
+    return (
+      <div className="markets">
+        {header}
+        <BondMarkets
+          search={bondSearch}
+          onSearch={setBondSearch}
+          selection={bondSelection}
+          onSelection={setBondSelection}
+          portfolioId={portfolioId}
+          portfolioBlock={portfolioBlock}
+          now={now}
+        />
+      </div>
+    );
+
+  return (
+    <div className="markets">
+      {header}
       <div className="market-workspace">
         <section aria-label="Find an asset" className="min-w-0">
           <label htmlFor="market-search" className="sr-only">

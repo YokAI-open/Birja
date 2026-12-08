@@ -627,9 +627,9 @@ async def prepare_catalog(reused, traded_reused=False):
 
 
 @asynccontextmanager
-async def enrolled_catalog_migrator(admin):
-    """Enroll only the existing migrator in the disposable catalog database."""
-    catalog_guard()
+async def enrolled_fixture_migrator(admin, *, revisions):
+    """Authenticate the existing restricted migrator for a disposable fixture."""
+    guard()
     from sqlalchemy import text
     from sqlalchemy.engine import make_url
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -640,12 +640,12 @@ async def enrolled_catalog_migrator(admin):
             text("""
             SELECT current_database()='birja' AND session_user='birja'
                 AND NOT role.rolcanlogin AND NOT role.rolsuper
-                AND (SELECT version_num FROM alembic_version)='0029'
+                AND (SELECT version_num FROM alembic_version)=ANY(:revisions)
             FROM pg_roles role WHERE role.rolname='birja_migrator'
-            """)
+            """), {"revisions": revisions}
         )
         if verified is not True:
-            raise RuntimeError("Requires the migrated disposable catalog role")
+            raise RuntimeError("Requires the migrated disposable fixture role")
         statement = await conn.scalar(
             text("SELECT format('ALTER ROLE birja_migrator LOGIN PASSWORD %L', CAST(:password AS text))"),
             {"password": password},
@@ -661,6 +661,342 @@ async def enrolled_catalog_migrator(admin):
             await migrator.dispose()
         async with admin.begin() as conn:
             await conn.execute(text("ALTER ROLE birja_migrator NOLOGIN PASSWORD NULL"))
+
+
+@asynccontextmanager
+async def enrolled_catalog_migrator(admin):
+    catalog_guard()
+    async with enrolled_fixture_migrator(admin, revisions=["0029", "0031"]) as migrator:
+        yield migrator
+
+
+BOND_CONTROL = Path("/tmp/birja-e2e-bond-clock")
+BOND_INPUTS = Path("/phase29-bond-inputs.json")
+BOND_PAYMENT_ISSUES = {
+    "treasury": ("fixture-treasury-coupon", "Fixture Treasury", "BONDTESTT"),
+    "corporate": ("fixture-corporate-redemption", "Fixture corporate bond", "BONDTESTC"),
+}
+
+
+def bond_guard():
+    guard()
+    if os.environ.get("BIRJA_E2E_BONDS") != "1":
+        raise RuntimeError("Requires the bond browser fixture")
+
+
+def bond_test_clock(state):
+    from app.services.bond_authority import NEW_YORK
+
+    day = anchor().astimezone(NEW_YORK).date()
+    while day.weekday() > 4:
+        day += timedelta(days=1)
+    if state == "stale":
+        day += timedelta(days=7)
+    hour = 17 if state == "closed" else 11
+    return datetime.combine(day, time(hour), NEW_YORK).astimezone(UTC)
+
+
+def bond_clock():
+    return bond_test_clock(BOND_CONTROL.read_text() if BOND_CONTROL.exists() else "open")
+
+
+def set_bond_clock(state):
+    bond_guard()
+    if state not in {"open", "closed", "stale"}:
+        raise ValueError("Unknown bond fixture clock")
+    staged = BOND_CONTROL.with_suffix(".pending")
+    staged.write_text(state)
+    staged.replace(BOND_CONTROL)
+
+
+async def prepare_bonds(*, reprice):
+    bond_guard()
+    from app.services.bond_authority import BondInputPacket, evaluate_bond_input
+    from bond_payment_fixtures import contract_for_quote, controlled_quote, renew_contract
+    from app.tasks.bond_publish import publish_bond_input
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    archive = json.loads(BOND_INPUTS.read_bytes())
+    order_at = bond_test_clock("open")
+    # Keep the modeled quote visible at the real statement clock. The
+    # controlled order clock applies only to the fixture's order window.
+    publish_at = min(anchor(), order_at) - timedelta(minutes=1)
+    entry_at = publish_at - timedelta(minutes=2)
+    review_at = entry_at - timedelta(hours=2)
+    calendar = {
+        "version": "sifma-browser-fixture",
+        "source_url": "https://www.sifma.org/resources/guidelines/holiday-schedule",
+        "reviewed_at": review_at.isoformat(),
+        "valid_until": (review_at + timedelta(days=28)).isoformat(),
+        "coverage_start": (entry_at.date() - timedelta(days=1)).isoformat(),
+        "coverage_end": (order_at.date() + timedelta(days=28)).isoformat(),
+        "closed_dates": [],
+        "early_closes": [],
+    }
+    engine = create_async_engine(os.environ["DATABASE_URL"])
+    try:
+        async with enrolled_fixture_migrator(engine, revisions=["0031"]) as owner, owner.begin() as db:
+            identity = (await db.execute(text("SELECT session_user, current_user"))).one()
+            assert tuple(identity) == ("birja_migrator", "birja_migrator")
+            observed_at = await db.scalar(text("SELECT clock_timestamp()"))
+            publications = []
+            for issue in archive["issues"]:
+                if reprice and issue["terms"]["cohort"] != "treasury":
+                    continue
+                archived_packet = BondInputPacket.model_validate_json(json.dumps({
+                    "schema_version": 1, "issue": issue, "order_calendar": calendar,
+                }))
+                contract = renew_contract(contract_for_quote(archived_packet, archive=BOND_INPUTS), entry_at)
+                packet = controlled_quote(contract, entry_at, archive=BOND_INPUTS).model_dump(mode="json")
+                packet["order_calendar"] = calendar
+                observation = packet["issue"]["observation"]
+                if reprice:
+                    for point in observation["points"]:
+                        point["rate_percent"] = str(Decimal(point["rate_percent"]) + Decimal("0.20"))
+                    observation.update(
+                        acquired_at=(publish_at - timedelta(seconds=1)).isoformat(),
+                        digest=digest(json.dumps(observation["points"], sort_keys=True)),
+                    )
+                    packet["issue"]["benchmark"].update(
+                        sha256=observation["digest"], locator="Synthetic browser replacement",
+                    )
+                packet = BondInputPacket.model_validate_json(json.dumps(packet))
+                result = await publish_bond_input(
+                    db, packet, contract=contract, clock=lambda: publish_at if reprice else entry_at,
+                )
+                if result.version_id is None:
+                    raise RuntimeError(f"Synthetic quote publication refused: {result.refusal}")
+                price = evaluate_bond_input(packet, order_at).price
+                statement_mark = evaluate_bond_input(packet, observed_at).price
+                if price is None or statement_mark is None:
+                    raise RuntimeError("The synthetic order or statement quote is unavailable")
+                publications.append({
+                    **asdict(result),
+                    "order_total": str(price.minimum_cash_usd),
+                    "statement_total": str(statement_mark.minimum_cash_usd),
+                    "observed_on": packet.issue.observation.observed_on.isoformat(),
+                })
+        async with engine.connect() as conn:
+            runtime_session_user = await conn.scalar(text("SELECT session_user"))
+        print(json.dumps({
+            "publisher": identity[0], "browser_db_session_user": runtime_session_user,
+            "revision": "0031", "as_of": order_at.isoformat(),
+            "publications": publications,
+        }))
+    finally:
+        await engine.dispose()
+
+
+def register_bond_payment_issues():
+    bond_guard()
+    from app.services.bond_authority import REGISTERED_BONDS, RegisteredBond
+
+    for row in json.loads(BOND_INPUTS.read_bytes())["issues"]:
+        terms = row["terms"]
+        cohort = terms["cohort"]
+        key, issuer, symbol = BOND_PAYMENT_ISSUES[cohort]
+        REGISTERED_BONDS[key] = RegisteredBond(cohort, issuer, symbol, terms["identifier"])
+
+
+def fixture_bond_scheduler_url():
+    bond_guard()
+    url = os.environ["BIRJA_E2E_BOND_SCHEDULER_URL"]
+    parsed = urlsplit(url)
+    if (parsed.hostname, parsed.username, parsed.path) != ("postgres", "birja_scheduler", "/birja"):
+        raise RuntimeError("Requires the disposable bond scheduler identity")
+    return url
+
+
+async def enroll_bond_scheduler():
+    from app.db.schema_contract import require_schema
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    url = fixture_bond_scheduler_url()
+    admin = create_async_engine(os.environ["DATABASE_URL"])
+    worker = create_async_engine(url)
+    try:
+        async with admin.begin() as conn:
+            await require_schema(conn, consumer="bond_payment")
+            enrolled = await conn.scalar(text("""
+                SELECT current_database()='birja' AND session_user='birja'
+                    AND NOT rolcanlogin AND NOT rolsuper
+                FROM pg_roles WHERE rolname='birja_scheduler'
+            """))
+            if enrolled is not True:
+                raise RuntimeError("Requires the freshly provisioned fixture role")
+            grant = await conn.scalar(
+                text("SELECT format('ALTER ROLE birja_scheduler LOGIN PASSWORD %L', CAST(:p AS text))"),
+                {"p": urlsplit(url).password},
+            )
+            await conn.exec_driver_sql(grant)
+        async with worker.connect() as conn:
+            revision = await require_schema(conn, consumer="bond_payment")
+            identity = (await conn.execute(text("SELECT session_user, current_user"))).one()
+            assert tuple(identity) == ("birja_scheduler", "birja_scheduler")
+            print(json.dumps({"revision": revision, "scheduler": identity[0]}))
+    finally:
+        await worker.dispose()
+        await admin.dispose()
+
+
+async def settlement_portfolios(conn, selected, closing):
+    from sqlalchemy import text
+
+    ids = tuple(int(value) for value in (selected, closing))
+    assert 0 < min(ids) < max(ids) <= 9223372036854775807
+    rows = (await conn.execute(text("""
+        SELECT a.id, a.user_id, a.cash, a.closed_at
+        FROM accounts a JOIN users u ON u.id=a.user_id
+        WHERE a.id IN (:chosen, :closing)
+          AND u.email LIKE 'e2e-%@example.com'
+    """), {"chosen": ids[0], "closing": ids[1]})).all()
+    assert len(rows) == 2 and rows[0].user_id == rows[1].user_id
+    return {row.id: row for row in rows}
+
+
+async def fixture_daily_capture(portfolio, previous_day):
+    from app.core.config import SchedulerSettings
+    from app.db.schema_contract import require_schema
+    from app.tasks.portfolio_daily_values import DailyValueCursor, run_portfolio_daily_capture
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    worker = create_async_engine(fixture_bond_scheduler_url())
+    try:
+        async with worker.connect() as conn:
+            await require_schema(conn, consumer="portfolio_daily")
+            now = await conn.scalar(text("SELECT clock_timestamp()"))
+            assert await conn.scalar(text("SELECT session_user")) == "birja_scheduler"
+        day = now.date() - timedelta(days=int(previous_day))
+        capture_at = datetime.combine(day, time(22, 30), UTC)
+        await run_portfolio_daily_capture(
+            sessionmaker=async_sessionmaker(worker),
+            settings=SchedulerSettings(database_url=fixture_bond_scheduler_url()),
+            cursor=DailyValueCursor(day, int(portfolio) - 1),
+            clock=lambda: capture_at,
+        )
+    finally:
+        await worker.dispose()
+
+
+async def prepare_bond_settlement(selected, closing):
+    register_bond_payment_issues()
+    from app.core.config import Settings
+    from app.services.bond_authority import NEW_YORK
+    from app.services.bond_markets import load_bond_market_state
+    from app.services.bond_payment_rules import derive_contract_schedule
+    from app.services.portfolios import OwnedActivePortfolio
+    from app.tasks.bond_publish import publish_bond_contract, publish_bond_input
+    from bond_payment_fixtures import controlled_bond, controlled_quote, fill_bond, renew_contract, reviewed_packet
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    await fixture_daily_capture(selected, previous_day=True)
+    chosen, frozen = int(selected), int(closing)
+    admin = create_async_engine(os.environ["DATABASE_URL"])
+    try:
+        async with admin.connect() as conn:
+            targets = await settlement_portfolios(conn, selected, closing)
+            assert all(row.cash == Decimal("10000.00") and row.closed_at is None for row in targets.values())
+            now = await conn.scalar(text("SELECT clock_timestamp()"))
+        local_day = now.astimezone(NEW_YORK).date()
+        # Choose a Sunday with an already elapsed next banking day. This
+        # forces a genuine adjusted date independently of today's weekday.
+        nominal = local_day - timedelta(days=(local_day.weekday() + 1) % 7 + 7)
+        if nominal.day > 28:
+            nominal -= timedelta(days=7)
+        clock = datetime.combine(nominal + timedelta(days=4), time(12), NEW_YORK).astimezone(UTC)
+        trading = async_sessionmaker(admin)
+        settings = Settings()
+        results = {}
+        async with enrolled_fixture_migrator(admin, revisions=["0031"]) as operator:
+            for cohort, face in (("treasury", "100"), ("corporate", "2000")):
+                base = controlled_bond(cohort, clock, mature=cohort == "corporate", archive=BOND_INPUTS)
+                key = BOND_PAYMENT_ISSUES[cohort][0]
+                payload = base.entry_contract.model_dump(mode="json")
+                payload["terms"]["issue_id"] = payload["terms"]["review"]["issue_id"] = key
+                entry = reviewed_packet(payload)
+                current = renew_contract(entry, now)
+                slots = derive_contract_schedule(current, as_of=now).obligations
+                first = slots[0]
+                assert first.nominal_on == nominal and first.due_on > nominal
+                assert first.cutoff_at < first.payable_at < now
+                async with operator.begin() as db:
+                    accepted = await publish_bond_input(
+                        db, controlled_quote(entry, base.buy_at, archive=BOND_INPUTS),
+                        contract=entry, clock=lambda: base.buy_at,
+                    )
+                    assert accepted.version_id is not None, accepted.refusal
+                owner = OwnedActivePortfolio(chosen, targets[chosen].user_id)
+                buy = await fill_bond(trading, owner, key, settings, base.buy_at, face=face)
+                sell = None
+                if cohort == "corporate":
+                    other = OwnedActivePortfolio(frozen, targets[frozen].user_id)
+                    await fill_bond(trading, other, key, settings, base.buy_at, face=face)
+                else:
+                    sale_at = datetime.combine(first.due_on, time(11), NEW_YORK).astimezone(UTC)
+                    assert first.payable_at <= sale_at < now
+                    sale_contract = renew_contract(entry, sale_at)
+                    async with operator.begin() as db:
+                        accepted = await publish_bond_input(
+                            db, controlled_quote(sale_contract, sale_at, archive=BOND_INPUTS),
+                            contract=sale_contract, clock=lambda: sale_at,
+                        )
+                        assert accepted.version_id is not None, accepted.refusal
+                    sell = await fill_bond(
+                        trading, owner, key, settings, sale_at, face=face, side="sell",
+                    )
+                    assert sell.face_after == 0
+                async with operator.begin() as db:
+                    renewed = await publish_bond_contract(db, current, clock=lambda: now)
+                    assert renewed.changed and not renewed.held
+                async with trading() as db:
+                    await db.execute(text("SET LOCAL ROLE birja_app"))
+                    state = await load_bond_market_state(db, key, as_of=now)
+                    assert state is not None and state.qualification.price is None
+                results[cohort] = {
+                    "issue_key": key, "buy_at": buy.executed_at.isoformat(),
+                    "sale_at": sell.executed_at.isoformat() if sell else None,
+                    "cost_basis": str(buy.total), "nominal": nominal.isoformat(),
+                    "due_on": first.due_on.isoformat(), "cutoff_at": first.cutoff_at.isoformat(),
+                    "payable_at": first.payable_at.isoformat(), "quote_refusal": state.qualification.reason,
+                }
+        print(json.dumps({"database_as_of": now.isoformat(), "issues": results}))
+    finally:
+        await admin.dispose()
+
+
+async def bond_settlement_facts(selected, closing, capture=False):
+    bond_guard()
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    admin = create_async_engine(os.environ["DATABASE_URL"])
+    try:
+        async with admin.connect() as conn:
+            roots = await settlement_portfolios(conn, selected, closing)
+        if capture:
+            await fixture_daily_capture(selected, previous_day=False)
+        async with admin.connect() as conn:
+            receipt_rows = (await conn.execute(text("""
+                SELECT p.portfolio_id, p.id, p.kind, p.amount, p.face_before, p.face_after,
+                       p.basis_before, p.basis_after, p.effective_on, p.recorded_at
+                FROM bond_payment_receipts p
+                WHERE p.portfolio_id IN (:chosen, :closing)
+                ORDER BY p.id
+            """), {"chosen": int(selected), "closing": int(closing)})).mappings().all()
+        print(json.dumps({
+            "closed_cash": str(roots[int(closing)].cash),
+            "closed_at": roots[int(closing)].closed_at,
+            "receipts": [
+                {key: format(value, "f") if isinstance(value, Decimal) else value for key, value in row.items()}
+                for row in receipt_rows
+            ],
+        }, default=str))
+    finally:
+        await admin.dispose()
 
 
 async def traded_listing(db, symbol=CATALOG_TRADED):
@@ -1291,10 +1627,25 @@ if __name__ == "__main__":
     if sys.argv[1] == "serve":
         import uvicorn
 
+        if os.environ.get("BIRJA_E2E_BONDS") == "1":
+            from app.services import bond_markets
+
+            register_bond_payment_issues()
+            bond_markets.bond_clock = bond_clock
         if os.environ.get("BIRJA_E2E_CATALOG") == "1":
             uvicorn.run(catalog_app(), host="0.0.0.0", port=8000)
         else:
             uvicorn.run("app.main:create_app", factory=True, host="0.0.0.0", port=8000)
+    elif sys.argv[1] in {"bond-publish", "bond-reprice"}:
+        asyncio.run(prepare_bonds(reprice=sys.argv[1] == "bond-reprice"))
+    elif sys.argv[1] == "bond-clock":
+        set_bond_clock(sys.argv[2])
+    elif sys.argv[1] == "bond-scheduler-enroll":
+        asyncio.run(enroll_bond_scheduler())
+    elif sys.argv[1] == "bond-settlement-seed":
+        asyncio.run(prepare_bond_settlement(*sys.argv[2:]))
+    elif sys.argv[1] in {"bond-settlement-facts", "bond-settlement-capture"}:
+        asyncio.run(bond_settlement_facts(*sys.argv[2:], capture=sys.argv[1].endswith("capture")))
     elif sys.argv[1].startswith("catalog-"):
         catalog_command(*sys.argv[1:])
     else:

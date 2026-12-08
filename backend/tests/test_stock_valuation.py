@@ -596,7 +596,13 @@ async def test_actual_stock_portfolio_wire_preserves_plain_strings_and_mark_iden
     value = response.json()
     assert value["valuation_complete"] and value["unvalued_holding_count"] == 0
     assert value["known_value"] == value["total_value"] == "9998.00"
-    assert value["class_values"] == {"cash": "9796.00", "stocks": "202.00", "crypto": "0.00"}
+    assert value["class_values"] == {
+        "cash": "9796.00",
+        "stocks": "202.00",
+        "crypto": "0.00",
+        "bonds": "0.00",
+    }
+    assert value["pending_bond_cash"] == []
     holding = value["holdings"][0]
     assert holding["asset_class"] == "stock" and holding["coin_id"] == str(cid)
     assert holding["stock_mark"]["mark_mode"] == "fresh" and holding["stock_mark"]["feed"] == "iex"

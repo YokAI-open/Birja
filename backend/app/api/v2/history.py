@@ -8,7 +8,7 @@ from pydantic import ValidationError
 
 from app.api.v1.stock_trades import PrivateRoute
 from app.core.deps import DbDep, OwnedActivePortfolioDep
-from app.schemas.event_history import EventHistoryFilters, EventHistoryPage
+from app.schemas.event_history import BondEventHistoryFilters, EventHistoryPage
 from app.schemas.history import HistoryPage
 from app.services import event_history, history
 
@@ -54,7 +54,7 @@ async def trades(
     "/event-history",
     response_model=EventHistoryPage,
     summary="Read one portfolio's financial event history",
-    description="Reads owned trades, dividends, splits, corrections and their private originals.",
+    description="Reads owned trades, stock events and contractual bond payments.",
 )
 async def events(
     portfolio: OwnedActivePortfolioDep,
@@ -62,20 +62,20 @@ async def events(
     limit: Limit = "25",
     cursor: Cursor = None,
     activity: Annotated[
-        str, Query(description="Activity: all, buy, sell, dividend or split")
+        str, Query(description="Activity: all, buy, sell, dividend, split, coupon or principal")
     ] = "all",
-    asset: Annotated[str, Query(description="Asset class: all, stock or crypto")] = "all",
+    asset: Annotated[str, Query(description="Asset class: all, stock, crypto or bond")] = "all",
 ) -> EventHistoryPage:
     size = _limit(limit)
     try:
-        filters = EventHistoryFilters.model_validate({"activity": activity, "asset": asset})
+        filters = BondEventHistoryFilters.model_validate({"activity": activity, "asset": asset})
     except ValidationError:
         raise HTTPException(
             422, detail={"code": "invalid_filter", "message": "Invalid history filter."}
         ) from None
     try:
         return await event_history.list_event_history(
-            db, portfolio=portfolio, limit=size, cursor=cursor, filters=filters
+            db, portfolio=portfolio, limit=size, cursor=cursor, filters=filters, include_bonds=True
         )
     except event_history.InvalidCursor:
         raise _cursor_error() from None

@@ -39,7 +39,7 @@
 }
 
 .history-filters select {
-  width: 9rem;
+  width: 12.5rem;
   min-width: 0;
   border: 1px solid var(--input);
   border-radius: var(--radius-control);
@@ -125,6 +125,12 @@
   flex: 0 1 auto;
 }
 
+.history-event-effective {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+}
+
 @media (min-width: 741px) {
   .history-workspace {
     margin-top: 46px;
@@ -134,10 +140,6 @@
 @media (max-width: 740px) {
   .history-filters {
     flex-basis: 100%;
-  }
-
-  .history-filters select {
-    width: 8rem;
   }
 
   .history-filters select:last-child {

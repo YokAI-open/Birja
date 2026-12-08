@@ -9,6 +9,7 @@ import os
 import re
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import zipfile
@@ -17,16 +18,28 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = "birja-phase09-e2e-test"
+BOND_INPUTS = ROOT / (
+    ".planning/phases/28-qualify-bond-sources-and-prices/28-QUALIFICATION-INPUTS.json"
+)
+BOND_INPUT_TARGET = "/phase29-bond-inputs.json"
+BOND_HELPERS = ROOT / "backend/tests/bond_payment_fixtures.py"
+BOND_HELPER_TARGET = "/app/bond_payment_fixtures.py"
+# The guarded dividend browser fixture also authenticates this synthetic role.
+BOND_SCHEDULER_URL = "postgresql+asyncpg://birja_scheduler:syntheticSchedulerE2E@postgres:5432/birja"
+BOND_STATIC_COMMAND = [
+    "sh", "-c",
+    "pnpm run build && exec pnpm exec vite preview --host 0.0.0.0 --port 5173 --strictPort",
+]
 
 
 def browser_specs(suite):
     retained = ('auth', 'csp', 'health', 'markets', 'trade', 'stocks',
                 'stock-trades', 'stock-catalog', 'stock-actions', 'dividends-history',
                 'portfolio-history', 'portfolio-ownership', 'portfolio-strategies',
-                'portfolio-deletion')
+                'portfolio-deletion', 'bond-trades', 'bond-payments')
     selections = {'all': retained, 'stocks': ('stock-trades',),
                   'actions': ('stock-actions',), 'dividends': ('dividends-history',),
-                  'catalog': ('stock-catalog',),
+                  'catalog': ('stock-catalog',), 'bonds': ('bond-trades', 'bond-payments'),
                   'portfolios': ('portfolio-ownership', 'portfolio-strategies', 'portfolio-deletion')}
     if suite not in selections:
         raise ValueError('unsupported browser suite')
@@ -43,7 +56,11 @@ def require_browser_specs(specs, *, directory=None):
 
 def source_snapshot():
     """Bind rendered review evidence to actual source, including uncommitted files."""
-    paths = [ROOT / 'frontend/package-lock.json', ROOT / 'backend/uv.lock', Path(__file__),
+    paths = [ROOT / 'frontend/package-lock.json', ROOT / 'frontend/pnpm-lock.yaml',
+             ROOT / 'frontend/Dockerfile', ROOT / 'frontend/vite.config.ts',
+             ROOT / 'backend/Dockerfile', ROOT / 'backend/uv.lock',
+             ROOT / 'docker-compose.yml', BOND_INPUTS, BOND_HELPERS, Path(__file__),
+             ROOT / 'deploy/db/bootstrap-roles.sql', ROOT / 'deploy/tests/test-dev-bootstrap.py',
              ROOT / 'deploy/tests/dividend-execution-fixture.py',
              ROOT / 'frontend/index.html', ROOT / 'frontend/public/brand/icon-96.png',
              ROOT / 'frontend/public/brand/logo-240.webp']
@@ -85,10 +102,14 @@ def finish_review(directory, source, commit, phase=12):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite", choices=("all", "stocks", "actions", "dividends", "portfolios", "catalog"), default="all")
+    parser.add_argument("--suite", choices=("all", "stocks", "actions", "dividends", "portfolios", "catalog", "bonds"), default="all")
     parser.add_argument("--review-dir", type=Path, help="Exclusive synthetic Phase12 review directory under /tmp")
     parser.add_argument("--grep", help="Optional bounded Playwright test-name selector")
+    parser.add_argument("--verify-bond-bootstrap", action="store_true",
+                        help="Verify guarded fresh and upgraded bootstrap on the running backend image")
     args = parser.parse_args()
+    if args.verify_bond_bootstrap and args.suite not in ("all", "bonds"):
+        parser.error("--verify-bond-bootstrap requires the all or bonds suite")
     required_specs = browser_specs(args.suite)
     require_browser_specs(required_specs)
     source = source_snapshot()
@@ -118,6 +139,7 @@ def main():
     )
     envfile.chmod(0o600)
     catalog_fixture = "1" if args.suite in ("all", "catalog") else "0"
+    bond_fixture = args.suite in ("all", "bonds")
     services = {
         name: {"restart": "no"}
         for name in ("postgres", "redis", "backend", "scheduler", "frontend")
@@ -144,6 +166,7 @@ def main():
         environment={
             "BIRJA_E2E_GUARD": "phase09-isolated",
             "BIRJA_E2E_CATALOG": catalog_fixture,
+            "BIRJA_E2E_BONDS": "1" if bond_fixture else "0",
             "BIRJA_E2E_ANCHOR": datetime.now(UTC).isoformat(),
             "COMPOSE_PROJECT_NAME": PROJECT,
             # The complete synthetic suite sends more than100 console codes.
@@ -156,6 +179,15 @@ def main():
             "python -m app.db.dev_bootstrap --migrate && exec python /e2e/stock-trade-fixture.py serve",
         ],
     )
+    if bond_fixture:
+        services["backend"]["volumes"].extend([
+            {"type": "bind", "source": str(source_path), "target": target, "read_only": True}
+            for source_path, target in ((BOND_INPUTS, BOND_INPUT_TARGET),
+                                        (BOND_HELPERS, BOND_HELPER_TARGET))
+        ])
+        services["backend"]["environment"]["BIRJA_E2E_BOND_SCHEDULER_URL"] = BOND_SCHEDULER_URL
+        services["scheduler"]["environment"] = {"DATABASE_URL": BOND_SCHEDULER_URL}
+        services["frontend"]["command"] = BOND_STATIC_COMMAND
     services["frontend"]["ports"] = [f"127.0.0.1:{port}:5173"]
     # YAML reset tags remove base persistent mounts; the rest is JSON-compatible YAML.
     # Generate each service as a JSON object, replacing only the fixed RESET sentinel.
@@ -188,6 +220,9 @@ def main():
         env['BIRJA_PHASE12_REVIEW_DIR'] = str(args.review_dir)
         if args.review_dir.name.startswith('birja-phase14-ui-capture-'):
             env['BIRJA_PHASE14_REVIEW_DIR'] = str(args.review_dir)
+    if bond_fixture:
+        env['BIRJA_PHASE29_EVIDENCE'] = str(work)
+        env['BIRJA_PHASE30_EVIDENCE'] = str(work)
     env['BIRJA_PHASE12_SOURCE'] = subprocess.check_output(
         ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     if 'BIRJA_PHASE14_REVIEW_DIR' in env:
@@ -266,10 +301,18 @@ def main():
             assert service["restart"] == "no"
             if name == "backend":
                 mounts = service.get("volumes", [])
-                assert len(mounts) == 2 and mounts[0]["read_only"] and mounts[0]["target"] == "/e2e"
+                assert len(mounts) == 2 + 2 * bond_fixture and mounts[0]["read_only"] and mounts[0]["target"] == "/e2e"
                 assert mounts[0]["source"] == str(ROOT / "frontend/e2e")
                 assert mounts[1]["read_only"] and mounts[1]["target"] == "/browser-fixtures"
                 assert mounts[1]["source"] == str(ROOT / "deploy/tests")
+                if bond_fixture:
+                    for mount, source_path, target in zip(
+                        mounts[2:], (BOND_INPUTS, BOND_HELPERS), (BOND_INPUT_TARGET, BOND_HELPER_TARGET),
+                        strict=True,
+                    ):
+                        assert (
+                            mount["type"], mount["source"], mount["target"], mount["read_only"]
+                        ) == ("bind", str(source_path), target, True)
             else:
                 assert not service.get("volumes")
             if name != "frontend":
@@ -278,6 +321,16 @@ def main():
         assert cfg["services"]["backend"]["environment"]["EMAIL_BACKEND"] == "console"
         assert cfg["services"]["backend"]["environment"]["ENV"] == "dev"
         assert cfg["services"]["backend"]["environment"]["BIRJA_E2E_CATALOG"] == catalog_fixture
+        assert cfg["services"]["backend"]["environment"]["BIRJA_E2E_BONDS"] == (
+            "1" if bond_fixture else "0"
+        )
+        if bond_fixture:
+            assert cfg["services"]["frontend"]["command"] == BOND_STATIC_COMMAND
+            assert cfg["services"]["scheduler"]["command"] == ["python", "-m", "app.tasks.scheduler"]
+            assert cfg["services"]["scheduler"]["environment"]["DATABASE_URL"] == BOND_SCHEDULER_URL
+            assert cfg["services"]["backend"]["environment"]["BIRJA_E2E_BOND_SCHEDULER_URL"] == (
+                BOND_SCHEDULER_URL
+            )
         assert cfg["services"]["backend"]["environment"]["COMPOSE_PROJECT_NAME"] == PROJECT
         assert cfg["services"]["backend"]["environment"]["RL_SEND_GLOBAL_LIMIT"] == "200"
         assert cfg["services"]["backend"]["environment"]["STOCK_DATA_ENABLED"] == "false"
@@ -311,10 +364,51 @@ def main():
                                 '/e2e/portfolio-browser-fixture.py', 'legacy'])
         run(
             "up-app",
-            dc + ["up", "--no-build", "-d", "--wait", "--wait-timeout", "180"],
+            dc + ["up", "--no-build", "-d", "--wait", "--wait-timeout", "180"]
+            + (["backend", "frontend"] if bond_fixture else []),
             timeout=240,
         )
+        if bond_fixture:
+            publication = run('bond-publication', dc + [
+                'exec', '-T', 'backend', 'python', '/e2e/stock-trade-fixture.py',
+                'bond-publish',
+            ])
+            published = json.loads(publication.stdout)
+            if (published["revision"], published["publisher"]) != ("0031", "birja_migrator"):
+                raise RuntimeError("Unexpected bond candidate publication role or schema")
+            run("enroll-bond-scheduler", dc + [
+                "exec", "-T", "backend", "python", "/e2e/stock-trade-fixture.py", "bond-scheduler-enroll",
+            ])
+            run("up-bond-scheduler", dc + [
+                "up", "--no-build", "-d", "--wait", "--wait-timeout", "60", "scheduler",
+            ])
+            images = run('bond-images', dc + ['images', '--format', 'json'])
+            backend = run("bond-backend-id", dc + ["ps", "-q", "backend"]).stdout.strip()
+            if not re.fullmatch(r"[a-f0-9]{12,64}", backend):
+                raise RuntimeError("Expected one owned backend container")
+            runtime = run("bond-runtime-image", [
+                "docker", "inspect", "--type", "container", "--format", "{{.Image}}", backend,
+            ]).stdout.strip()
+            if not re.fullmatch(r"sha256:[a-f0-9]{64}", runtime):
+                raise RuntimeError("Expected exact backend image SHA-256")
+            if args.verify_bond_bootstrap:
+                run("bond-dev-bootstrap", [
+                    sys.executable, str(ROOT / "deploy/tests/test-dev-bootstrap.py"), "--image", runtime,
+                ], timeout=900)
         run("browser-" + args.suite, pw, timeout=1800 if args.suite == "all" else 900)
+        if bond_fixture:
+            if source != source_snapshot():
+                raise RuntimeError('Source drift during bond candidate proof')
+            manifest = {
+                'git_commit': env['BIRJA_PHASE12_SOURCE'], 'source_sha256': source,
+                'project': PROJECT, 'suite': args.suite, 'grep': args.grep,
+                'compiled_frontend': True,
+                'runtime_images': json.loads(images.stdout),
+                'backend_runtime_id': runtime,
+                'bootstrap_verified': args.verify_bond_bootstrap,
+                'publication': published,
+            }
+            (work / 'bond-candidate.json').write_text(json.dumps(manifest, indent=2) + '\n')
         if args.review_dir is not None:
             finish_review(args.review_dir, source, env['BIRJA_PHASE12_SOURCE'],
                           phase=14 if 'BIRJA_PHASE14_REVIEW_DIR' in env else 12)
