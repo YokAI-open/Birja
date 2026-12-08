@@ -62,3 +62,15 @@ wait for the actual signed-out Email field before navigating. The targeted
 Chromium run passed both cases on the isolated stack. Prettier, TypeScript
 and independent review passed. The tests retain the original OTP,
 portfolio balance and identity isolation assertions.
+
+### Feature integration
+
+The owner explicitly approved merging [PR #67](https://github.com/YokAI-open/Birja/pull/67)
+with head `264ceb68e42c352caa2d79f1d81346af632000cd` into `develop`.
+[CI run 47922218662](https://github.com/YokAI-open/Birja/actions/runs/47922218662)
+passed backend, frontend, image, e2e, ops and ci-pass. The required ci-pass
+check pointed to that run. The verified recovery tooling artifact is ID
+`16109390181`. On December 8, 2026 GitHub created merge commit
+`11498fb22a0cb7c9c9ca6556be78a74d829fd3e7`. The local readback matched both
+intended parents and the tested feature tree. This PR artifact qualifies the
+feature integration. The published release requires the artifact from main CI.
