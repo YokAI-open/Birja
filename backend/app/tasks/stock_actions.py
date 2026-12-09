@@ -39,6 +39,8 @@ from app.services.alpaca_actions import (
     ActionError,
     ActionEvidence,
     KnownIDContinuation,
+    _cursor,
+    _same_edge_millisecond,
     fetch_action_snapshot,
     recheck_action_ids,
     replay_action_mutations,
@@ -70,6 +72,11 @@ NEXT_COHORT_KEY = "sim:stock:actions:next-cohort"
 REPLAY_RESIZE_REASONS = frozenset(
     {"response_limit", "byte_budget", "mutation_budget", "replay_timeout"}
 )
+REPLAY_ANCHOR_LOOKBACK_HOURS = (1, 24)
+REPLAY_DEFER_REASONS = frozenset(
+    {"attempt_budget", "account_budget", "cycle_budget", "provider_quota"}
+)
+REPLAY_RETRY_REASONS = REPLAY_RESIZE_REASONS | {"source_gap", "replay_unavailable"}
 CURSOR_REJECTIONS = frozenset({"page_token_rejected", "cursor_loop", "known_cursor_mismatch"})
 PENDING_REASONS = REPLAY_RESIZE_REASONS | frozenset(
     {
@@ -556,6 +563,7 @@ def _shared_progress(stages: list[dict[str, Any]], policy_key: str) -> dict[str,
         "replay_at",
         "replay_end",
         "replay_terminal",
+        "replay_cursor",
         "known_sweep",
         "calendar_review_generation",
         "observations",
@@ -631,6 +639,168 @@ def _replay_progress(
         next_end = since + (end - since) / 2
         return since, next_end, None, "replay_density_limit" if next_end <= since else batch.reason
     return since, end, None, batch.reason
+
+
+@dataclass(frozen=True)
+class _ReplayCursor:
+    position: str
+    at: datetime
+    terminal: str | None = None
+    terminal_at: datetime | None = None
+    search: int = 0
+    retried: bool = False
+
+    def fields(self) -> dict[str, Any]:
+        return {
+            "position": self.position,
+            "at": self.at.isoformat(),
+            "terminal": self.terminal,
+            "terminal_at": self.terminal_at.isoformat() if self.terminal_at is not None else None,
+            "search": self.search,
+            "retried": self.retried,
+        }
+
+
+def _replay_cursor(value: Any, frontier: datetime, target: datetime) -> _ReplayCursor | None:
+    if not isinstance(value, dict):
+        return None
+    try:
+        position = _cursor(value["position"])
+        at = datetime.fromisoformat(value["at"])
+        terminal = value["terminal"]
+        terminal_at = value["terminal_at"]
+        search = value["search"]
+        retried = value["retried"]
+        if (
+            not frontier <= at <= target
+            or not _same_edge_millisecond(at, at, position)
+            or type(search) is not int
+            or not 0 <= search < len(REPLAY_ANCHOR_LOOKBACK_HOURS)
+            or type(retried) is not bool
+        ):
+            return None
+        if terminal is None and terminal_at is None:
+            return _ReplayCursor(position, at, search=search, retried=retried)
+        terminal = _cursor(terminal)
+        terminal_at = datetime.fromisoformat(terminal_at)
+        if (
+            position <= terminal
+            and at <= terminal_at <= target
+            and _same_edge_millisecond(terminal_at, terminal_at, terminal)
+        ):
+            return _ReplayCursor(position, at, terminal, terminal_at, search, retried)
+    except ActionError, KeyError, TypeError, ValueError:
+        pass
+    return None
+
+
+class _ReplayBounds(TypedDict, total=False):
+    since: datetime
+    until: datetime
+    since_id: str
+    until_id: str
+    id_time_bounds: tuple[datetime, datetime]
+
+
+@dataclass(frozen=True)
+class _ReplayStep:
+    batch: ActionBatch | None
+    frontier: datetime
+    end: datetime
+    terminal: dict[str, str] | None
+    cursor: _ReplayCursor | None
+    reason: str
+
+
+def _accepted_replay_cursor(batch: ActionBatch) -> str | None:
+    if (
+        batch.continuation is not None
+        and batch.continuation_at is not None
+        and (batch.complete or batch.reason in REPLAY_RESIZE_REASONS)
+        and _same_edge_millisecond(batch.continuation_at, batch.continuation_at, batch.continuation)
+    ):
+        return batch.continuation
+    return None
+
+
+def _retry_replay_cursor(cursor: _ReplayCursor, reason: str) -> _ReplayCursor | None:
+    if reason in REPLAY_DEFER_REASONS:
+        return cursor
+    if reason in REPLAY_RETRY_REASONS and not cursor.retried:
+        return replace(cursor, retried=True)
+    return None
+
+
+async def _replay_step(
+    fetch: Callable[[_ReplayBounds], Awaitable[ActionBatch]],
+    frontier: datetime,
+    end: datetime,
+    target: datetime,
+    origin: datetime,
+    cursor: _ReplayCursor | None,
+    *,
+    allow_cursor: bool,
+) -> _ReplayStep:
+    if cursor is None:
+        batch = await fetch({"since": frontier, "until": end})
+        start, next_end, terminal, reason = _replay_progress(batch, frontier, end, target, origin)
+        position = _accepted_replay_cursor(batch)
+        if allow_cursor and not batch.complete and position is not None:
+            cursor = _ReplayCursor(position, cast(datetime, batch.continuation_at))
+        return _ReplayStep(batch, start, next_end, terminal, cursor, reason)
+
+    if cursor.terminal is None:
+        lookback = timedelta(hours=REPLAY_ANCHOR_LOOKBACK_HOURS[cursor.search])
+        since = max(frontier, target - lookback)
+        discovery = await fetch({"since": since, "until": target})
+        if discovery.complete and since == frontier:
+            start, next_end, terminal, reason = _replay_progress(
+                discovery, frontier, target, target, origin
+            )
+            return _ReplayStep(discovery, start, next_end, terminal, None, reason)
+        anchor = _accepted_replay_cursor(discovery)
+        anchor_at = discovery.continuation_at
+        if (
+            anchor is not None
+            and anchor_at is not None
+            and anchor > cursor.position
+            and anchor_at >= cursor.at
+        ):
+            cursor = replace(cursor, terminal=anchor, terminal_at=anchor_at, retried=False)
+        elif cursor.search + 1 < len(REPLAY_ANCHOR_LOOKBACK_HOURS) and discovery.complete:
+            cursor = replace(cursor, search=cursor.search + 1, retried=False)
+        else:
+            cursor = _retry_replay_cursor(cursor, discovery.reason)
+        # A tail probe only locates a real terminal event. Its observations
+        # must be processed in order when the cursor reaches that event.
+        return _ReplayStep(None, frontier, end, None, cursor, discovery.reason)
+
+    batch = await fetch(
+        {
+            "since_id": cursor.position,
+            "until_id": cursor.terminal,
+            "id_time_bounds": (frontier, target),
+        }
+    )
+    position = _accepted_replay_cursor(batch)
+    position_at = batch.continuation_at
+    if batch.complete:
+        if position != cursor.terminal or position_at != cursor.terminal_at:
+            return _ReplayStep(None, frontier, end, None, None, "source_gap")
+        # Re-read the terminal millisecond inclusively before the final clean
+        # timestamp EOF. Never publish a current window from a partial page.
+        at = cast(datetime, position_at)
+        tail = max(frontier, at.replace(microsecond=at.microsecond // 1000 * 1000))
+        return _ReplayStep(batch, tail, target, None, None, batch.reason)
+    if position is not None and position_at is not None and position > cursor.position:
+        cursor = replace(cursor, position=position, at=position_at, retried=False)
+    else:
+        cursor = _retry_replay_cursor(cursor, batch.reason)
+        if cursor is not None and not batch.uncertain_coin_ids:
+            # The next attempt re-reads this part of the stream. Retain the
+            # accepted position without creating a catalog-wide action hold.
+            return _ReplayStep(None, frontier, end, None, cursor, batch.reason)
+    return _ReplayStep(batch, frontier, end, None, cursor, batch.reason)
 
 
 def _reserve_cap(budget: ActionBudget, checked: datetime, cap: int | None = None) -> int | None:
@@ -775,6 +945,9 @@ async def _refresh(
     terminal = _retained_terminal(prior, policy_key, until, replay_start)
     if since == until and terminal is None and prior.get("replay_terminal"):
         since = replay_start
+    replay_cursor = (
+        None if source_only else _replay_cursor(prior.get("replay_cursor"), since, until)
+    )
     blocked = set(cast(list[int], prior.get("blocked_coins", [])))
     observations = int(prior.get("observations", 0))
     rest_retried = bool(prior.get("rest_retried"))
@@ -802,6 +975,7 @@ async def _refresh(
             "replay_frontier": frontier.isoformat(),
             "replay_end": next_replay_end.isoformat(),
             "replay_terminal": terminal,
+            "replay_cursor": replay_cursor.fields() if replay_cursor is not None else None,
             "known_sweep": sweep.as_progress() if sweep is not None else None,
             "observations": observations,
             "blocked_coins": sorted(blocked),
@@ -893,33 +1067,46 @@ async def _refresh(
             **scope,
         )
 
-    async def replay_next() -> None:
-        nonlocal replay_attempted, frontier, next_replay_end, terminal, reason, observations
-        if terminal is not None or replay_attempted or budget.attempts >= budget.max_attempts:
-            return
-        replay_attempted = True
-        replay = await replay_action_mutations(
+    async def fetch_replay(bounds: _ReplayBounds) -> ActionBatch:
+        return await replay_action_mutations(
             http,
             mappings,
             evidence,
             now,
             budget,
-            since=frontier,
-            until=next_replay_end,
             lease=lease,
             featured_calendar=original["calendar"],
             **scope,
+            **bounds,
         )
-        batches.append(replay)
-        blocked.update(replay.uncertain_coin_ids)
-        observations += len(replay.observations)
-        frontier, next_replay_end, terminal, reason = _replay_progress(
-            replay,
+
+    async def replay_next() -> None:
+        nonlocal \
+            replay_attempted, \
+            frontier, \
+            next_replay_end, \
+            terminal, \
+            reason, \
+            observations, \
+            replay_cursor
+        if terminal is not None or replay_attempted or budget.attempts >= budget.max_attempts:
+            return
+        replay_attempted = True
+        step = await _replay_step(
+            fetch_replay,
             frontier,
             next_replay_end,
             until,
             replay_start,
+            replay_cursor,
+            allow_cursor=not source_only,
         )
+        frontier, next_replay_end, terminal = step.frontier, step.end, step.terminal
+        replay_cursor, reason = step.cursor, step.reason
+        if step.batch is not None:
+            batches.append(step.batch)
+            blocked.update(step.batch.uncertain_coin_ids)
+            observations += len(step.batch.observations)
 
     http.event_hooks["request"].append(before_request)
     try:
@@ -986,6 +1173,7 @@ async def _refresh(
             frontier = replay_start
             next_replay_end = until
             terminal = None
+            replay_cursor = None
     finally:
         http.event_hooks["request"].remove(before_request)
     complete = terminal is not None and sweep is not None and sweep.complete and next_date > horizon
@@ -1001,6 +1189,7 @@ async def _refresh(
         advanced=(
             next_date > start
             or frontier > since
+            or staged["replay_cursor"] != prior.get("replay_cursor")
             or page_token != prior.get("continuation")
             or staged["known_sweep"] != prior.get("known_sweep")
         ),
@@ -1599,6 +1788,9 @@ async def _refresh_catalog(
     terminal = _retained_terminal(prior, policy_key, window.target, replay_start)
     if frontier == window.target and terminal is None and prior.get("replay_terminal"):
         frontier = replay_start
+    replay_cursor = (
+        None if source_only else _replay_cursor(prior.get("replay_cursor"), frontier, window.target)
+    )
     blocked = set(cast(list[int], prior.get("blocked_coins", [])))
     observations = int(prior.get("observations", 0))
     rest_retried = bool(prior.get("rest_retried"))
@@ -1620,41 +1812,55 @@ async def _refresh_catalog(
             "replay_at": frontier.isoformat(),
             "replay_end": next_replay_end.isoformat(),
             "replay_terminal": terminal,
+            "replay_cursor": replay_cursor.fields() if replay_cursor is not None else None,
             "known_sweep": sweep.as_progress() if sweep is not None else None,
             "observations": observations,
             "blocked_coins": sorted(blocked),
             "reason": reason,
         }
 
-    async def replay_next() -> None:
-        nonlocal replay_attempted, frontier, next_replay_end, terminal, reason, observations
-        if terminal is not None or replay_attempted or budget.attempts >= budget.max_attempts:
-            return
-        replay_attempted = True
-        batch = await replay_action_mutations(
+    async def fetch_replay(bounds: _ReplayBounds) -> ActionBatch:
+        return await replay_action_mutations(
             http,
             mappings,
             evidence,
             now,
             budget,
-            since=frontier,
-            until=next_replay_end,
             lease=lease,
             catalog=authorities,
             **scope,
+            **bounds,
         )
-        batches.append(batch)
-        blocked.update(batch.uncertain_coin_ids)
-        if not batch.complete and batch.reason not in PENDING_REASONS:
-            blocked.update(names)
-        observations += len(batch.observations)
-        frontier, next_replay_end, terminal, reason = _replay_progress(
-            batch,
+
+    async def replay_next() -> None:
+        nonlocal \
+            replay_attempted, \
+            frontier, \
+            next_replay_end, \
+            terminal, \
+            reason, \
+            observations, \
+            replay_cursor
+        if terminal is not None or replay_attempted or budget.attempts >= budget.max_attempts:
+            return
+        replay_attempted = True
+        step = await _replay_step(
+            fetch_replay,
             frontier,
             next_replay_end,
             window.target,
             replay_start,
+            replay_cursor,
+            allow_cursor=not source_only,
         )
+        frontier, next_replay_end, terminal = step.frontier, step.end, step.terminal
+        replay_cursor, reason = step.cursor, step.reason
+        if step.batch is not None:
+            batches.append(step.batch)
+            blocked.update(step.batch.uncertain_coin_ids)
+            if not step.batch.complete and step.batch.reason not in PENDING_REASONS:
+                blocked.update(names)
+            observations += len(step.batch.observations)
 
     async def save(stage_progress: dict[str, Any], complete: bool) -> None:
         async with sessionmaker.begin() as db:
@@ -1776,6 +1982,7 @@ async def _refresh_catalog(
             frontier = replay_start
             next_replay_end = window.target
             terminal = None
+            replay_cursor = None
     finally:
         http.event_hooks["request"].remove(before_request)
 
@@ -1794,6 +2001,7 @@ async def _refresh_catalog(
         advanced=(
             next_date > window.start
             or frontier > window.replay_at
+            or staged["replay_cursor"] != prior.get("replay_cursor")
             or page_token != window.token
             or staged["known_sweep"] != prior.get("known_sweep")
         ),
