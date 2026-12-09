@@ -17,7 +17,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import asdict, dataclass, field, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal, cast
 from uuid import UUID
@@ -1153,6 +1153,13 @@ def _ulid_millis(value: str) -> int:
     return result
 
 
+def _same_edge_millisecond(event_at: datetime, boundary: datetime, cursor: str) -> bool:
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    millisecond = timedelta(milliseconds=1)
+    event_bucket = (event_at - epoch) // millisecond
+    return event_bucket == (boundary - epoch) // millisecond == _ulid_millis(cursor)
+
+
 def _mutation_frame(
     data: bytes,
     ctx: _Context,
@@ -1200,9 +1207,18 @@ def _mutation_frame(
             kind = "partial_call"
         if kind not in _TYPES.values():
             raise ActionError("unknown_schema")
-        if (since is not None and (event_at < since or event_at > cast(datetime, until))) or (
-            since_id is not None and (cursor < since_id or cursor > cast(str, until_id))
-        ):
+        edge_extra = False
+        if since is not None:
+            end = cast(datetime, until)
+            if event_at < since or event_at > end:
+                boundary = since if event_at < since else end
+                if not _same_edge_millisecond(event_at, boundary, cursor):
+                    raise ActionError("outside_window")
+                # The provider includes the entire cursor millisecond at a
+                # time boundary. Keep exact timestamp coverage and allow the
+                # adjoining interval to process the extra event.
+                edge_extra = True
+        elif since_id is not None and (cursor < since_id or cursor > cast(str, until_id)):
             raise ActionError("outside_window")
         # Digests are transient deduplication, never persisted provider payloads.
         digest = hashlib.sha256(json.dumps(entry, sort_keys=True, default=str).encode()).digest()
@@ -1210,13 +1226,16 @@ def _mutation_frame(
             if seen[cursor] != digest:
                 raise ActionError("cursor_conflict")
             continue
-        if last is not None and cursor <= last:
+        previous = next(reversed(seen), last)
+        if previous is not None and cursor <= previous:
             raise ActionError("cursor_order")
+        seen[cursor] = digest
+        if edge_extra:
+            continue
         actions = _normalize(
             entry["ca"], kind, ctx, replay=True, cancelled=mutation == "delete", source_at=event_at
         )
         rows.extend(ActionObservation(action, mutation, cursor, event_at) for action in actions)
-        seen[cursor] = digest
         last = cursor
         terminal = terminal or cursor == until_id
     return rows, last, terminal
@@ -1317,12 +1336,14 @@ async def _replay(
                                     since_id,
                                     until_id,
                                 )
-                                await ctx.guard()
                                 rows.extend(page)
                                 last = next_cursor
                                 terminal = terminal or reached
                             frame.clear()
                             frame_size = 0
+                        # Frame decoding is synchronous. Recheck the authority at the
+                        # chunk boundary without reloading it for every frame.
+                        await ctx.guard()
                     await ctx.guard()
                     if buffer or frame:
                         raise ActionError("truncated_frame")

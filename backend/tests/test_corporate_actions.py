@@ -437,6 +437,37 @@ async def test_ingest_mutation_replay_and_conflict(actions):
             )
 
 
+async def test_featured_replay_preserves_revision_when_calendar_verification_changes(actions):
+    factory, cid, _, action, auth = actions
+    old_action = replace(action, dates_verified=False)
+    async with factory.begin() as db:
+        original = (
+            await persist_action_batch(
+                db, batch(old_action, mutation="insert", cursor="original"), auth
+            )
+        )[0]
+        latest = (
+            await persist_action_batch(db, batch(replace(old_action, rate=Decimal("0.5"))), auth)
+        )[0]
+        epoch = (await db.get(StockActionState, cid)).epoch
+    async with factory.begin() as db:
+        replayed = await persist_action_batch(
+            db,
+            batch(replace(old_action, dates_verified=True), mutation="insert", cursor="original"),
+            auth,
+        )
+        assert replayed == (original,)
+        assert (
+            await db.get(StockActionEvent, original.event_id)
+        ).current_revision_id == latest.revision_id
+        assert (await db.get(StockActionState, cid)).epoch == epoch
+        assert (await db.get(StockActionRevision, original.revision_id)).normalized_terms[
+            "dates_verified"
+        ] is False
+        assert await db.scalar(select(func.count()).select_from(StockActionRevision)) == 2
+        assert await db.scalar(select(func.count()).select_from(StockActionObservation)) == 2
+
+
 async def test_split_persistent_hold_survives_healthy_monitor(actions):
     factory, cid, _, action, auth = actions
     async with factory.begin() as db:

@@ -128,6 +128,23 @@ def _allowed(
     )
 
 
+def _calendar_scope(calendar: ProductAdmission) -> dict[str, Any] | None:
+    generation = calendar.calendar.get("operator_schedule_generation")
+    if type(generation) is not int or not 1 <= generation <= calendar.generation:
+        return None
+    # The operator keeps this generation only after reviewing the unchanged
+    # schedule. Exact, current admissions still guard requests and publication.
+    return asdict(calendar) | {
+        "generation": generation,
+        "reviewed_at": None,
+        "valid_from": None,
+        "valid_until": None,
+        "calendar": {
+            field: calendar.calendar[field] for field in ("exchanges", "version", "sources")
+        },
+    }
+
+
 def _featured_proof_key(
     authority: dict[str, ProductAdmission],
     mappings: list[StockMapping],
@@ -139,7 +156,7 @@ def _featured_proof_key(
         json.dumps(
             {
                 "authority": {
-                    k: asdict(v)
+                    k: (_calendar_scope(v) or asdict(v)) if k == "calendar" else asdict(v)
                     for k, v in authority.items()
                     if k in ("actions", "calendar", "reference")
                 },
@@ -540,6 +557,7 @@ def _shared_progress(stages: list[dict[str, Any]], policy_key: str) -> dict[str,
         "replay_end",
         "replay_terminal",
         "known_sweep",
+        "calendar_review_generation",
         "observations",
         "blocked_coins",
     )
@@ -551,6 +569,26 @@ def _shared_progress(stages: list[dict[str, Any]], policy_key: str) -> dict[str,
     ):
         return first
     return {}
+
+
+def _calendar_changed(stage: dict[str, Any], calendar: ProductAdmission) -> bool:
+    previous: object = stage.get("calendar_review_generation", calendar.generation)
+    return previous != calendar.generation
+
+
+def _restart_calendar_checks(
+    stage: dict[str, Any], baseline: datetime, calendar: ProductAdmission
+) -> dict[str, Any]:
+    # Raw replay proves provider emissions. Re-read snapshots and known events
+    # to interpret those emissions with the current reviewed calendar.
+    return stage | {
+        "calendar_review_generation": calendar.generation,
+        "next_date": baseline.date().isoformat(),
+        "continuation": None,
+        "rest_retried": False,
+        "rest_stalled": False,
+        "known_sweep": None,
+    }
 
 
 def _rest_progress(
@@ -585,7 +623,10 @@ def _replay_progress(
             if end == target
             else None
         )
-        return end, min(target, end + (end - since)), witness, batch.reason
+        # A dense interval can shrink to a single timestamp. After a verified
+        # close, grow from that same inclusive boundary so the replay catches up.
+        next_span = max((end - since) * 2, timedelta(microseconds=1))
+        return end, end + min(target - end, next_span), witness, batch.reason
     if batch.reason in REPLAY_RESIZE_REASONS:
         next_end = since + (end - since) / 2
         return since, next_end, None, "replay_density_limit" if next_end <= since else batch.reason
@@ -691,8 +732,12 @@ async def _refresh(
                     {"last_completed": stage["last_completed"]} if "last_completed" in stage else {}
                 )
             checked = await _clock(db)
+            calendar_changed = _calendar_changed(stage, original["calendar"])
+            if calendar_changed:
+                stage = _restart_calendar_checks(stage, baseline, original["calendar"])
             keep_lease = (
-                stage.get("policy_key") == policy_key
+                not calendar_changed
+                and stage.get("policy_key") == policy_key
                 and state.health == "current"
                 and state.covered_until is not None
                 and state.valid_until is not None
@@ -744,6 +789,7 @@ async def _refresh(
     def progress() -> dict[str, Any]:
         return {
             "policy_key": policy_key,
+            "calendar_review_generation": original["calendar"].generation,
             "target_until": until.isoformat(),
             "next_date": next_date.isoformat(),
             "segment_start": start.isoformat(),
@@ -1086,7 +1132,7 @@ def _catalog_proof_key(
             [
                 authority.binding.listing_id,
                 authority.fingerprint,
-                authority.calendar.generation,
+                _calendar_scope(authority.calendar) or authority.calendar.generation,
                 authority.ticker,
                 authority.journal_origin.isoformat(),
                 [
@@ -1106,7 +1152,11 @@ def _catalog_cohort_key(proofs: list[tuple[int, str]]) -> str:
 
 
 async def _prepare_catalog_action(
-    db: AsyncSession, authority: CatalogActionAuthority, scope: _Scope, proof_key: str
+    db: AsyncSession,
+    authority: CatalogActionAuthority,
+    scope: _Scope,
+    proof_key: str,
+    baseline: datetime,
 ) -> _CatalogCheckpoint:
     binding = authority.binding
     await lock_catalog_action_scope(db)
@@ -1155,6 +1205,9 @@ async def _prepare_catalog_action(
     stage = dict(state.staged_continuation or {})
     if not same_version or stage.get("state_epoch", state.epoch) != state.epoch:
         stage = {"last_completed": stage["last_completed"]} if "last_completed" in stage else {}
+    calendar_changed = _calendar_changed(stage, authority.calendar)
+    if calendar_changed:
+        stage = _restart_calendar_checks(stage, baseline, authority.calendar)
     covered_until = None
     snapshot_through = None
     if (
@@ -1166,9 +1219,11 @@ async def _prepare_catalog_action(
         and origin <= state.covered_until <= checked
     ):
         covered_until = state.covered_until
-        snapshot_through = date.fromisoformat(stage["snapshot_through"])
+        if not calendar_changed:
+            snapshot_through = date.fromisoformat(stage["snapshot_through"])
     keep_lease = (
-        covered_until is not None
+        not calendar_changed
+        and covered_until is not None
         and coverage is not None
         and state.health == "current"
         and state.admission_generation == authority.admission_id
@@ -1469,6 +1524,7 @@ async def _refresh_catalog(
         budget.remaining(persistence=True)
 
     stages = []
+    baseline = min(a.journal_origin for a in authorities)
     proof_keys = [
         _catalog_proof_key(
             authority, settings.stock_actions_future_days, settings.stock_actions_segment_days
@@ -1478,8 +1534,7 @@ async def _refresh_catalog(
     for authority, proof_key in zip(authorities, proof_keys, strict=True):
         await guard()
         async with sessionmaker.begin() as db:
-            stages.append(await _prepare_catalog_action(db, authority, scope, proof_key))
-    baseline = min(a.journal_origin for a in authorities)
+            stages.append(await _prepare_catalog_action(db, authority, scope, proof_key, baseline))
     policy_key = _catalog_cohort_key(
         [(a.binding.coin_id, key) for a, key in zip(authorities, proof_keys, strict=True)]
     )
@@ -1556,6 +1611,7 @@ async def _refresh_catalog(
     def progress() -> dict[str, Any]:
         return {
             "policy_key": policy_key,
+            "calendar_review_generation": authorities[0].calendar.generation,
             "target_until": window.target.isoformat(),
             "next_date": next_date.isoformat(),
             "continuation": page_token,

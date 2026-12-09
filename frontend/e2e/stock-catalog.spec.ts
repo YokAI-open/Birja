@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
-import { portfolioId, signInNewUser } from "./helpers.js";
+import { confirmUntilFilled, portfolioId, signInNewUser } from "./helpers.js";
 import {
   captureMarkets,
   expectStockChartRange,
@@ -623,13 +623,7 @@ test("catalog posts an ordinary dividend and split into the owned mixed portfoli
   await page.getByRole("list", { name: "Crypto" }).getByRole("button", { name: /BTC/ }).click();
   await page.getByRole("link", { name: "Trade BTC" }).click();
   await page.getByLabel("Amount").fill("100");
-  const cryptoFilled = page.getByRole("heading", { name: "Order filled" });
-  const cryptoUpdated = page.getByText("Price updated. Please review again.");
-  for (let attempt = 0; attempt < 3 && !(await cryptoFilled.isVisible()); attempt++) {
-    await page.getByRole("button", { name: "Confirm buy" }).click();
-    await expect(cryptoFilled.or(cryptoUpdated)).toBeVisible();
-  }
-  await expect(cryptoFilled).toBeVisible();
+  await confirmUntilFilled(page, "Confirm buy");
 
   await page.goto("/");
   await page.getByRole("button", { name: "US stocks", exact: true }).click();
