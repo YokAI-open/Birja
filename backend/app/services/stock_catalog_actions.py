@@ -320,17 +320,29 @@ async def catalog_action_candidates(
                     a.id,'catalog_actions',candidates.binding,candidates.listing,
                     :at,CAST(:fields AS jsonb))
             )
+        ), windows AS (
+            SELECT admitted.*,
+                   bool_or(is_selected) OVER same_window AS window_selected,
+                   max(observed_at) OVER same_window AS window_observed_at
+            FROM admitted
+            WINDOW same_window AS (PARTITION BY active_window)
         )
         SELECT coin_id, active_window
-        FROM admitted
+        FROM windows
         ORDER BY CASE
                    WHEN NOT in_progress THEN 1
                    WHEN :scan_all OR (
                      target_at<=:at
                      AND target_at>:at-CAST(:max_age_seconds AS integer)*interval '1 second'
                    ) THEN 0
+                   WHEN window_selected THEN 1
                    ELSE 2
-                 END, active_window,
+                 END,
+                 -- Resume stale windows with demand, keeping each window's cohort together.
+                 CASE WHEN NOT :scan_all AND in_progress
+                      AND target_at<=:at-CAST(:max_age_seconds AS integer)*interval '1 second'
+                   THEN window_observed_at END NULLS LAST,
+                 active_window,
                  -- At most three obligation slots for each waiting selection slot.
                  CASE WHEN NOT :scan_all AND NOT in_progress
                    THEN (lane_rank-1)*CASE WHEN is_selected THEN 3 ELSE 1 END ELSE 0 END,

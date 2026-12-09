@@ -113,6 +113,7 @@ class ActionBatch:
     uncertain_coin_ids: frozenset[int] = frozenset()
     known_continuation: KnownIDContinuation | None = None
     known_matches: tuple[tuple[str, str], ...] = ()
+    continuation_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -1153,11 +1154,12 @@ def _ulid_millis(value: str) -> int:
     return result
 
 
+def _utc_millis(at: datetime) -> int:
+    return (at - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(milliseconds=1)
+
+
 def _same_edge_millisecond(event_at: datetime, boundary: datetime, cursor: str) -> bool:
-    epoch = datetime(1970, 1, 1, tzinfo=UTC)
-    millisecond = timedelta(milliseconds=1)
-    event_bucket = (event_at - epoch) // millisecond
-    return event_bucket == (boundary - epoch) // millisecond == _ulid_millis(cursor)
+    return _utc_millis(event_at) == _utc_millis(boundary) == _ulid_millis(cursor)
 
 
 def _mutation_frame(
@@ -1169,13 +1171,14 @@ def _mutation_frame(
     until: datetime | None,
     since_id: str | None,
     until_id: str | None,
-) -> tuple[list[ActionObservation], str | None, bool]:
+) -> tuple[list[ActionObservation], str | None, datetime | None, bool]:
     entries = _decode(data)
     if isinstance(entries, dict) and entries:
         entries = [entries]
     if not isinstance(entries, list) or not entries:
         raise ActionError("invalid_frame")
     rows: list[ActionObservation] = []
+    last_at = None
     terminal = False
     for entry in entries:
         ctx.budget.mutations += 1
@@ -1207,19 +1210,21 @@ def _mutation_frame(
             kind = "partial_call"
         if kind not in _TYPES.values():
             raise ActionError("unknown_schema")
+        if since_id is not None and (cursor < since_id or cursor > cast(str, until_id)):
+            raise ActionError("outside_window")
         edge_extra = False
         if since is not None:
             end = cast(datetime, until)
             if event_at < since or event_at > end:
                 boundary = since if event_at < since else end
-                if not _same_edge_millisecond(event_at, boundary, cursor):
+                if since_id is not None or not _same_edge_millisecond(event_at, boundary, cursor):
                     raise ActionError("outside_window")
                 # The provider includes the entire cursor millisecond at a
                 # time boundary. Keep exact timestamp coverage and allow the
                 # adjoining interval to process the extra event.
                 edge_extra = True
-        elif since_id is not None and (cursor < since_id or cursor > cast(str, until_id)):
-            raise ActionError("outside_window")
+            if since_id is not None and not _same_edge_millisecond(event_at, event_at, cursor):
+                raise ActionError("invalid_envelope")
         # Digests are transient deduplication, never persisted provider payloads.
         digest = hashlib.sha256(json.dumps(entry, sort_keys=True, default=str).encode()).digest()
         if cursor in seen:
@@ -1237,8 +1242,9 @@ def _mutation_frame(
         )
         rows.extend(ActionObservation(action, mutation, cursor, event_at) for action in actions)
         last = cursor
+        last_at = event_at
         terminal = terminal or cursor == until_id
-    return rows, last, terminal
+    return rows, last, last_at, terminal
 
 
 async def _replay(
@@ -1252,6 +1258,7 @@ async def _replay(
 ) -> ActionBatch:
     rows: list[ActionObservation] = []
     last: str | None = None
+    last_at: datetime | None = None
     seen: dict[str, bytes] = {}
     terminal = False
     request = ctx.http.build_request(
@@ -1326,7 +1333,7 @@ async def _replay(
                                 if key == b"data":
                                     data.append(value.removeprefix(b" "))
                             if data:
-                                page, next_cursor, reached = _mutation_frame(
+                                page, next_cursor, next_at, reached = _mutation_frame(
                                     b"\n".join(data),
                                     ctx,
                                     seen,
@@ -1338,6 +1345,7 @@ async def _replay(
                                 )
                                 rows.extend(page)
                                 last = next_cursor
+                                last_at = next_at or last_at
                                 terminal = terminal or reached
                             frame.clear()
                             frame_size = 0
@@ -1358,14 +1366,17 @@ async def _replay(
                         True,
                         "terminal_id" if until_id else "historical_until_close",
                     )
-                    return _batch(
-                        rows,
-                        (completed,),
-                        last,
-                        True,
-                        ctx.budget,
-                        completed.reason,
-                        ctx.uncertain_coin_ids,
+                    return replace(
+                        _batch(
+                            rows,
+                            (completed,),
+                            last,
+                            True,
+                            ctx.budget,
+                            completed.reason,
+                            ctx.uncertain_coin_ids,
+                        ),
+                        continuation_at=last_at,
                     )
     except ActionError as exc:
         reason = str(exc)
@@ -1380,7 +1391,10 @@ async def _replay(
     if reason in ("admission", "admission_changed", "lease"):
         rows.clear()
         last = None
-    return _batch(rows, (coverage,), last, False, ctx.budget, reason, ctx.uncertain_coin_ids)
+    return replace(
+        _batch(rows, (coverage,), last, False, ctx.budget, reason, ctx.uncertain_coin_ids),
+        continuation_at=last_at if last is not None else None,
+    )
 
 
 async def replay_action_mutations(
@@ -1394,6 +1408,7 @@ async def replay_action_mutations(
     until: datetime | None = None,
     since_id: str | None = None,
     until_id: str | None = None,
+    id_time_bounds: tuple[datetime, datetime] | None = None,
     lease: LeaseCheck = lambda: True,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     account: str = "birja",
@@ -1406,33 +1421,43 @@ async def replay_action_mutations(
     ID mode requires the exact inclusive terminal emission. Timestamp mode
     requires normal HTTP EOF on the documented historical-until request and
     fully terminated frames. HTTP errors, truncation, idle timeout or missing
-    terminal ID never prove coverage. Local retained observations are curated.
+    terminal ID never prove coverage. ID continuations with a reviewed time
+    range also check the source timestamp on every event. Local retained
+    observations are curated.
     """
     try:
+        window_start, window_end = id_time_bounds or (since, until)
         if catalog and (
-            since is None
-            or until is None
-            or any(a.policy is None or since < a.policy.mutation_start for a in catalog)
+            window_start is None
+            or window_end is None
+            or any(a.policy is None or window_start < a.policy.mutation_start for a in catalog)
         ):
             raise ActionError("unreviewed_window")
         if since_id is not None or until_id is not None:
             if since is not None or until is not None:
                 raise ActionError("invalid_window")
-            _cursor(since_id)
-            _cursor(until_id)
-            if cast(str, since_id) > cast(str, until_id) or _ulid_millis(cast(str, until_id)) > int(
-                now().timestamp() * 1000
+            first, final = _cursor(since_id), _cursor(until_id)
+            if id_time_bounds is not None and (
+                not utc(window_start)
+                or not utc(window_end)
+                or not cast(datetime, window_start) <= cast(datetime, window_end) <= now()
+                or not _utc_millis(cast(datetime, window_start))
+                <= _ulid_millis(first)
+                <= _ulid_millis(final)
+                <= _utc_millis(cast(datetime, window_end))
             ):
                 raise ActionError("invalid_window")
+            if first > final or _ulid_millis(final) > _utc_millis(now()):
+                raise ActionError("invalid_window")
             params = {
-                "since_id": cast(str, since_id),
-                "until_id": cast(str, until_id),
+                "since_id": first,
+                "until_id": final,
                 "region": "us",
             }
-            first, final = cast(str, since_id), cast(str, until_id)
         else:
             if (
-                not utc(since)
+                id_time_bounds is not None
+                or not utc(since)
                 or not utc(until)
                 or not cast(datetime, since) <= cast(datetime, until) <= now()
             ):
@@ -1460,8 +1485,8 @@ async def replay_action_mutations(
             ctx,
             params,
             ActionCoverage("replay", first, final, False, "source_gap"),
-            since,
-            until,
+            window_start,
+            window_end,
             since_id,
             until_id,
         )

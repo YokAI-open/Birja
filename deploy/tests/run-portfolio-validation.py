@@ -489,6 +489,9 @@ def authenticate(ops, archive, expected, source, image_records=None, *, successo
         profile = SUCCESSORS[phase][:3] if successor else ("deploy-recovery-v5", 4, "0024")
         if (inventory.get("recovery_profile"), payload.get("version"), payload.get("revision")) != profile:
             raise ValueError("current campaign requires successor inventory")
+        if (successor and phase == 31
+                and inventory.get("tested_source") != successor_identity["tested_source"]):
+            raise ValueError("recovery archive must identify the tested release commit")
         if successor and phase in {27, 31} and not ops.r.successor_postgres(inventory):
             raise ValueError("campaign requires the exact patched PostgreSQL restore image")
         for name in campaign_files(ops.r, successor=successor, phase=phase):

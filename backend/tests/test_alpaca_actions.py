@@ -706,6 +706,51 @@ async def replay(http, budget=None, **kwargs):
     )
 
 
+async def test_id_replay_requires_proven_emission_time_inside_the_admitted_range():
+    emitted = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(
+        milliseconds=alpaca_actions._ulid_millis(CURSOR)
+    )
+    exact = (frame() + frame(LAST)).replace(b"2026-11-10T14:00:00Z", emitted.isoformat().encode())
+    with respx.mock() as router:
+        route = router.get(REPLAY_URL).respond(
+            200, content=exact, headers={"Content-Type": "text/event-stream"}
+        )
+        async with httpx.AsyncClient(trust_env=False) as http:
+            bounds = (emitted - timedelta(seconds=1), emitted + timedelta(seconds=1))
+            result = await replay(http, id_time_bounds=bounds)
+            assert result.complete and result.continuation == LAST
+            assert result.continuation_at == emitted
+            assert set(route.calls.last.request.url.params) == {"since_id", "until_id", "region"}
+
+            outside = await replay(
+                http, id_time_bounds=(emitted + timedelta(microseconds=250), NOW)
+            )
+            assert not outside.complete and outside.reason == "outside_window"
+            route.respond(200, content=frame(LAST), headers={"Content-Type": "text/event-stream"})
+            mismatched = await replay(http, id_time_bounds=(emitted, NOW))
+            assert not mismatched.complete and mismatched.reason == "invalid_envelope"
+
+            for invalid in (
+                (emitted, NOW + timedelta(seconds=1)),
+                (NOW, emitted),
+                (None, NOW),
+                (emitted + timedelta(seconds=1), NOW),
+            ):
+                refused = await replay(http, id_time_bounds=invalid)
+                assert refused.reason == "invalid_window" and refused.attempt_count == 0
+            refused = await replay_action_mutations(
+                http,
+                [MAPPING],
+                action_admitted,
+                lambda: NOW,
+                ActionBudget(),
+                since=NOW - timedelta(seconds=1),
+                until=NOW,
+                id_time_bounds=bounds,
+            )
+            assert refused.reason == "invalid_window" and refused.attempt_count == 0
+
+
 async def test_replay_checks_authority_per_chunk_even_with_many_frames():
     checks = 0
     counts = []
