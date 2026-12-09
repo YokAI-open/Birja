@@ -2754,6 +2754,10 @@ def _bundle_package(output, *, recovery=None, payload_version):
             inventory["retained_source_payloads"] = RETAINED_SOURCE_PAYLOADS
         if successor:
             inventory["postgres_profile"] = recovery.SUCCESSOR_POSTGRES_PROFILE
+        if payload_version == 10:
+            tested_source = source_module.git("rev-parse", "--verify", "HEAD").decode("ascii").strip()
+            require(re.fullmatch(r"[0-9a-f]{40}", tested_source) is not None)
+            inventory["tested_source"] = tested_source
         (stage / "INVENTORY.json").write_text(json.dumps(inventory, sort_keys=True))
         files.append("INVENTORY.json")
         (stage / "SHA256SUMS").write_text(

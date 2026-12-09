@@ -5,6 +5,7 @@ import json
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, time, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -33,6 +34,7 @@ from app.models.trade import Holding
 from app.services.alpaca_actions import (
     ActionBatch,
     ActionBudget,
+    _ulid_millis,
     fetch_action_snapshot,
     recheck_action_ids,
     replay_action_mutations,
@@ -49,6 +51,8 @@ from app.services.stock_ownership import acquire_stock_gate
 from app.services.stock_quote_rules import StockMapping
 from app.services.stock_sessions import build_sessions
 from app.tasks import stock_actions, stock_catalog_import
+from tests.test_alpaca_actions import CURSOR, LAST
+from tests.test_alpaca_actions import frame as replay_frame
 from tests.test_dividend_source_evidence import REVIEWED_DIVIDEND
 from tests.test_stock_admission import action_admitted, admitted
 from tests.test_stock_catalog_promotion import (
@@ -603,6 +607,17 @@ async def test_catalog_action_candidates_reserve_space_for_current_selection(cat
             "target_until": (now - timedelta(minutes=5)).isoformat(),
         }
         assert (await candidates())[0] == selected.coin_id
+
+        selected_state = await db.get(StockActionState, selected.coin_id)
+        peer_state = await db.get(StockActionState, held[-1].coin_id)
+        assert selected_state is not None and peer_state is not None
+        old_selection = {
+            "target_until": (now - timedelta(minutes=10)).isoformat(),
+            "policy_key": "requested-window",
+        }
+        selected_state.staged_continuation = old_selection
+        peer_state.staged_continuation = old_selection.copy()
+        assert set(await candidates()) == {selected.coin_id, held[-1].coin_id}
 
 
 async def test_catalog_default_refresh_preserves_complete_lease_until_real_gap(
@@ -1445,6 +1460,122 @@ async def demand_action_scope(configured, redis):
     return redis
 
 
+def test_invalid_replay_checkpoint_restarts_at_the_verified_frontier():
+    emitted = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=_ulid_millis(CURSOR))
+    frontier, target = emitted - timedelta(seconds=1), emitted + timedelta(seconds=1)
+    accepted = stock_actions._ReplayCursor(CURSOR, emitted, LAST, emitted)
+    fields = accepted.fields()
+    assert stock_actions._replay_cursor(fields, frontier, target) == accepted
+    cases = (
+        {},
+        fields | {"position": "invalid"},
+        fields | {"at": "invalid"},
+        fields | {"at": target.isoformat()},
+        fields | {"search": 2},
+        fields | {"retried": 0},
+        fields | {"terminal_at": None},
+        fields | {"position": LAST, "terminal": CURSOR},
+        fields | {"terminal_at": target.isoformat()},
+    )
+    for candidate in cases:
+        assert stock_actions._replay_cursor(candidate, frontier, target) is None
+
+
+async def test_replay_cursor_rejections_keep_the_proven_timestamp_boundary():
+    emitted = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=_ulid_millis(CURSOR))
+    frontier, target = emitted - timedelta(days=2), emitted + timedelta(seconds=1)
+    end = frontier + timedelta(minutes=5)
+    accepted = stock_actions._ReplayCursor(CURSOR, emitted, LAST, emitted)
+    seek = stock_actions._ReplayCursor(CURSOR, emitted)
+    complete = ActionBatch(complete=True, reason="historical_until_close")
+    dense = ActionBatch(continuation=CURSOR, continuation_at=emitted, reason="response_limit")
+    stalled = await stock_actions._replay_step(
+        AsyncMock(return_value=dense), frontier, end, target, frontier, accepted, allow_cursor=True
+    )
+    assert stalled.cursor == replace(accepted, retried=True) and stalled.batch is None
+    stalled_twice = await stock_actions._replay_step(
+        AsyncMock(return_value=dense),
+        frontier,
+        end,
+        target,
+        frontier,
+        stalled.cursor,
+        allow_cursor=True,
+    )
+    assert (
+        stalled_twice.cursor is None
+        and stalled_twice.frontier == frontier
+        and stalled_twice.end == end
+    )
+    quota = ActionBatch(reason="provider_quota")
+    deferred = await stock_actions._replay_step(
+        AsyncMock(return_value=quota), frontier, end, target, frontier, accepted, allow_cursor=True
+    )
+    assert deferred.cursor == accepted and deferred.reason == "provider_quota"
+    suspect = ActionBatch(reason="source_gap", uncertain_coin_ids=frozenset({1}))
+    requires_review = await stock_actions._replay_step(
+        AsyncMock(return_value=suspect),
+        frontier,
+        end,
+        target,
+        frontier,
+        accepted,
+        allow_cursor=True,
+    )
+    assert requires_review.batch == suspect
+    transient = ActionBatch(reason="source_gap")
+    retry_search = await stock_actions._replay_step(
+        AsyncMock(return_value=transient), frontier, end, target, frontier, seek, allow_cursor=True
+    )
+    assert retry_search.cursor == replace(seek, retried=True)
+    repeated_search = await stock_actions._replay_step(
+        AsyncMock(return_value=transient),
+        frontier,
+        end,
+        target,
+        frontier,
+        retry_search.cursor,
+        allow_cursor=True,
+    )
+    assert repeated_search.cursor is None and repeated_search.frontier == frontier
+    forged_terminal = ActionBatch(continuation=CURSOR, continuation_at=emitted, complete=True)
+    refused = await stock_actions._replay_step(
+        AsyncMock(return_value=forged_terminal),
+        frontier,
+        end,
+        target,
+        frontier,
+        accepted,
+        allow_cursor=True,
+    )
+    assert refused.batch is None and refused.terminal is None and refused.frontier == frontier
+
+    normal = await stock_actions._replay_step(
+        AsyncMock(return_value=dense), frontier, end, target, frontier, None, allow_cursor=False
+    )
+    assert normal.cursor is None and normal.frontier == frontier and normal.end < end
+    search = await stock_actions._replay_step(
+        AsyncMock(return_value=complete), frontier, end, target, frontier, seek, allow_cursor=True
+    )
+    assert search.cursor == replace(seek, search=1) and search.terminal is None
+    exhausted = await stock_actions._replay_step(
+        AsyncMock(return_value=complete),
+        frontier,
+        end,
+        target,
+        frontier,
+        search.cursor,
+        allow_cursor=True,
+    )
+    assert (
+        exhausted.cursor is None and exhausted.frontier == frontier and exhausted.terminal is None
+    )
+    closed = await stock_actions._replay_step(
+        AsyncMock(return_value=complete), emitted, end, target, emitted, seek, allow_cursor=True
+    )
+    assert closed.frontier == target and closed.terminal is not None
+
+
 @pytest.mark.parametrize("action_scope_monitor", ["monitor", "catalog_monitor"], indirect=True)
 async def test_unchanged_calendar_renewal_keeps_replay_and_rechecks_snapshot(
     action_scope_monitor, redis_client
@@ -1534,6 +1665,81 @@ async def test_cycle_timeout_keeps_completed_segment_for_restart(
         await redis_client.delete(stock_actions.WINDOW_KEY)
         result = await cycle(action_scope_monitor[:3], redis_client, http, catalog_redis=catalog)
         assert result.status == "ok" and starts[2] == resumed_from
+
+
+@pytest.mark.parametrize("action_scope_monitor", ["monitor", "catalog_monitor"], indirect=True)
+async def test_dense_replay_resumes_by_id_and_requires_final_timestamp_eof(
+    action_scope_monitor, redis_client, monkeypatch
+):
+    factory, settings, origin = action_scope_monitor[:3]
+    catalog = await demand_action_scope(action_scope_monitor, redis_client)
+    # Keep both the synthetic journal origin and its separate recent tail in
+    # the fixture's short review lifetime.
+    monkeypatch.setattr(stock_actions, "REPLAY_ANCHOR_LOOKBACK_HOURS", (1 / 120, 1))
+    indexes = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+    def emission(at):
+        at = at.replace(microsecond=at.microsecond // 1000 * 1000)
+        ms = int(at.timestamp() * 1000)
+        cursor = "".join(indexes[(ms >> shift) & 31] for shift in range(45, -1, -5)) + "0" * 16
+        data = replay_frame(cursor, symbol="ZZZZ").replace(
+            b"2026-11-10T14:00:00Z", at.isoformat().encode()
+        )
+        return cursor, at, data
+
+    left_id, _, left = emission(origin + timedelta(seconds=30))
+    middle_id, _, middle = emission(origin + timedelta(seconds=60))
+    end_id, end_at, end = emission(datetime.now(UTC) - timedelta(seconds=5))
+    calls = []
+    make_budget = stock_actions._cycle_budget
+    run_number = 0
+
+    def budget_for_cycle(settings):
+        budget = make_budget(settings)
+        budget.max_mutations = 1 if run_number == 1 else 2
+        return budget
+
+    monkeypatch.setattr(stock_actions, "_cycle_budget", budget_for_cycle)
+
+    def respond(request):
+        if request.url.host != "stream.data.alpaca.markets":
+            return httpx.Response(200, json={"corporate_actions": {}, "next_page_token": None})
+        query = dict(request.url.params)
+        calls.append(query)
+        return httpx.Response(
+            200,
+            content=(left + middle, end, left + middle + end, middle + end, end)[run_number - 1],
+            headers={"Content-Type": "text/event-stream"},
+        )
+
+    async with httpx.AsyncClient(trust_env=False, transport=httpx.MockTransport(respond)) as http:
+        for run_number in range(1, 6):
+            await redis_client.delete(stock_actions.WINDOW_KEY)
+            result = await cycle(
+                (factory, settings, origin), redis_client, http, catalog_redis=catalog
+            )
+            state = await action_scope_state(action_scope_monitor)
+            progress = state.staged_continuation
+            if run_number < 5:
+                assert result.status == "source_error"
+                assert state.valid_until is None and state.covered_until is None
+                assert progress["replay_terminal"] is None
+                assert "last_completed" not in progress
+            cursor = progress["replay_cursor"]
+            if run_number == 1:
+                assert cursor["position"] == left_id and cursor["terminal"] is None
+            elif run_number == 2:
+                assert cursor["position"] == left_id and cursor["terminal"] == end_id
+            elif run_number == 3:
+                assert cursor["position"] == middle_id and cursor["terminal"] == end_id
+            else:
+                assert cursor is None
+
+    assert result.status == "ok" and state.valid_until > datetime.now(UTC)
+    assert calls[2] == {"since_id": left_id, "until_id": end_id, "region": "us"}
+    assert calls[3] == {"since_id": middle_id, "until_id": end_id, "region": "us"}
+    assert calls[4]["since"] == end_at.isoformat() and calls[4]["until"] == calls[0]["until"]
+    assert progress["last_completed"]["replay"]["reason"] == "historical_until_close"
 
 
 @pytest.mark.parametrize("action_scope_monitor", ["monitor", "catalog_monitor"], indirect=True)

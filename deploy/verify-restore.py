@@ -609,6 +609,12 @@ def bundle_verify(archive, sha, required_profile=None):
         require({"INVENTORY.json", "SHA256SUMS"} <= names)
         inventory = json.load(t.extractfile("INVENTORY.json"))
         version = inventory.get('portfolio_payload', {}).get('version')
+        if "tested_source" in inventory:
+            source = inventory["tested_source"]
+            require(
+                version == 10 and isinstance(source, str)
+                and re.fullmatch(r"[0-9a-f]{40}", source) is not None
+            )
         if version in (3, 4, 5, 6, 7, 8, 9, 10):
             require({'schema_contract', 'retained_source_payloads'} <= inventory.keys())
             require(inventory['recovery_profile'] == 'deploy-recovery-v' + str(version + 1))
