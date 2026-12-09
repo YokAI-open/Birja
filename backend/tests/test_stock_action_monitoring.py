@@ -3,9 +3,10 @@
 import asyncio
 import json
 from dataclasses import asdict, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -298,13 +299,20 @@ def dividend_wire_facts(origin, now, symbol, asset, exchange, *, catalog=None):
     return wire, reviewed
 
 
+def dividend_due_session_open(now: datetime) -> datetime:
+    payable_day = now.astimezone(ZoneInfo("America/New_York")).date()
+    # A regular US opening and its trading date share a UTC civil date.
+    return min(now - timedelta(seconds=1), datetime.combine(payable_day, time.max, UTC))
+
+
 @pytest_asyncio.fixture
 async def catalog_monitor(engine, finance_0026, redis_client, request, clean_account_attempts):
     now = datetime.now(UTC)
-    origin = now - timedelta(minutes=4)
+    scenario = getattr(request, "param", 0)
+    payable = scenario == "payable_dividend"
+    origin = (dividend_due_session_open(now) if payable else now) - timedelta(minutes=4)
     additional = tuple(
-        (f"FDA{offset}", f"fixture-demand-{offset}")
-        for offset in range(getattr(request, "param", 0))
+        (f"FDA{offset}", f"fixture-demand-{offset}") for offset in range(0 if payable else scenario)
     )
     generation = await _publish(
         finance_0026,
@@ -313,7 +321,13 @@ async def catalog_monitor(engine, finance_0026, redis_client, request, clean_acc
         now=origin,
     )
     listing = await _listing(finance_0026, generation.generation_id, "FQA")
-    execution = await _reviewed_grant(finance_0026, listing, FIRST_ASSET, origin)
+    execution = await _reviewed_grant(
+        finance_0026,
+        listing,
+        FIRST_ASSET,
+        origin,
+        asset_valid_until=now + timedelta(hours=4) if payable else None,
+    )
     binding = await _promote(finance_0026, listing, execution, origin)
     async with finance_0026.begin() as db:
         db.add(StockDataAdmission(**asdict(evidence(now))))
