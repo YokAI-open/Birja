@@ -264,10 +264,15 @@ async def test_exact_persist_load_refresh_and_committed_authority_replacement(
         rows = build_sessions(now, authority)
         assert await persist_sessions(db, rows, authority, now) == 272
         await db.commit()
+        assert authority.reviewed_at is not None
+        ordered = sorted(rows, key=lambda row: (row.exchange, row.session_date))
+        # A review from the previous UTC day persists the whole reviewed window.
+        # Reading the following day excludes its oldest date for both venues.
+        assert await load_sessions(db, authority.reviewed_at) == ordered
+        assert await load_sessions(db, authority.reviewed_at + timedelta(days=1)) == [
+            row for row in ordered if row.session_date > row.coverage_start
+        ]
         loaded = await load_sessions(db, now)
-        assert sorted(loaded, key=lambda r: (r.exchange, r.session_date)) == sorted(
-            rows, key=lambda r: (r.exchange, r.session_date)
-        )
         assert await persist_sessions(db, rows, authority, now) == 272
         await db.commit()
         changed = replace(authority, generation=5)
