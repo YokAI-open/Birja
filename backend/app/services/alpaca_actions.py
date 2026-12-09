@@ -1336,12 +1336,14 @@ async def _replay(
                                     since_id,
                                     until_id,
                                 )
-                                await ctx.guard()
                                 rows.extend(page)
                                 last = next_cursor
                                 terminal = terminal or reached
                             frame.clear()
                             frame_size = 0
+                        # Frame decoding is synchronous. Recheck the authority at the
+                        # chunk boundary without reloading it for every frame.
+                        await ctx.guard()
                     await ctx.guard()
                     if buffer or frame:
                         raise ActionError("truncated_frame")

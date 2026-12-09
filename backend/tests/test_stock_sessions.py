@@ -264,10 +264,15 @@ async def test_exact_persist_load_refresh_and_committed_authority_replacement(
         rows = build_sessions(now, authority)
         assert await persist_sessions(db, rows, authority, now) == 272
         await db.commit()
+        assert authority.reviewed_at is not None
+        ordered = sorted(rows, key=lambda row: (row.exchange, row.session_date))
+        # A review from the previous UTC day persists the whole reviewed window.
+        # Reading the following day excludes its oldest date for both venues.
+        assert await load_sessions(db, authority.reviewed_at) == ordered
+        assert await load_sessions(db, authority.reviewed_at + timedelta(days=1)) == [
+            row for row in ordered if row.session_date > row.coverage_start
+        ]
         loaded = await load_sessions(db, now)
-        assert sorted(loaded, key=lambda r: (r.exchange, r.session_date)) == sorted(
-            rows, key=lambda r: (r.exchange, r.session_date)
-        )
         assert await persist_sessions(db, rows, authority, now) == 272
         await db.commit()
         changed = replace(authority, generation=5)
@@ -402,6 +407,7 @@ def test_operator_calendar_unchanged_schedule_still_requires_new_checks(
 
     assert (account, server) == ("birja", "birja")
     assert candidate.generation == prior.generation + 1
+    assert candidate.calendar["operator_schedule_generation"] == prior.generation
     assert candidate.calendar["operator_packet_sha256"] == checked.digest
     assert candidate.calendar["official_checks"] == [
         check.model_dump(mode="json") for check in checked.packet.official_checks
@@ -490,6 +496,10 @@ async def test_operator_calendar_commits_exact_authority_and_sessions_together(
         async with observed() as db:
             _, refreshed = await stock_calendar_renew._load(db)
             assert refreshed is not None
+            assert (
+                refreshed.calendar["operator_schedule_generation"]
+                == authority.calendar["operator_schedule_generation"]
+            )
             assert session_at("NYSE", later, rows, refreshed).state == "unknown"
             current = await load_sessions(db, later)
             assert session_at("NYSE", later, current, refreshed).state != "unknown"

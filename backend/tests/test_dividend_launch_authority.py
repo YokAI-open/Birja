@@ -4,7 +4,6 @@ import asyncio
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -30,11 +29,16 @@ from tests.test_portfolio_dividend_authority import (
     dividend_portfolio_case as dividend_portfolio_case,
 )
 from tests.test_stock_action_monitoring import catalog_monitor as catalog_monitor
-from tests.test_stock_action_monitoring import dividend_wire_facts
+from tests.test_stock_action_monitoring import dividend_due_session_open, dividend_wire_facts
 from tests.test_stock_action_monitoring import finance_0025 as finance_0025
 from tests.test_stock_action_monitoring import finance_0026 as finance_0026
 from tests.test_stock_admission import action_admitted, admitted
 from tests.test_stock_catalog_event_history import assert_posted_catalog_dividend
+
+
+def test_due_session_open_follows_the_new_york_payable_day_after_utc_midnight():
+    now = datetime(2026, 12, 9, 0, 15, tzinfo=UTC)
+    assert dividend_due_session_open(now) == datetime(2026, 12, 8, 23, 59, 59, 999999, tzinfo=UTC)
 
 
 @pytest.mark.parametrize("dividend_portfolio_case", ["unbound"], indirect=True)
@@ -67,6 +71,7 @@ async def test_missing_completed_window_refuses_current_review(dividend_portfoli
     assert await balances(conn, targets) == [Decimal(100)] * 3
 
 
+@pytest.mark.parametrize("catalog_monitor", ["payable_dividend"], indirect=True)
 async def test_two_cohorts_credit_once_after_exact_observation_renewal(
     catalog_monitor, redis_client, engine, monkeypatch
 ):
@@ -75,8 +80,8 @@ async def test_two_cohorts_credit_once_after_exact_observation_renewal(
     await install_current_test_grants()
     factory = async_sessionmaker(engine, expire_on_commit=False)
     now = datetime.now(UTC)
-    day = now.astimezone(ZoneInfo("America/New_York")).date()
-    cutoff = now - timedelta(seconds=1)
+    cutoff = dividend_due_session_open(now)
+    day = cutoff.date()
     calendar_bounds = stock_sessions._calendar_bounds
 
     def bounds(exchange, start, end):
@@ -216,6 +221,7 @@ async def test_two_cohorts_credit_once_after_exact_observation_renewal(
             (snapshot,) = await corporate_actions.derive_dividend_entitlements(
                 db, event.id, catalog=catalog
             )
+            assert snapshot.state == "eligible"
             work.append(
                 (
                     coin,
