@@ -184,6 +184,7 @@ def _prepare(
     end = (now.date() + timedelta(days=90)).isoformat()
     if (calendar["coverage_start"], calendar["coverage_end"]) != (start, end):
         raise CatalogPublishError("Calendar packet must cover the complete current session window")
+    schedule_generation = candidate.generation
     if packet.review_kind == "unchanged_schedule":
         if previous is None or previous.state != "approved" or not previous.calendar:
             raise CatalogPublishError(
@@ -193,6 +194,9 @@ def _prepare(
             candidate, start, end
         ) != _overrides(previous, start, end):
             raise CatalogPublishError("Schedule changes require an updated-schedule review")
+        schedule_generation = previous.calendar.get("operator_schedule_generation", generation)
+        if type(schedule_generation) is not int or not 1 <= schedule_generation <= generation:
+            raise CatalogPublishError("Previous calendar schedule generation is invalid")
 
     # Keep check receipts and the packet identity with the derived authority.
     candidate = replace(
@@ -202,6 +206,7 @@ def _prepare(
             "official_checks": [check.model_dump(mode="json") for check in packet.official_checks],
             "operator_packet_sha256": review.digest,
             "operator_prior_sha256": packet.expected_previous_sha256,
+            "operator_schedule_generation": schedule_generation,
         },
     )
     return candidate, account, server

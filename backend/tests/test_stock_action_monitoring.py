@@ -1446,6 +1446,64 @@ async def demand_action_scope(configured, redis):
 
 
 @pytest.mark.parametrize("action_scope_monitor", ["monitor", "catalog_monitor"], indirect=True)
+async def test_unchanged_calendar_renewal_keeps_replay_and_rechecks_snapshot(
+    action_scope_monitor, redis_client
+):
+    factory, settings, origin = action_scope_monitor[:3]
+    settings.stock_actions_segment_days = 31
+    settings.stock_actions_max_attempts = 2
+    catalog = await demand_action_scope(action_scope_monitor, redis_client)
+
+    async def calendar_generation(*, renew: bool = False, new_schedule: bool = False) -> int:
+        async with factory.begin() as db:
+            calendar = await db.scalar(
+                select(StockDataAdmission).where(StockDataAdmission.product == "calendar")
+            )
+            assert calendar is not None
+            if renew:
+                calendar.generation += 1
+            if new_schedule:
+                calendar.calendar = calendar.calendar | {
+                    "operator_schedule_generation": calendar.generation
+                }
+            return calendar.generation
+
+    await calendar_generation(new_schedule=True)
+    with respx.mock() as router:
+        rest, replay = routes(router)
+        async with httpx.AsyncClient(trust_env=False) as http:
+
+            async def collect():
+                await redis_client.delete(stock_actions.WINDOW_KEY)
+                return await cycle(
+                    (factory, settings, origin), redis_client, http, catalog_redis=catalog
+                )
+
+            assert (await collect()).status == "source_error"
+            assert replay.call_count == 1
+            generation = await calendar_generation(renew=True)
+            assert (await collect()).status == "source_error"
+            assert rest.calls[1].request.url.params["start"] == origin.date().isoformat()
+            assert replay.call_count == 1
+            assert (await collect()).status == "ok"
+            current = await action_scope_state(action_scope_monitor)
+            assert (
+                current.staged_continuation["last_completed"]["calendar_generation"] == generation
+            )
+            assert current.covered_until is not None
+
+            await calendar_generation(renew=True)
+            assert (await collect()).status == "source_error"
+            assert (
+                replay.calls.last.request.url.params["since"] == current.covered_until.isoformat()
+            )
+
+            await calendar_generation(renew=True, new_schedule=True)
+            assert (await collect()).status == "source_error"
+            assert replay.calls.last.request.url.params["since"] == origin.isoformat()
+
+
+@pytest.mark.parametrize("action_scope_monitor", ["monitor", "catalog_monitor"], indirect=True)
 async def test_cycle_timeout_keeps_completed_segment_for_restart(
     action_scope_monitor, redis_client
 ):

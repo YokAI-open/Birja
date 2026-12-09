@@ -407,6 +407,7 @@ def test_operator_calendar_unchanged_schedule_still_requires_new_checks(
 
     assert (account, server) == ("birja", "birja")
     assert candidate.generation == prior.generation + 1
+    assert candidate.calendar["operator_schedule_generation"] == prior.generation
     assert candidate.calendar["operator_packet_sha256"] == checked.digest
     assert candidate.calendar["official_checks"] == [
         check.model_dump(mode="json") for check in checked.packet.official_checks
@@ -495,6 +496,10 @@ async def test_operator_calendar_commits_exact_authority_and_sessions_together(
         async with observed() as db:
             _, refreshed = await stock_calendar_renew._load(db)
             assert refreshed is not None
+            assert (
+                refreshed.calendar["operator_schedule_generation"]
+                == authority.calendar["operator_schedule_generation"]
+            )
             assert session_at("NYSE", later, rows, refreshed).state == "unknown"
             current = await load_sessions(db, later)
             assert session_at("NYSE", later, current, refreshed).state != "unknown"
