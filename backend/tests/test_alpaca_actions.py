@@ -20,6 +20,7 @@ import httpx
 import pytest
 import respx
 
+from app.services import alpaca_actions
 from app.services.alpaca_actions import (
     _REPLAY_DISPATCHED,
     REPLAY_URL,
@@ -703,6 +704,53 @@ async def replay(http, budget=None, **kwargs):
         until_id=kwargs.pop("until_id", LAST),
         **kwargs,
     )
+
+
+async def test_replay_checks_authority_per_chunk_even_with_many_frames():
+    checks = 0
+    counts = []
+
+    def evidence():
+        nonlocal checks
+        checks += 1
+        return action_admitted()
+
+    for copies in (1, 40):
+        checks = 0
+        with respx.mock() as router:
+            router.get(REPLAY_URL).respond(
+                200,
+                content=frame() * copies + frame(LAST),
+                headers={"Content-Type": "text/event-stream"},
+            )
+            async with httpx.AsyncClient(trust_env=False) as http:
+                batch = await replay(http, evidence=evidence)
+        assert batch.complete and len(batch.observations) == 2
+        counts.append(checks)
+
+    assert counts[0] == counts[1]
+
+
+async def test_replay_discards_a_chunk_if_authority_changes_during_decoding(monkeypatch):
+    evidence = action_admitted()
+    decode = alpaca_actions._mutation_frame
+
+    def decode_and_revoke(*args, **kwargs):
+        nonlocal evidence
+        frame_result = decode(*args, **kwargs)
+        evidence = replace(evidence, collection_allowed=False)
+        return frame_result
+
+    monkeypatch.setattr(alpaca_actions, "_mutation_frame", decode_and_revoke)
+    with respx.mock() as router:
+        router.get(REPLAY_URL).respond(
+            200, content=frame() + frame(LAST), headers={"Content-Type": "text/event-stream"}
+        )
+        async with httpx.AsyncClient(trust_env=False) as http:
+            batch = await replay(http, evidence=lambda: evidence)
+
+    assert batch.reason == "admission"
+    assert not batch.complete and not batch.observations and batch.continuation is None
 
 
 @pytest.mark.parametrize(
