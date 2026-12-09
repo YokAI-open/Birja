@@ -11,6 +11,7 @@ import os
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -26,6 +27,33 @@ spec.loader.exec_module(runner)
 
 
 class CurrentCampaign(unittest.TestCase):
+    def test_bond_recovery_archive_requires_the_exact_tested_commit(self):
+        from types import SimpleNamespace
+
+        identity = {"tested_source": "a" * 40}
+        source = SimpleNamespace(verify_archive_binding=lambda *_: None)
+        ops = SimpleNamespace(portfolio_sources=lambda: source,
+                              r=SimpleNamespace(successor_postgres=lambda _: False))
+        inventory = {"recovery_profile": "deploy-recovery-v11",
+                     "portfolio_payload": {"version": 10, "revision": "0031"}}
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(runner, "successor_source_identity", return_value=identity):
+            archive = Path(tmp) / "recovery.tar"
+            for commit, refusal in (
+                ({}, "archive must identify the tested release commit"),
+                ({"tested_source": "b" * 40}, "archive must identify the tested release commit"),
+                (identity, "requires the exact patched PostgreSQL restore image"),
+            ):
+                with self.subTest(commit=commit):
+                    data = json.dumps(inventory | commit).encode()
+                    with tarfile.open(archive, "w") as tar:
+                        member = tarfile.TarInfo("INVENTORY.json")
+                        member.size = len(data)
+                        tar.addfile(member, io.BytesIO(data))
+                    with self.assertRaisesRegex(ValueError, refusal):
+                        runner.authenticate(ops, archive, "c" * 64, {},
+                                            successor_identity=identity, phase=31)
+
     def test_hosted_receipt_cli_accepts_only_the_two_protected_bond_routes(self):
         root = Path("/etc/birja/bond-inputs")
         source = "a" * 40
