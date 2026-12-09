@@ -604,6 +604,17 @@ async def test_catalog_action_candidates_reserve_space_for_current_selection(cat
         }
         assert (await candidates())[0] == selected.coin_id
 
+        selected_state = await db.get(StockActionState, selected.coin_id)
+        peer_state = await db.get(StockActionState, held[-1].coin_id)
+        assert selected_state is not None and peer_state is not None
+        old_selection = {
+            "target_until": (now - timedelta(minutes=10)).isoformat(),
+            "policy_key": "requested-window",
+        }
+        selected_state.staged_continuation = old_selection
+        peer_state.staged_continuation = old_selection.copy()
+        assert set(await candidates()) == {selected.coin_id, held[-1].coin_id}
+
 
 async def test_catalog_default_refresh_preserves_complete_lease_until_real_gap(
     catalog_monitor, redis_client
