@@ -567,6 +567,7 @@ async def test_dividend_loop_is_independent_and_awaits_cancellation(
     monkeypatch.setattr(scheduler, "get_scheduler_settings", lambda: settings)
     started, cleaned, stop = asyncio.Event(), asyncio.Event(), asyncio.Event()
     calls = []
+    action_schedules = []
 
     async def crypto(**kwargs: Any) -> CycleResult:
         calls.append(1)
@@ -591,6 +592,10 @@ async def test_dividend_loop_is_independent_and_awaits_cancellation(
     real_run = scheduler.run
 
     async def accelerated(**kwargs: Any) -> None:
+        if kwargs["cycle"].__name__ == "action_cycle":
+            action_schedules.append(
+                (kwargs["interval"], kwargs.get("heartbeat", scheduler.HEARTBEAT_PATH))
+            )
         await real_run(**{**kwargs, "interval": 0.02, "heartbeat": tmp_path / "hb"})
 
     monkeypatch.setattr(scheduler, "run_cycle", crypto)
@@ -600,6 +605,7 @@ async def test_dividend_loop_is_independent_and_awaits_cancellation(
     async with asyncio.timeout(2):
         await scheduler.amain(stop)
     assert started.is_set() and cleaned.is_set() and len(calls) == 3
+    assert action_schedules == [(5, None)]
 
 
 async def test_due_check_does_not_touch_main_heartbeat(monkeypatch):
