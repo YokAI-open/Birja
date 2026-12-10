@@ -12,6 +12,7 @@ from app.schemas.event_history import (
     EventHistoryFilters,
     EventHistoryItem,
     EventHistoryPage,
+    MetalEventHistoryFilters,
 )
 from app.services import history
 from app.services.event_history import (
@@ -248,6 +249,147 @@ def test_bond_cursor_rejects_a_rank_outside_its_lane(rank, activity, asset):
             EventHistoryCursor(datetime.fromisoformat(STAMP), rank, 9, 1, filters),
             include_bonds=True,
         )
+
+
+@pytest.mark.parametrize("activity", ["all", "buy", "sell"])
+@pytest.mark.parametrize("asset", ["all", "metal"])
+def test_metal_cursor_keeps_its_rank_version_and_exact_scope(activity, asset):
+    filters = MetalEventHistoryFilters(activity=activity, asset=asset)
+    boundary = EventHistoryCursor(datetime.fromisoformat(STAMP), 8, 9, 1, filters)
+    expected = {**VALID, "v": 6, "kind_rank": 8, "source_id": "9"}
+    if filters.filtered:
+        expected.update(activity=activity, asset=asset)
+    encoded = encode_cursor(boundary, include_bonds=True, include_metals=True)
+    assert encoded == token(expected)
+    assert (
+        decode_cursor(
+            encoded, expected_portfolio_id=1, expected_filters=filters, include_metals=True
+        )
+        == boundary
+    )
+    with pytest.raises(InvalidCursor):
+        decode_cursor(encoded, expected_portfolio_id=1, expected_filters=filters)
+    with pytest.raises(InvalidCursor):
+        decode_cursor(
+            encoded, expected_portfolio_id=2, expected_filters=filters, include_metals=True
+        )
+    with pytest.raises(InvalidCursor):
+        decode_cursor(
+            encoded,
+            expected_portfolio_id=1,
+            expected_filters=MetalEventHistoryFilters(asset="bond"),
+            include_bonds=True,
+            include_metals=True,
+        )
+    with pytest.raises(InvalidCursor):
+        decode_cursor(
+            token({**expected, "v": 5}),
+            expected_portfolio_id=1,
+            expected_filters=filters,
+            include_metals=True,
+        )
+
+
+@pytest.mark.parametrize(
+    "rank,activity,asset",
+    [
+        (4, "buy", "metal"),
+        (5, "all", "metal"),
+        (8, "dividend", "metal"),
+        (8, "split", "all"),
+        (8, "coupon", "all"),
+        (8, "buy", "stock"),
+    ],
+)
+def test_metal_admission_never_repurposes_an_old_rank_or_filter(rank, activity, asset):
+    filters = MetalEventHistoryFilters(activity=activity, asset=asset)
+    with pytest.raises(InvalidCursor):
+        encode_cursor(
+            EventHistoryCursor(datetime.fromisoformat(STAMP), rank, 9, 1, filters),
+            include_bonds=True,
+            include_metals=True,
+        )
+
+
+@pytest.mark.parametrize(
+    "version,rank,filters",
+    [
+        (3, 4, MetalEventHistoryFilters()),
+        (4, 4, MetalEventHistoryFilters(activity="buy", asset="crypto")),
+        (5, 5, MetalEventHistoryFilters()),
+        (5, 6, MetalEventHistoryFilters(activity="coupon", asset="bond")),
+        (5, 7, MetalEventHistoryFilters(activity="principal")),
+    ],
+)
+def test_admitting_metal_keeps_existing_cursor_bytes(version, rank, filters):
+    boundary = EventHistoryCursor(datetime.fromisoformat(STAMP), rank, 9, 1, filters)
+    expected = {**VALID, "v": version, "kind_rank": rank, "source_id": "9"}
+    if filters.filtered:
+        expected.update(activity=filters.activity, asset=filters.asset)
+    encoded = encode_cursor(boundary, include_bonds=True, include_metals=True)
+    assert encoded == token(expected)
+    assert (
+        decode_cursor(
+            encoded,
+            expected_portfolio_id=1,
+            expected_filters=filters,
+            include_bonds=True,
+            include_metals=True,
+        )
+        == boundary
+    )
+
+
+METAL_TRADE = dict(
+    kind="metal_trade",
+    id="metal_trade:1",
+    recorded_at=STAMP,
+    symbol="XAU",
+    name="Gold",
+    cash_delta="-4.00",
+    asset_type="metal",
+    side="buy",
+    quantity="0.001",
+    filled_at=STAMP,
+    mark={
+        "quote_id": "1",
+        "price": "4000.00000",
+        "price_date": "2026-11-11",
+        "observed_at": "2026-11-11T00:00:00Z",
+        "published_at": "2026-11-12T02:00:00Z",
+        "source": "worldspotrate",
+        "mode": "daily_reference",
+        "basis": "utc_daily_composite_close",
+    },
+)
+
+
+def test_metal_history_wire_matches_the_original_mark_and_execution():
+    event = TypeAdapter(EventHistoryItem).validate_python(METAL_TRADE)
+    assert event.model_dump(mode="json") == METAL_TRADE
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"symbol": "BTC"},
+        {"name": "Silver"},
+        {"quantity": "0.000"},
+        {"quantity": "0.0010"},
+        {"cash_delta": "4.00"},
+        {"cash_delta": "-4.01"},
+        {"cash_delta": "-4.0"},
+        {"filled_at": "2026-11-12T15:00:02.123456Z"},
+        {"mark": {**METAL_TRADE["mark"], "price": "0"}},
+        {"mark": {**METAL_TRADE["mark"], "quote_id": "0"}},
+        {"mark": {**METAL_TRADE["mark"], "price_date": "2026-11-10"}},
+        {"mark": {**METAL_TRADE["mark"], "observed_at": "2026-11-11T00:00:00"}},
+        {"mark": {**METAL_TRADE["mark"], "published_at": "2026-11-13T02:00:00Z"}},
+    ],
+)
+def test_metal_history_wire_rejects_inconsistent_retained_facts(changes):
+    with pytest.raises(ValidationError):
+        TypeAdapter(EventHistoryItem).validate_python({**METAL_TRADE, **changes})
 
 
 TERMS = dict(
