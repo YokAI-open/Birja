@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import csv
 import fcntl
-import io
 import json
 import os
 import stat
@@ -14,7 +12,7 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from pathlib import Path
@@ -26,9 +24,9 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationErro
 from pydantic_core import to_jsonable_python
 
 from app.services.accounts import STARTING_CASH
+from app.services.metal_daily import DailySourceError, completed_rows, daily_reference, daily_rows
 from app.services.metal_qualification import (
     METAL_SYMBOLS,
-    WORLDSPOTRATE_DAILY_BASIS,
     WORLDSPOTRATE_DAILY_ENDPOINT,
     DailyPolicy,
     IntradayPolicy,
@@ -50,9 +48,6 @@ _STANDARD = "https://standardbullion.com"
 _STANDARD_CLOCK = f"{_STANDARD}/gold-price-api"
 _GOLDPRICE_CLOCK = "https://goldprice.dev/methodology"
 _WORLDSPOTRATE_SCOPE = "https://worldspotrate.com/data/"
-_DAILY_GRACE_SECONDS = 4 * 60 * 60
-_DAILY_MAX_AGE_SECONDS = 52 * 60 * 60
-_DAILY_METALS = {"XAU": "gold", "XAG": "silver", "XPT": "platinum"}
 _DECIMAL_FIELDS = frozenset({"bid", "ask", "reference"})
 
 Name = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,47}$")]
@@ -479,99 +474,28 @@ def _source_metals(
     return results
 
 
-def _daily_csv(content: bytes) -> dict[date, dict[str, str]]:
-    required = {"date"} | {
-        f"{metal}_{metric}"
-        for metal in _DAILY_METALS.values()
-        for metric in ("open", "high", "low", "close")
-    }
-    days: dict[date, dict[str, str]] = {}
-    try:
-        reader = csv.DictReader(io.StringIO(content.decode("utf-8-sig")), strict=True)
-        header = reader.fieldnames or []
-        if not required <= set(header) or len(header) != len(set(header)):
-            raise EvidenceError("invalid_daily_rows")
-        for row in reader:
-            if None in row or not all(isinstance(value, str) for value in row.values()):
-                raise EvidenceError("invalid_daily_rows")
-            day = date.fromisoformat(row["date"])
-            if row["date"] != day.isoformat() or day in days:
-                raise EvidenceError("invalid_daily_rows")
-            days[day] = row
-    except (ValueError, csv.Error) as exc:
-        raise EvidenceError("invalid_daily_rows") from exc
-    return days
-
-
 def _daily_metals(content: bytes, grant: CollectionGrant, received: datetime) -> dict[str, object]:
-    rows = _daily_csv(content)
-    previous_day = received.date() - timedelta(days=1)
-    row = rows.get(previous_day)
-    prior = rows.get(previous_day - timedelta(days=1))
-    if row is None or prior is None or max(rows) != previous_day:
+    try:
+        final = completed_rows(daily_rows(content, runtime_bounds=False), received)
+    except DailySourceError as exc:
+        raise EvidenceError(exc.reason) from exc
+    if final is None:
         return dict.fromkeys(_SYMBOLS, {"refusal": "daily_date_unavailable"})
+    day, row, prior = final
     reviews = {review.identity: review for review in grant.receipt_reviews}
     results: dict[str, object] = {}
     for symbol in _SYMBOLS:
-        metal = _DAILY_METALS[symbol]
         try:
-            opening, high, low, close = (
-                _price(row[f"{metal}_{metric}"]) for metric in ("open", "high", "low", "close")
+            observation, policy = daily_reference(
+                day, row, prior, symbol, received, exact_ledger_scale=False
             )
-            prior_close = _price(prior[f"{metal}_close"])
-            if not all(
-                value.is_finite() and value > 0
-                for value in (opening, high, low, close, prior_close)
-            ):
-                raise EvidenceError("invalid_daily_prices")
-            if (
-                low >= high
-                or not (low <= opening <= high and low <= close <= high)
-                or close == prior_close
-            ):
-                raise EvidenceError("daily_carried_or_unverified")
-            identity = QuoteIdentity(
-                symbol,
-                "worldspotrate",
-                WORLDSPOTRATE_DAILY_ENDPOINT,
-                "keyless",
-                WORLDSPOTRATE_DAILY_BASIS,
-                "daily",
-                "daily_reference",
-            )
-            review = reviews.get(identity)
+            review = reviews.get(observation.identity)
             if review is None:
                 raise EvidenceError("receipt_retention_unreviewed")
-            observation = MetalObservation(
-                identity,
-                "USD",
-                "toz",
-                "currency_per_unit",
-                datetime.combine(previous_day, time.min, tzinfo=UTC),
-                received,
-                reference=close,
-                clock_basis="daily_publication",
-                price_date=previous_day,
-                # The date has closed and is present in the file by this clock.
-                # The source supplies a publication schedule but no exact instant.
-                published_at=received,
-                observation_precision="date",
-                final=True,
-            )
-            policy = DailyPolicy(
-                identity,
-                previous_day,
-                "UTC",
-                _WORLDSPOTRATE_SCOPE,
-                datetime.combine(received.date() + timedelta(days=1), time.min, tzinfo=UTC),
-                _DAILY_GRACE_SECONDS,
-                _DAILY_MAX_AGE_SECONDS,
-                observation_precision="date",
-            )
             qualify_observation(
                 observation, review, policy, as_of=received, starting_cash=STARTING_CASH
             )
-        except (EvidenceError, MetalRefused) as exc:
+        except (DailySourceError, EvidenceError, MetalRefused) as exc:
             results[symbol] = {"refusal": str(exc)}
         else:
             results[symbol] = {"observation": observation, "policy": policy}
