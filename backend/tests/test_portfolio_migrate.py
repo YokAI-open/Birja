@@ -527,6 +527,8 @@ def test_successor_source_authentication_pins_every_current_and_retained_asset()
         "alembic/sql/0030_bond_trading.sql",
         "alembic/versions/0031_bond_payments.py",
         "alembic/sql/0031_bond_payments.sql",
+        "alembic/versions/0032_metal_trading.py",
+        "alembic/sql/0032_metal_trading.sql",
         "alembic/versions/0029_stock_dividend_launch.py",
         "alembic/sql/0029_stock_dividend_launch.sql",
         "alembic/sql/0026_stock_catalog_finance.sql",
@@ -698,12 +700,12 @@ async def test_child_finalization_and_failure_cleanup(outcome, capsys):
     identity = AsyncMock(
         side_effect=ValueError("identity")
         if outcome == "identity"
-        else ["0014", "0016" if outcome == "revision" else "0031"]
+        else ["0014", "0016" if outcome == "revision" else "0032"]
     )
     if outcome == "preflight":
 
         async def execute(statement):
-            if str(statement) == migration.PORTFOLIO_PREFLIGHT_SQL["0031"]:
+            if str(statement) == migration.PORTFOLIO_PREFLIGHT_SQL["0032"]:
                 raise ValueError("preflight")
 
         conn.execute.side_effect = execute
@@ -711,6 +713,7 @@ async def test_child_finalization_and_failure_cleanup(outcome, capsys):
         patch.object(migration, "create_async_engine", return_value=engine) as create,
         patch.object(migration, "database_connect_args", return_value={}) as args,
         patch.object(migration, "require_migrator", identity),
+        patch.object(migration, "enroll_metal_roster", new_callable=AsyncMock) as enroll,
         patch.object(
             migration.asyncio, "create_subprocess_exec", AsyncMock(return_value=child)
         ) as spawn,
@@ -720,13 +723,15 @@ async def test_child_finalization_and_failure_cleanup(outcome, capsys):
             await migration.migrate(settings)
             assert (
                 capsys.readouterr().out
-                == "portfolio_migration_to_final=true source_revision=0014 final=0031\n"
+                == "portfolio_migration_to_final=true source_revision=0014 final=0032\n"
             )
             conn.rollback.assert_awaited_once()
+            enroll.assert_awaited_once_with(conn)
         else:
             with pytest.raises(ValueError):
                 await migration.migrate(settings)
             assert capsys.readouterr().out == ""
+            enroll.assert_not_awaited()
         args.assert_called_once_with(settings, migration=True)
         create.assert_called_once_with(URL, connect_args={})
     engine.dispose.assert_awaited_once()
@@ -737,8 +742,8 @@ async def test_child_finalization_and_failure_cleanup(outcome, capsys):
     else:
         assert statements[0] == "SELECT pg_advisory_lock(1026016017)"
         assert statements[-1] == "SELECT pg_advisory_unlock(1026016017)"
-        assert conn.commit.await_count == 2
-        assert spawn.call_args.args[-2:] == ("upgrade", "0031")
+        assert conn.commit.await_count == (3 if outcome == "success" else 2)
+        assert spawn.call_args.args[-2:] == ("upgrade", "0032")
         assert spawn.call_args.kwargs["cwd"] == migration.BACKEND_DIR
     assert child.kill.call_count == (outcome == "timeout")
     assert child.wait.await_count == (outcome == "timeout")

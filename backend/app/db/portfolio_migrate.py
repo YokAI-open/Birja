@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from app.core.config import Settings, get_settings
 from app.db.connection import database_connect_args
 from app.db.dev_bootstrap import migration_objects, require_complete_migration_inventory
+from app.db.metal_bootstrap import enroll_metal_roster
 from app.db.portfolio_bootstrap import (
     CURRENT_PORTFOLIO_REVISION,
     MIGRATION_SUPPLEMENTAL_INVENTORY_SQL,
@@ -24,6 +25,12 @@ from app.db.portfolio_bootstrap import (
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 SOURCE = {
+    "alembic/versions/0032_metal_trading.py": (
+        "883c4e9a372a17b3dfa54478c9bfd98e0e20a2a44fe28072fcccc449f83af7fd"
+    ),
+    "alembic/sql/0032_metal_trading.sql": (
+        "b6264ff733214f6f9f7d3a8e1ebfb7d45ebe1bff4d7560ec78fd15be1bed24b8"
+    ),
     "alembic/versions/0031_bond_payments.py": (
         "e990ff6d8b022af693e984aa1a0596bee4ffcde350f71316c11e5899990321cb"
     ),
@@ -169,7 +176,7 @@ async def require_migrator(conn: AsyncConnection, *, fresh: bool = False) -> str
         versions = (
             (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalars().all()
         )
-        if len(versions) != 1 or versions[0] not in {f"{n:04}" for n in range(7, 32)}:
+        if len(versions) != 1 or versions[0] not in {f"{n:04}" for n in range(7, 33)}:
             raise ValueError("Unsupported portfolio migration revision")
         revision = versions[0]
     elif not fresh:
@@ -278,8 +285,10 @@ async def migrate(settings: Settings) -> None:
                 if await require_migrator(conn) != CURRENT_PORTFOLIO_REVISION:
                     raise ValueError("Final portfolio revision absent")
                 await conn.execute(text(PORTFOLIO_PREFLIGHT_SQL[CURRENT_PORTFOLIO_REVISION]))
-                await conn.rollback()
+                await enroll_metal_roster(conn)
+                await conn.commit()
             finally:
+                await conn.rollback()
                 await conn.execute(text("SELECT pg_advisory_unlock(1026016017)"))
                 await conn.commit()
             print(
