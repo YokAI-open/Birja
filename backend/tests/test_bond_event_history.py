@@ -115,7 +115,7 @@ async def test_retained_schema_keeps_history_independent_of_current_payment_tabl
             )
 
     async with AsyncSession(admin) as db:
-        await db.execute(text("UPDATE alembic_version SET version_num='0033'"))
+        await db.execute(text("UPDATE alembic_version SET version_num='0034'"))
         await db.execute(text("SET LOCAL ROLE birja_app"))
         with pytest.raises(HTTPException) as unavailable:
             await list_event_history(db, portfolio=owner, include_bonds=True)
