@@ -199,7 +199,11 @@ def capture_metal_requests(app):
     async def isolated_db(request: Request):
         path = request.url.path
         root = case().get("root")
-        root_routes = (f"/api/v2/portfolios/{root}", f"/api/v2/portfolios/{root}/event-history")
+        root_routes = (
+            f"/api/v2/portfolios/{root}",
+            f"/api/v2/portfolios/{root}/event-history",
+            "/api/v2/portfolios/value-history",
+        )
         if (
             re.fullmatch(r"/api/v2/(?:metals(?:/[A-Z]{3})?|portfolios/\d+/metals/.+)", path)
             or request.method == "GET" and path in root_routes
