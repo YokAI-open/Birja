@@ -221,6 +221,12 @@ def main():
                 # replace its authenticated source with host-owned files,
                 # whose private checkout modes need not be readable by app.
                 services[name]["volumes"] = "RESET"
+            for name, mount in (
+                ("postgres", "/var/lib/postgresql:size=268435456"),
+                ("redis", "/data:size=67108864,uid=65532,gid=65532,mode=0750"),
+            ):
+                services[name]["volumes"] = "RESET"
+                services[name]["tmpfs"] = [mount]
             services["backend"]["ports"] = "RESET"
             services["frontend"]["ports"] = "RESET"
             override = Path(directory) / (lane + ".yml")
