@@ -66,12 +66,13 @@ class BrowserContracts(unittest.TestCase):
                 if mutation == 'metal-network': services['scheduler']['environment']['METAL_COLLECTION_ENABLED'] = 'true'
                 output = json.dumps({'name': runner.PROJECT, 'services': services})
             if 'metal-prepare' in argv:
-                output = json.dumps({'revision': '0032', 'publisher': 'birja_migrator',
+                output = json.dumps({'revision': ('0032' if mutation == 'metal-revision' else '0033'),
+                                     'publisher': 'birja_migrator',
                                      'app': 'birja_app', 'scheduler': 'birja_scheduler'})
             if '/e2e/metal-price-fixture.py' in argv:
                 output = json.dumps({'accepted': 3, 'attempts': 1, 'role': 'birja_scheduler'})
             if 'bond-publish' in argv:
-                revision = '0031' if mutation == 'revision' else '0032'
+                revision = '0032' if mutation == 'revision' else '0033'
                 output = json.dumps({'revision': revision, 'publisher': 'birja_migrator'})
             if argv[-3:] == ['ps', '-q', 'backend']:
                 output = 'a' * 64
@@ -141,7 +142,7 @@ class BrowserContracts(unittest.TestCase):
         scheduler = next(i for i, call in enumerate(calls) if 'up' in call and call[-1] == 'scheduler')
         self.assertLess(enrolled, scheduler)
         bootstrap = next(call for call in calls if any(arg.endswith('test-dev-bootstrap.py') for arg in call))
-        self.assertEqual(bootstrap[-2:], ['--image', 'sha256:' + 'b' * 64])
+        self.assertEqual(bootstrap[-4:], ['--revision', '0033', '--image', 'sha256:' + 'b' * 64])
         self.assertLess(calls.index(bootstrap), calls.index(browser))
 
     def test_metals_only_uses_compiled_app_and_controlled_scheduler(self):
@@ -155,6 +156,8 @@ class BrowserContracts(unittest.TestCase):
         self.assertLess(initial, calls.index(browser))
         refused = self.command(suite='metals', mutation='metal-network')
         self.assertFalse(any('build' in call for call in refused))
+        old_schema = self.command(suite='metals', mutation='metal-revision')
+        self.assertFalse(any(call[0].endswith('/playwright') for call in old_schema))
 
     def test_bond_runner_rejects_noncompiled_frontend_and_unrestricted_scheduler(self):
         for mutation in ('scheduler', 'compiled', 'revision'):
