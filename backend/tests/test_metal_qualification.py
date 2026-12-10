@@ -1,18 +1,24 @@
 """Deterministic fixtures for the Metal Phase 32 pricing and eligibility rules."""
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal, localcontext
 
 import pytest
 
 from app.services.accounts import STARTING_CASH
 from app.services.metal_qualification import (
+    REQUIRED_RECEIPT_FIELDS,
+    REQUIRED_USES,
+    DailyPolicy,
+    IntradayPolicy,
     MetalObservation,
     MetalRefused,
     QuoteIdentity,
+    UsageReview,
     minimum_cash,
     normalize_quote,
+    qualify_observation,
 )
 
 OBSERVED = datetime(2026, 12, 10, 13, tzinfo=UTC)
@@ -151,3 +157,315 @@ def test_minimum_cash_rejects_rounded_zero_and_unaffordable_order(
 def test_minimum_cash_admits_the_cent_exact_starting_balance(observation: MetalObservation) -> None:
     quote = normalize_quote(replace(observation, bid=None, ask=None, reference=Decimal("10000005")))
     assert minimum_cash(quote, starting_cash=STARTING_CASH).buy_cash == STARTING_CASH
+
+
+@pytest.fixture
+def review() -> UsageReview:
+    return UsageReview(
+        identity=IDENTITY,
+        terms_url="https://example.test/terms",
+        revision="synthetic-review-v1",
+        reviewed_at=OBSERVED - timedelta(days=1),
+        valid_until=OBSERVED + timedelta(days=8),
+        purposes=REQUIRED_USES,
+        attribution="Synthetic source",
+        receipt_fields=REQUIRED_RECEIPT_FIELDS,
+        retention_conditions="Synthetic license permits minimal receipt and private backups.",
+        retirement_terms="Synthetic license permits replay of previously made receipts.",
+    )
+
+
+@pytest.fixture
+def intraday() -> IntradayPolicy:
+    return IntradayPolicy(identity=IDENTITY, clock_reference="https://example.test/clock")
+
+
+@pytest.mark.parametrize("seconds", [0, 900])
+def test_qualify_intraday_source_age_including_both_boundaries(
+    observation: MetalObservation, review: UsageReview, intraday: IntradayPolicy, seconds: int
+) -> None:
+    as_of = OBSERVED + timedelta(seconds=seconds)
+    result = qualify_observation(
+        replace(observation, retrieved_at=as_of, computed_at=as_of),
+        review,
+        intraday,
+        as_of=as_of,
+        starting_cash=STARTING_CASH,
+    )
+    assert result.age == timedelta(seconds=seconds)
+    assert result.quote.observation.observed_at == OBSERVED
+    assert result.clock_basis == "source"
+    assert result.minimum.buy_cash == Decimal("4.01")
+
+
+def test_stale_reread_at_fractional_second_over_900_is_refused(
+    observation: MetalObservation, review: UsageReview, intraday: IntradayPolicy
+) -> None:
+    as_of = OBSERVED + timedelta(seconds=900, microseconds=1)
+    with pytest.raises(MetalRefused, match="intraday_expired"):
+        qualify_observation(
+            replace(observation, retrieved_at=as_of, computed_at=as_of),
+            review,
+            intraday,
+            as_of=as_of,
+            starting_cash=STARTING_CASH,
+        )
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"observed_at": OBSERVED + timedelta(microseconds=1)}, "invalid_observation_clock"),
+        ({"retrieved_at": OBSERVED + timedelta(microseconds=1)}, "invalid_observation_clock"),
+        ({"observed_at": OBSERVED.replace(tzinfo=None)}, "invalid_observation_clock"),
+        (
+            {"observed_at": OBSERVED.astimezone(timezone(timedelta(hours=1)))},
+            "invalid_observation_clock",
+        ),
+        ({"stale": True}, "source_marked_stale"),
+        ({"clock_basis": "bundle"}, "unverified_clock_basis"),
+        ({"clock_basis": "http"}, "unverified_clock_basis"),
+        ({"clock_basis": "computed"}, "unverified_clock_basis"),
+        ({"price_date": OBSERVED.date(), "final": True}, "observation_mode_mismatch"),
+    ],
+)
+def test_qualify_refuses_bad_intraday_clock(
+    observation: MetalObservation,
+    review: UsageReview,
+    intraday: IntradayPolicy,
+    changes: dict[str, object],
+    reason: str,
+) -> None:
+    with pytest.raises(MetalRefused, match=reason):
+        qualify_observation(
+            replace(observation, **changes),
+            review,
+            intraday,
+            as_of=OBSERVED,
+            starting_cash=STARTING_CASH,
+        )
+
+
+def test_qualify_allows_only_a_bundle_clock_covered_by_policy_evidence(
+    observation: MetalObservation, review: UsageReview, intraday: IntradayPolicy
+) -> None:
+    bundle = replace(observation, clock_basis="bundle")
+    policy = replace(intraday, clock_basis="bundle", clock_reference="https://example.test/bundle")
+    result = qualify_observation(
+        bundle, review, policy, as_of=OBSERVED, starting_cash=STARTING_CASH
+    )
+    assert result.clock_basis == "bundle"
+    with pytest.raises(MetalRefused, match="invalid_intraday_policy"):
+        qualify_observation(
+            bundle,
+            review,
+            replace(policy, clock_reference=""),
+            as_of=OBSERVED,
+            starting_cash=STARTING_CASH,
+        )
+
+
+@pytest.mark.parametrize("stricter_bound", ["policy", "review"])
+def test_qualify_enforces_the_stricter_intraday_limit(
+    observation: MetalObservation,
+    review: UsageReview,
+    intraday: IntradayPolicy,
+    stricter_bound: str,
+) -> None:
+    if stricter_bound == "policy":
+        intraday = replace(intraday, max_age_seconds=60)
+    else:
+        review = replace(review, max_intraday_age_seconds=60)
+    with pytest.raises(MetalRefused, match="intraday_expired"):
+        qualify_observation(
+            observation,
+            review,
+            intraday,
+            as_of=OBSERVED + timedelta(seconds=61),
+            starting_cash=STARTING_CASH,
+        )
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"identity": replace(IDENTITY, endpoint="https://example.test/other")}, "review_mismatch"),
+        ({"identity": replace(IDENTITY, tier="paid")}, "review_mismatch"),
+        ({"identity": replace(IDENTITY, basis="other-basis")}, "review_mismatch"),
+        ({"identity": replace(IDENTITY, symbol="XAG")}, "review_mismatch"),
+        ({"direction": "unit_per_currency"}, "review_mismatch"),
+        ({"valid_until": OBSERVED}, "review_expired"),
+        ({"reviewed_at": OBSERVED + timedelta(seconds=1)}, "review_expired"),
+        ({"revision": " "}, "incomplete_review"),
+        ({"terms_url": "http://example.test/terms"}, "incomplete_review"),
+        ({"retirement_terms": ""}, "incomplete_review"),
+        ({"purposes": REQUIRED_USES - {"encrypted_backup_restore"}}, "review_usage_incomplete"),
+        ({"receipt_fields": REQUIRED_RECEIPT_FIELDS - {"observed_at"}}, "review_usage_incomplete"),
+    ],
+)
+def test_qualify_requires_matching_complete_current_usage_review(
+    observation: MetalObservation,
+    review: UsageReview,
+    intraday: IntradayPolicy,
+    changes: dict[str, object],
+    reason: str,
+) -> None:
+    with pytest.raises(MetalRefused, match=reason):
+        qualify_observation(
+            observation,
+            replace(review, **changes),
+            intraday,
+            as_of=OBSERVED,
+            starting_cash=STARTING_CASH,
+        )
+
+
+DAILY_IDENTITY = replace(
+    IDENTITY, endpoint="https://example.test/daily", mode="daily", price_kind="daily_reference"
+)
+FRIDAY = date(2026, 12, 11)
+FRIDAY_CLOSE = datetime(2026, 12, 11, 20, tzinfo=UTC)
+FRIDAY_PUBLISHED = FRIDAY_CLOSE + timedelta(minutes=5)
+NEXT_PUBLICATION = datetime(2026, 12, 14, 20, 5, tzinfo=UTC)
+WEEKEND = datetime(2026, 12, 13, 13, tzinfo=UTC)
+
+
+@pytest.fixture
+def daily_observation(observation: MetalObservation) -> MetalObservation:
+    return replace(
+        observation,
+        identity=DAILY_IDENTITY,
+        clock_basis="daily_publication",
+        observed_at=FRIDAY_CLOSE,
+        retrieved_at=FRIDAY_PUBLISHED,
+        published_at=FRIDAY_PUBLISHED,
+        price_date=FRIDAY,
+        final=True,
+        bid=None,
+        ask=None,
+        reference=Decimal("4000"),
+    )
+
+
+@pytest.fixture
+def daily_policy() -> DailyPolicy:
+    return DailyPolicy(
+        identity=DAILY_IDENTITY,
+        price_date=FRIDAY,
+        publication_zone="America/New_York",
+        publication_reference="https://example.test/daily-schedule",
+        next_publication_at=NEXT_PUBLICATION,
+        grace_seconds=900,
+        max_age_seconds=4 * 24 * 3600,
+    )
+
+
+def test_qualify_daily_retains_the_original_friday_close_through_weekend(
+    daily_observation: MetalObservation, review: UsageReview, daily_policy: DailyPolicy
+) -> None:
+    result = qualify_observation(
+        daily_observation,
+        replace(review, identity=DAILY_IDENTITY),
+        daily_policy,
+        as_of=WEEKEND,
+        starting_cash=STARTING_CASH,
+    )
+    assert result.quote.observation.price_date == FRIDAY
+    assert result.age == WEEKEND - FRIDAY_CLOSE
+    assert result.minimum.buy_cash == result.minimum.sell_cash == Decimal("4.00")
+
+
+def test_qualify_daily_uses_earliest_time_for_date_only_observation(
+    daily_observation: MetalObservation, review: UsageReview, daily_policy: DailyPolicy
+) -> None:
+    earliest = datetime(2026, 12, 11, 5, tzinfo=UTC)
+    scope = replace(review, identity=DAILY_IDENTITY)
+    observation = replace(daily_observation, observation_precision="date", observed_at=earliest)
+    policy = replace(daily_policy, observation_precision="date")
+    result = qualify_observation(
+        observation, scope, policy, as_of=WEEKEND, starting_cash=STARTING_CASH
+    )
+    assert result.age == WEEKEND - earliest
+    with pytest.raises(MetalRefused, match="invalid_daily_observation"):
+        qualify_observation(
+            replace(observation, observed_at=FRIDAY_CLOSE),
+            scope,
+            policy,
+            as_of=WEEKEND,
+            starting_cash=STARTING_CASH,
+        )
+
+
+def test_qualify_daily_honors_publication_grace_and_absolute_age(
+    daily_observation: MetalObservation, review: UsageReview, daily_policy: DailyPolicy
+) -> None:
+    scope = replace(review, identity=DAILY_IDENTITY)
+    grace_deadline = NEXT_PUBLICATION + timedelta(seconds=daily_policy.grace_seconds)
+    qualify_observation(
+        daily_observation,
+        scope,
+        daily_policy,
+        as_of=grace_deadline - timedelta(microseconds=1),
+        starting_cash=STARTING_CASH,
+    )
+    with pytest.raises(MetalRefused, match="missed_daily_publication"):
+        qualify_observation(
+            daily_observation,
+            scope,
+            daily_policy,
+            as_of=grace_deadline,
+            starting_cash=STARTING_CASH,
+        )
+    short_policy = replace(daily_policy, max_age_seconds=48 * 3600)
+    with pytest.raises(MetalRefused, match="daily_expired"):
+        qualify_observation(
+            daily_observation,
+            scope,
+            short_policy,
+            as_of=FRIDAY_CLOSE + timedelta(days=2),
+            starting_cash=STARTING_CASH,
+        )
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"carried": True}, "invalid_daily_observation"),
+        ({"final": False}, "invalid_daily_observation"),
+        ({"price_date": None}, "invalid_daily_observation"),
+        ({"price_date": date(2026, 12, 13)}, "invalid_daily_observation"),
+        ({"published_at": None}, "invalid_daily_observation"),
+        ({"published_at": WEEKEND + timedelta(days=1)}, "invalid_daily_observation"),
+        ({"observation_precision": "unknown"}, "invalid_daily_observation"),
+        ({"clock_basis": "http"}, "invalid_daily_observation"),
+        ({"identity": IDENTITY}, "observation_mode_mismatch"),
+    ],
+)
+def test_qualify_daily_refuses_unproved_publication_and_reclassification(
+    daily_observation: MetalObservation,
+    review: UsageReview,
+    daily_policy: DailyPolicy,
+    changes: dict[str, object],
+    reason: str,
+) -> None:
+    with pytest.raises(MetalRefused, match=reason):
+        qualify_observation(
+            replace(daily_observation, **changes),
+            replace(review, identity=DAILY_IDENTITY),
+            daily_policy,
+            as_of=WEEKEND,
+            starting_cash=STARTING_CASH,
+        )
+
+
+def test_qualify_daily_rejects_an_unresolved_schedule(
+    daily_observation: MetalObservation, review: UsageReview, daily_policy: DailyPolicy
+) -> None:
+    with pytest.raises(MetalRefused, match="invalid_daily_policy"):
+        qualify_observation(
+            daily_observation,
+            replace(review, identity=DAILY_IDENTITY),
+            replace(daily_policy, publication_zone="Synthetic/Unknown"),
+            as_of=WEEKEND,
+            starting_cash=STARTING_CASH,
+        )
