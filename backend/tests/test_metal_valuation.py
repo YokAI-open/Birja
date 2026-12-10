@@ -1,7 +1,7 @@
 """Licensed marks for current and captured owned portfolio statements."""
 
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, Rounded, localcontext
 from types import SimpleNamespace
 
 import pytest
@@ -106,6 +106,16 @@ def test_qualified_daily_mark_has_original_identity_and_earliest_deadline(deadli
     )
 
 
+def test_price_projection_keeps_full_supported_precision_under_a_small_decimal_context():
+    raw = "999999999999.9999999900"
+    original = observation(price=raw)
+    with localcontext(prec=3) as context:
+        context.traps[Rounded] = True
+        valued = value(original=review(), current=review(), mark=original)
+    assert str(valued.mid) == "999999999999.99999999"
+    assert str(original.price) == raw
+
+
 @pytest.mark.parametrize(
     "current",
     [
@@ -185,8 +195,8 @@ async def metal_book(scratch_database):
         )
         for symbol, basis, price in (
             ("XAU", "3.83", "3900.005"),
-            ("XAG", "0.05", "51.25"),
-            ("XPT", "1.39", "1450.005"),
+            ("XAG", "0.05", "51.2500000000"),
+            ("XPT", "1.39", "1450.00500001"),
         ):
             coin = coins[symbol]
             mark = observation(coin_id=coin, price=price)
@@ -249,6 +259,15 @@ async def test_real_detail_and_overview_value_exact_owned_metals(metal_book, set
         assert gold.metal_mark.valid_until == QUOTE_DEADLINE
         assert gold.metal_mark.price_date == OBSERVED.date()
         assert gold.metal_mark.review_revision == "1" and gold.metal_mark.observation_id.isdecimal()
+        for statement in (one, two):
+            wire = {row["symbol"]: row for row in statement.model_dump(mode="json")["holdings"]}
+            assert wire["XAG"]["mid"] == "51.25000000"
+            assert wire["XPT"]["mid"] == "1450.00500001"
+        stored = await db.scalar(
+            text("SELECT price::text FROM metal_observations WHERE coin_id = :coin"),
+            {"coin": coins["XAG"]},
+        )
+        assert stored == "51.2500000000"
         assert one.model_dump(mode="json")["holdings"][0]["quantity"] == "0.00100000"
         for owner, book in ((world.foreign_owner, world.first), (world.owner, world.closed)):
             with pytest.raises(HTTPException) as unavailable:

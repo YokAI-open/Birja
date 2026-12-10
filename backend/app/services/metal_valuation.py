@@ -2,11 +2,12 @@
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from decimal import Decimal
+from decimal import Context, Decimal
 from typing import Literal
 
 from app.models.metal import MetalObservation, MetalSourceReview
 from app.services.metal_markets import _scope_values
+from app.services.trade_math import Q8
 
 MetalValuationReason = Literal["price_missing", "price_expired", "review_unavailable"]
 _VALUATION_USES = frozenset({"display", "valuation"})
@@ -93,8 +94,11 @@ def value_metal_holding(
         return unavailable("review_unavailable")
     if observation.valid_until <= valued_at:
         return unavailable("price_expired")
+    # The database admits prices exactly representable at scale eight but can
+    # preserve extra trailing zeros. Use the fixed wire scale for the projection.
+    price = observation.price.quantize(Q8, context=Context(prec=20))
     return MetalValuation(
-        observation.price,
+        price,
         observation.observed_at.astimezone(UTC),
         MetalHoldingMark(
             "valued",
