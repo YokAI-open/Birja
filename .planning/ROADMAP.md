@@ -80,7 +80,39 @@ scheduler because the source's full-history CSV grows daily.
 4. Confirmation rechecks the quote identity, age, eligibility, side, quantity and portfolio after acquiring the ledger lock. Material changes require a fresh preview and separate confirmation. Valid fills update shared cash, quantity and basis once. Invalid, zero-cent, unaffordable, oversized or unauthorized orders leave the ledger unchanged.
 5. Repeating an authorized order returns the original receipt. Changing the payload or portfolio invalidates its key. The receipt gives exact ounces, USD per ounce, source and basis, observation time, settled USD, resulting cash and ounces. Retained fill facts reproduce it after the price source changes.
 
-**Plans**: TBD
+**Plans**: 0 of 7 complete
+
+**Wave 1**
+
+- [ ] [33-01-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-01-PLAN.md) — Add schema `0032`, restricted roles and idempotent enrollment.
+
+**Wave 2** *(after Wave 1)*
+
+- [ ] [33-02-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-02-PLAN.md) — Collect, admit and serve qualified daily prices.
+- [ ] [33-04-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-04-PLAN.md) — Preserve earlier asset behavior and keep unpriced metal holdings visible in portfolio completeness.
+
+**Wave 3** *(after Wave 2)*
+
+- [ ] [33-03-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-03-PLAN.md) — Preview, settle and recover exact trades in one owned USD portfolio.
+- [ ] [33-07-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-07-PLAN.md) — Verify current-schema finance fixtures and authenticated predecessor recovery fixtures.
+
+**Wave 4** *(after Plan 33-03)*
+
+- [ ] [33-05-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-05-PLAN.md) — Add Metals to Markets and integrate the trade ticket and receipt.
+
+**Wave 5** *(after Waves 3 and 4)*
+
+- [ ] [33-06-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-06-PLAN.md) — Run all six trade cases in the compiled application and wire the scenarios into existing browser CI.
+
+**Cross-cutting constraints**
+
+- Price collection and execution share the qualified daily WorldSpotRate observation rules and preserve the original order deadline after restart.
+- Metal orders share the existing USD cash lock with other assets. Retained receipts reproduce the original fill after the market state changes.
+- Phase 33 targets an isolated candidate. Merging and releasing the successor require Phase 35's current-source recovery profile and required hosted ops proof.
+
+[Research](phases/33-trade-precious-metals-in-existing-portfolios/33-RESEARCH.md) ·
+[UI contract](phases/33-trade-precious-metals-in-existing-portfolios/33-UI-SPEC.md) ·
+[Validation](phases/33-trade-precious-metals-in-existing-portfolios/33-VALIDATION.md)
 
 **UI hint**: yes
 
@@ -113,7 +145,7 @@ scheduler because the source's full-history CSV grows daily.
 **Success Criteria** (what must be TRUE):
 
 1. Required release CI proves all six buy and sell cases against the built application, including exact cash, stale and repriced refusal, cross-asset contention, original receipt replay and a compatible collector restart.
-2. A populated `0031` predecessor upgrades and restores exactly through the existing encrypted recovery process. The successor restore reproduces metal holdings, balances, receipts and History. Retrying an original order makes no second ledger change.
+2. A populated `0031` predecessor upgrades and restores exactly through the existing encrypted recovery process. The release qualifies the exact current source and a successor recovery profile in the required hosted ops job. The same verified encrypted archive reproduces metal holdings, balances, receipts and History. Retrying an original order makes no second ledger change. The historical `0031` profile remains bound to its retained source.
 3. An automated preflight on the actual production target applies the same acceptance rules as release CI. It verifies effective release configuration, admitted source, a usable quote for each metal, the collector's ability to advance and the applicable trading window. A failed preflight prevents rollout.
 4. After deployment, a real-source simulated buy and sell for each metal reconcile to the serving receipt, cash, holdings and private History. A subsequent collection cycle and an independent restore pass before milestone completion.
 
@@ -124,7 +156,7 @@ scheduler because the source's full-history CSV grows daily.
 | Phase | Plans Complete | Status | Completed |
 | --- | --- | --- | --- |
 | 32. Qualify precious-metal sources and prices | 2/2 | Complete    | 2026-12-10 |
-| 33. Trade precious metals in existing portfolios | 0/TBD | Not started | — |
+| 33. Trade precious metals in existing portfolios | 0/7 | Planned | — |
 | 34. Reconcile metal holdings and History | 0/TBD | Not started | — |
 | 35. Verify recovery and production metal trading | 0/TBD | Not started | — |
 
