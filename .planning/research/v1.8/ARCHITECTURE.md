@@ -1,8 +1,8 @@
 # Architecture research — Birja precious metals
 
-**Date** — 2026-12-10  
-**Reviewed baseline** — `develop` at `379a477d`, database revision `0031`  
-**Confidence** — High for existing code boundaries. Medium for the proposed metal quote contract pending live source qualification.
+- **Date** — 2026-12-10
+- **Reviewed baseline** — `develop` at `379a477d`, database revision `0031`
+- **Confidence** — High for existing code boundaries. Medium for the proposed metal quote contract pending live source qualification.
 
 ## Recommended architecture
 

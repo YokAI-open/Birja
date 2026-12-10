@@ -132,5 +132,5 @@ December 5. That test used the previous release. [Renewal recheck](phases/26-res
 ## Session
 
 Last Date: 2026-12-10
-Stopped at: Confirmed v1.8 scope and began research.
-Resume file: PROJECT.md
+Stopped at: The owner approved the 17 v1.8 requirements on 2026-12-10.
+Resume file: REQUIREMENTS.md
