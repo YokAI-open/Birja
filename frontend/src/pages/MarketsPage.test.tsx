@@ -1158,3 +1158,40 @@ describe("Markets bonds", () => {
     expect(detail).toHaveBeenCalledTimes(2);
   });
 });
+
+it("shows the three metals and keeps a permitted prior price visible without a trade action after expiry", async () => {
+  const market = {
+    symbol: "XAU", name: "Gold", state: "publication_pending",
+    as_of: "2026-12-11T00:10:00Z", valid_until: "2026-12-11T04:00:00Z",
+    mark: {
+      quote_id: "1", price: "3832.465", price_date: "2026-12-09",
+      observed_at: "2026-12-09T00:00:00Z", published_at: "2026-12-10T00:15:00Z",
+      source: "worldspotrate", mode: "daily_reference", basis: "utc_daily_composite_close",
+    },
+  };
+  const silver = { ...market, symbol: "XAG", name: "Silver", state: "price_expired", valid_until: null, mark: { ...market.mark, quote_id: "2", price: "46.9825" } };
+  const platinum = { ...market, symbol: "XPT", name: "Platinum", state: "price_missing", valid_until: null, mark: null };
+  vi.stubGlobal("fetch", vi.fn((path: string) => {
+    if (path === "/api/v2/metals") return ok({ items: [market, silver, platinum] });
+    if (path === "/api/v2/metals/XAU") return ok(market);
+    if (path === "/api/v2/metals/XAG") return ok(silver);
+    if (path === "/api/v2/metals/XPT") return ok(platinum);
+    return ok(payload());
+  }));
+  const { user } = renderWithClient(<SignedIn><MarketsPage portfolioId="2" /></SignedIn>);
+  await user.click(screen.getByRole("button", { name: "Metals" }));
+  const rows = within(await screen.findByRole("list", { name: "Metals" })).getAllByRole("button");
+  expect(rows).toHaveLength(3);
+  expect(rows[0]).toHaveAccessibleName(/Gold XAU/);
+  expect(rows[1]).toHaveAccessibleName(/Silver XAG/);
+  expect(rows[2]).toHaveAccessibleName(/Platinum XPT/);
+  expect(await screen.findByRole("link", { name: "Trade Gold" })).toHaveAttribute("href", "/portfolios/2/trade/metals/XAU");
+  expect(screen.getByText(/Dec 9, 2026 \(UTC\)/)).toBeVisible();
+  expect(screen.getByRole("link", { name: "WorldSpotRate" })).toHaveAttribute("href", "https://worldspotrate.com/data/");
+  expect(screen.getByRole("link", { name: "CC BY 4.0" })).toBeVisible();
+  await user.click(rows[1]!);
+  const detail = await screen.findByRole("region", { name: "Silver" });
+  expect(await within(detail).findByText("Daily price expired.")).toBeVisible();
+  expect(within(detail).getByText("$46.9825")).toBeVisible();
+  expect(within(detail).queryByRole("link", { name: "Trade Silver" })).toBeNull();
+});
