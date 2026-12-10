@@ -257,7 +257,7 @@ async def _activate(path: Path) -> None:
     )
     try:
         async with engine.begin() as conn:
-            if await require_migrator(conn) != "0032":
+            if await require_migrator(conn) not in _METAL_SCHEMA_REVISIONS:
                 raise ValueError("Metal source review requires the exact successor schema")
             await apply_metal_source_review(conn, review)
     finally:
