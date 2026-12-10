@@ -13,11 +13,15 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.db.base import Base
+from app.db.portfolio_bootstrap import ACL_0032_SHA256, ACL_0033_SHA256, ACL_SQL
+from app.db.portfolio_migrate import require_migrator
+from app.db.schema_contract import require_schema
 from app.models.metal import MetalObservation, MetalSourceReview
 from app.models.portfolio_daily_value import PortfolioDailyValue
 from app.models.price import Coin
 from tests.portfolio_fixtures import PortfolioWorld, seed_portfolio_world
 from tests.test_metal_schema import AUTHORED_AT, PUBLISHED_AT, SOURCE
+from tests.test_migrations import install_runtime_grants_for_revision
 from tests.test_portfolio_daily_schema import (
     MIGRATION_REVISION,
     OBSERVATION,
@@ -112,6 +116,7 @@ async def test_populated_upgrade_and_empty_downgrade_preserve_predecessor(scratc
     _, migrator = scratch_database
     *_, before = await _seed_predecessor(migrator)
     async with migrator.connect() as conn:
+        prior_acl = await conn.scalar(text(ACL_SQL))
         additions = await conn.run_sync(
             lambda sync: [
                 diff[1].name
@@ -130,6 +135,50 @@ async def test_populated_upgrade_and_empty_downgrade_preserve_predecessor(scratc
     await run_migration(migrator, "0032", down=True)
     async with migrator.connect() as conn:
         assert await conn.scalar(MIGRATION_REVISION) == "0032"
+        assert (await conn.execute(DAILY_ROWS)).all() == before
+        assert await conn.scalar(text(ACL_SQL)) == prior_acl
+
+
+async def test_empty_downgrade_restores_exact_prior_scheduler_grants(scratch_database):
+    admin, migrator = scratch_database
+    world, *_, before = await _seed_predecessor(migrator)
+    async with admin.begin() as conn:
+        await install_runtime_grants_for_revision(conn, "0032")
+        assert await conn.scalar(text(ACL_SQL)) == ACL_0032_SHA256
+    await run_migration(migrator, "0033")
+    async with admin.begin() as conn:
+        await install_runtime_grants_for_revision(conn, "0033")
+        assert await conn.scalar(text(ACL_SQL)) == ACL_0033_SHA256
+    await run_migration(migrator, "0032", down=True)
+    async with migrator.connect() as conn:
+        assert (await conn.execute(DAILY_ROWS)).all() == before
+        assert await conn.scalar(text(ACL_SQL)) == ACL_0032_SHA256
+        assert await require_migrator(conn) == "0032"
+    async with admin.begin() as conn:
+        await conn.exec_driver_sql("SET LOCAL ROLE birja_scheduler")
+        assert await require_schema(conn, consumer="portfolio_daily") == "0032"
+        capture = observation(world.owner, world.sibling, total=Decimal("4321.09"))
+        legacy_append = text(
+            OBSERVATION.text + " ON CONFLICT (portfolio_id,utc_day) DO NOTHING RETURNING portfolio_id"
+        )
+        assert await conn.scalar(legacy_append, capture) == world.sibling
+
+
+async def test_empty_downgrade_rejects_partial_runtime_grants(scratch_database):
+    _, migrator = scratch_database
+    *_, before = await _seed_predecessor(migrator)
+    await run_migration(migrator, "0033")
+    async with migrator.begin() as conn:
+        await conn.exec_driver_sql("""
+            GRANT EXECUTE ON FUNCTION public.append_portfolio_daily_value(
+                bigint,bigint,date,timestamptz,numeric,numeric,boolean,jsonb) TO birja_scheduler
+        """)
+        partial_acl = await conn.scalar(text(ACL_SQL))
+    with pytest.raises(RuntimeError, match="unexpected daily metal downgrade privileges"):
+        await run_migration(migrator, "0032", down=True)
+    async with migrator.connect() as conn:
+        assert await conn.scalar(MIGRATION_REVISION) == "0033"
+        assert await conn.scalar(text(ACL_SQL)) == partial_acl
         assert (await conn.execute(DAILY_ROWS)).all() == before
 
 
