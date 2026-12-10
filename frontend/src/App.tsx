@@ -19,6 +19,7 @@ import { useMe } from "@/hooks/useMe";
 import { useLogout } from "@/hooks/useAuthMutations";
 import HealthPage from "@/pages/HealthPage";
 import SignInPage from "@/pages/SignInPage";
+import MetalTradePage from "@/pages/MetalTradePage";
 import BondTradePage from "@/pages/BondTradePage";
 import StockCatalogTradePage from "@/pages/StockCatalogTradePage";
 import StockTradePage from "@/pages/StockTradePage";
@@ -32,6 +33,7 @@ import { PortfolioToolbarSlot } from "@/components/PortfolioToolbarSlot";
 import { usePortfolioTarget } from "@/hooks/usePortfolioTarget";
 import { isPortfolioId } from "@/api/portfolios";
 import { bondTradeRoute, isBondIssueKey } from "@/api/bonds";
+import { isMetalSymbol, metalTradeRoute } from "@/api/metals";
 import { isCatalogId } from "@/api/stockCatalog";
 import { usePortfolioManagement } from "@/hooks/usePortfolioManagement";
 import { PortfolioMetadataForm } from "@/components/PortfolioMetadataForm";
@@ -280,9 +282,11 @@ function SignedIn({ onSignedOut }: { onSignedOut: () => void }) {
   const portfolioHistory = useMatch({ path: "/portfolios/:portfolioId/history", end: true });
   const catalogId = useMatch("/portfolios/:portfolioId/trade/catalog/:catalogId")?.params.catalogId;
   const bondId = useMatch("/portfolios/:portfolioId/trade/bonds/:issueId")?.params.issueId;
+  const metalSymbol = useMatch("/portfolios/:portfolioId/trade/metals/:metalSymbol")?.params
+    .metalSymbol;
   const curatedTrade = useMatch("/portfolios/:portfolioId/trade/stocks/:symbol");
   const cryptoTrade = useMatch("/portfolios/:portfolioId/trade/:symbol");
-  const tradeRoute = Boolean(catalogId || bondId || curatedTrade || cryptoTrade);
+  const tradeRoute = Boolean(catalogId || bondId || metalSymbol || curatedTrade || cryptoTrade);
   const portfolioNavigation = useMatch("/portfolios/*");
   const portfoliosActive = Boolean(portfolioNavigation && !portfolioHistory);
   const navigation = usePortfolioTarget(explicitId ?? openedId);
@@ -360,7 +364,9 @@ function SignedIn({ onSignedOut }: { onSignedOut: () => void }) {
                     ? (id) => catalogTradePath(id, catalogId)
                     : isBondIssueKey(bondId)
                       ? (id) => bondTradeRoute(id, bondId)
-                      : undefined
+                      : isMetalSymbol(metalSymbol)
+                        ? (id) => metalTradeRoute(id, metalSymbol)
+                        : undefined
               }
             />
           </div>
@@ -382,6 +388,7 @@ function SignedIn({ onSignedOut }: { onSignedOut: () => void }) {
             <Route path="history" element={<HistoryPage />} />
             <Route path="trade/catalog/:catalogId" element={<StockCatalogTradePage />} />
             <Route path="trade/bonds/:issueId" element={<BondTradePage />} />
+            <Route path="trade/metals/:metalSymbol" element={<MetalTradePage />} />
             <Route path="trade/stocks/:symbol" element={<StockTradePage />} />
             <Route path="trade/:symbol" element={<TradePage />} />
           </Route>
