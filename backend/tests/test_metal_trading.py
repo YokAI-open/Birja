@@ -5,9 +5,11 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
+import httpx
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import event, select, update
+from sqlalchemy import event, select, text, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.models.metal import MetalFillFacts
@@ -23,8 +25,10 @@ from app.services import (
     stock_trading,
     trading,
 )
+from app.services.portfolio_closure import ClosureIntent, close_owned_portfolio
 from app.services.portfolios import OwnedActivePortfolio
 from app.services.trade_math import TradeRefused
+from app.tasks.metal_scheduler import run_metal_cycle
 from tests.helpers import put_price
 from tests.stock_trade_fixtures import ownership as ownership
 from tests.stock_trade_fixtures import status_case as status_case
@@ -32,6 +36,7 @@ from tests.stock_trade_fixtures import stock_trade_case as stock_trade_case
 from tests.test_bond_publish import BOND_TEST_NOW, TREASURY_KEY, bond_packet, publish_fixture
 from tests.test_bond_publish import bond_publisher as bond_publisher
 from tests.test_bond_trading import _funded_root, confirmed_request
+from tests.test_metal_daily import DAY, RECEIVED, daily_body, stream_response
 from tests.test_metal_markets_api import _publish
 from tests.test_metal_scheduler import ControlledClock
 from tests.test_metal_scheduler import metal_db as metal_db
@@ -142,6 +147,11 @@ async def test_restricted_application_settles_and_replays_original_after_review_
     final = await _snapshot(owner, root)
     assert final[1][0].cost_basis == Decimal("3.83") and final[2] == final[3]
     untouched = await _snapshot(owner, sibling)
+    _, same_key = await _order(factory, root, settings, key=order.idempotency_key)
+    assert same_key.preview_token != order.preview_token
+    with pytest.raises(TradeRefused) as different_preview:
+        await _send(factory, root, settings, same_key)
+    assert different_preview.value.code == "idempotency_conflict"
     clock.now += timedelta(days=31)
     await metal_db.review(2, withdrawn=True)
     assert await _send(factory, root, settings, order) == (receipt, False)
@@ -151,6 +161,12 @@ async def test_restricted_application_settles_and_replays_original_after_review_
                 db, portfolio=root, symbol="XAU", idempotency_key=order.idempotency_key
             )
             == receipt
+        )
+        assert (
+            await metal_trading.lookup_receipt(
+                db, portfolio=root, symbol="XAG", idempotency_key=order.idempotency_key
+            )
+            is None
         )
     with pytest.raises(HTTPException) as hidden:
         await _send(factory, OwnedActivePortfolio(root.portfolio_id, outsider), settings, order)
@@ -217,6 +233,124 @@ async def test_confirmation_observes_clock_after_shared_cash_fence(trading_book,
         await asyncio.wait_for(pending, timeout=8)
     assert refused.value.code == "preview_expired"
     assert await _snapshot(owner, root) == before
+
+
+async def test_shorter_review_window_invalidates_the_original_deadline(
+    trading_book, metal_db, settings
+):
+    owner, factory, root, _, _, _ = trading_book
+    _, order = await _order(factory, root, settings)
+    before = await _snapshot(owner, root)
+    await metal_db.review(2, valid_until=RECEIVED + timedelta(seconds=10))
+    with pytest.raises(TradeRefused) as refused:
+        await _send(factory, root, settings, order)
+    assert refused.value.code == "preview_expired"
+    assert await _snapshot(owner, root) == before
+
+
+@pytest.mark.parametrize("stage", ["before_write", "before_commit"])
+async def test_expiry_on_either_side_of_the_actual_write_rolls_back(
+    trading_book, settings, monkeypatch, stage
+):
+    owner, factory, root, _, _, clock = trading_book
+    draft, order = await _order(factory, root, settings)
+    before = await _snapshot(owner, root)
+    moments = [clock.now, draft.valid_until]
+    if stage == "before_commit":
+        moments.insert(1, clock.now)
+    clock_values = iter(moments)
+    monkeypatch.setattr(metal_markets, "metal_clock", lambda: next(clock_values))
+    with pytest.raises(TradeRefused) as refused:
+        await _send(factory, root, settings, order)
+    assert refused.value.code == "preview_expired"
+    assert await _snapshot(owner, root) == before
+
+
+async def test_a_real_new_publication_fences_an_in_flight_confirmation(
+    trading_book, metal_db, settings
+):
+    owner, factory, root, _, _, clock = trading_book
+    clock.now += timedelta(days=1, seconds=-1)
+    draft, order = await _order(factory, root, settings)
+    before = await _snapshot(owner, root)
+    async with owner.begin() as blocker:
+        await blocker.scalar(
+            select(Account.id).where(Account.id == root.portfolio_id).with_for_update()
+        )
+        pending = asyncio.create_task(_send(factory, root, settings, order))
+        clock.now += timedelta(seconds=1)
+        next_day = daily_body(day=DAY + timedelta(days=1), closes=("3800", "47.15", "1395"))
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _: stream_response(next_day))
+        ) as provider:
+            collection = await run_metal_cycle(
+                sessionmaker=metal_db.scheduler, http=provider, clock=clock
+            )
+        assert collection.accepted == 3
+    with pytest.raises(TradeRefused) as refused:
+        await asyncio.wait_for(pending, timeout=8)
+    assert refused.value.code == "preview_changed"
+    assert await _snapshot(owner, root) == before
+    latest, replacement = await _order(factory, root, settings)
+    assert latest.mark.quote_id != draft.mark.quote_id and Decimal(latest.mark.price) == 3800
+    assert (await _send(factory, root, settings, replacement))[1]
+
+
+async def test_no_receipt_if_required_facts_are_missing_in_the_disposable_fixture(
+    trading_book, settings
+):
+    owner, factory, root, _, _, _ = trading_book
+    _, order = await _order(factory, root, settings)
+    _, created = await _send(factory, root, settings, order)
+    assert created
+    async with owner.begin() as db:
+        await db.execute(text("TRUNCATE metal_fill_facts"))
+    before = await _snapshot(owner, root)
+    with pytest.raises(TradeRefused) as refused:
+        await _send(factory, root, settings, order)
+    assert refused.value.code == "receipt_unavailable"
+    assert await _snapshot(owner, root) == before
+
+
+async def test_unrelated_database_integrity_refusal_rolls_back_the_real_write(
+    trading_book, settings, monkeypatch
+):
+    owner, factory, root, _, _, _ = trading_book
+    _, order = await _order(factory, root, settings)
+    before = await _snapshot(owner, root)
+    book = metal_trading._book
+
+    async def fail_constraint(*args):
+        await book(*args)
+        db, account = args[:2]
+        await db.execute(update(Account).where(Account.id == account.id).values(cash=Decimal(-1)))
+
+    monkeypatch.setattr(metal_trading, "_book", fail_constraint)
+    with pytest.raises(IntegrityError):
+        await _send(factory, root, settings, order)
+    assert await _snapshot(owner, root) == before
+
+
+async def test_closed_book_hides_original_order_and_retains_ledger(trading_book, settings):
+    owner, factory, root, _, _, _ = trading_book
+    _, order = await _order(factory, root, settings)
+    assert (await _send(factory, root, settings, order))[1]
+    original = await _snapshot(owner, root)
+    async with factory() as db:
+        closed = await close_owned_portfolio(
+            db, ClosureIntent(root.user_id, root.portfolio_id, uuid4(), "My portfolio")
+        )
+    assert closed.outcome == "closed"
+    with pytest.raises(HTTPException) as unavailable:
+        await _send(factory, root, settings, order)
+    assert unavailable.value.status_code == 404
+    with pytest.raises(HTTPException) as hidden:
+        async with factory() as db:
+            await metal_trading.lookup_receipt(
+                db, portfolio=root, symbol="XAU", idempotency_key=order.idempotency_key
+            )
+    assert hidden.value.status_code == 404
+    assert await _snapshot(owner, root) == original
 
 
 async def test_new_review_while_waiting_for_cash_requires_explicit_fresh_consent(
