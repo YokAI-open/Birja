@@ -48,14 +48,14 @@ USD portfolios. [Project](PROJECT.md#current-milestone-v18-precious-metals-tradi
 
 ## Portfolio and History
 
-- [ ] **METAL-11** — Portfolio and its new daily observations include metal
+- [x] **METAL-11** — Portfolio and its new daily observations include metal
   holdings, exact quantity and basis, value, allocation and return. A qualified
   two-sided valuation uses its midpoint. Missing eligible marks keep known
   values visible and mark the total incomplete.
-- [ ] **METAL-12** — The owner can review and filter metal fills in private
+- [x] **METAL-12** — The owner can review and filter metal fills in private
   History. Each shows metal, side, quantity, execution time and settled USD.
   Existing asset history and its pagination remain readable after upgrade.
-- [ ] **METAL-13** — A metal position and its cash and History stay scoped to
+- [x] **METAL-13** — A metal position and its cash and History stay scoped to
   the owning strategy. A portfolio with metals can be deleted under the
   existing closure rules and its retained records remain frozen.
 
@@ -111,9 +111,9 @@ instruments, leverage, short sales, taxes and paid data subscriptions.
 | METAL-08 | Phase 33 | Complete |
 | METAL-09 | Phase 33 | Complete |
 | METAL-10 | Phase 33 | Complete |
-| METAL-11 | Phase 34 | Pending |
-| METAL-12 | Phase 34 | Pending |
-| METAL-13 | Phase 34 | Pending |
+| METAL-11 | Phase 34 | Complete |
+| METAL-12 | Phase 34 | Complete |
+| METAL-13 | Phase 34 | Complete |
 | METAL-14 | Phase 35 | Pending |
 | METAL-15 | Phase 35 | Pending |
 | METAL-16 | Phase 35 | Pending |

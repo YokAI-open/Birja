@@ -1,9 +1,9 @@
 ---
 phase: 34
 slug: reconcile-metal-holdings-and-history
-status: draft
-nyquist_compliant: false
-wave_0_complete: false
+status: complete
+nyquist_compliant: true
+wave_0_complete: true
 created: 2026-12-10
 ---
 
@@ -31,9 +31,9 @@ configuration and inputs. Rerun cases whose source, fixtures or grants changed.
 
 ## Per-task verification map
 
-All tasks are pending implementation. Each task link points to its exact
-`<verify>` command. New cases belong in the plan that first introduces the
-behavior they check.
+Each task has a measured verification receipt in its summary. The task
+links identify the original `<verify>` commands. The integrated candidate
+combines the affected suite with the still-applicable predecessor evidence.
 
 | Task | Wave | Requirements | Threat refs | Focused proof |
 | --- | --- | --- | --- | --- |
@@ -71,10 +71,10 @@ half-even tie and pin the clock to the existing UTC capture window.
 
 ## Wave 0 additions
 
-- [ ] Real successor migration, ACL and compatibility fixtures.
-- [ ] Current valuation, daily append/ownership and closure-race cases.
-- [ ] Mixed metal History seek, previous cursor and close/refusal cases.
-- [ ] Portfolio, chart and History client/parser cases and compiled browser journey.
+- [x] Real successor migration, ACL and compatibility fixtures.
+- [x] Current valuation, daily append/ownership and closure-race cases.
+- [x] Mixed metal History seek, previous cursor and close/refusal cases.
+- [x] Portfolio, chart and History client/parser cases and compiled browser journey.
 
 ## Manual browser verification
 
@@ -88,4 +88,9 @@ viewport reflow.
 
 - [x] All 23 plan tasks have an executable check or named test dependency.
 - [x] Independent planning verification has mapped all 23 tasks.
-- [ ] Runtime results and Nyquist compliance recorded after execution.
+- [x] Runtime evidence covers all 23 tasks and Phase 34 outcomes.
+
+The exact candidate passed 267 focused PostgreSQL cases with 100% branch
+coverage in metal valuation and all 34 selected Chromium cases. The full
+1,538-test frontend suite, 375px layout and native 200% zoom passed.
+[Candidate proof](34-CANDIDATE.md) · [Independent verification](34-VERIFICATION.md)

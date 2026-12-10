@@ -148,9 +148,12 @@ round trips, reconciliation and renewal evidence. [Bond handoff](milestones/v1.7
 
 ## Current State
 
-Phase 32 verified the daily metals source and exact cash examples. Phase 33
-will add scheduled collection and simulated fractional metal fills to existing
-portfolios. [Qualification](phases/32-qualify-precious-metal-sources-and-prices/32-QUALIFICATION.md)
+Phase 32 verified daily metal prices and Phase 33 verified fractional metal
+trades in existing USD portfolios. Phase 34 verified valuations, daily
+observations, private History and portfolio closure in the built `0033`
+candidate. Phase 35 now owns the current-source recovery and production
+verification. [Qualification](phases/32-qualify-precious-metal-sources-and-prices/32-QUALIFICATION.md) ·
+[Phase 34 verification](phases/34-reconcile-metal-holdings-and-history/34-VERIFICATION.md)
 
 Phases 22, 24 and 25 shipped in v0.9.0. PR #55
 passed all six required jobs and the authenticated seven-stage recovery

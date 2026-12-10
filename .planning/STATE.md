@@ -2,16 +2,16 @@
 gsd_state_version: 1.0
 milestone: v1.8
 milestone_name: Precious Metals Trading
-status: executing
-stopped_at: Phase 34 wave 5 verified. Ready to execute 34-06.
-last_updated: "2026-12-10T22:15:24.612Z"
-last_activity: 2026-12-10 -- Phase 34 wave 5 verified
+status: ready_to_plan
+stopped_at: Phase 34 complete (9/9). Ready to plan Phase 35.
+last_updated: 2026-12-10T22:53:30.598Z
+last_activity: 2026-12-10 -- Phase 34 exact built candidate verified
 progress:
   total_phases: 4
-  completed_phases: 2
+  completed_phases: 3
   total_plans: 18
-  completed_plans: 17
-  percent: 50
+  completed_plans: 18
+  percent: 75
 ---
 
 # Project State
@@ -21,16 +21,16 @@ progress:
 Core value: Make a trade at a real, recent price and see its value and
 return to the cent. [Project](PROJECT.md)
 
-Current focus is Phase 34 metal holdings, valuation and private History.
+Current focus is Phase 35 current-source recovery and production metal trading.
 [Project](PROJECT.md#current-milestone-v18-precious-metals-trading) ·
-[Roadmap](ROADMAP.md#phase-34-reconcile-metal-holdings-and-history)
+[Roadmap](ROADMAP.md#phase-35-verify-recovery-and-production-metal-trading)
 
 ## Current Position
 
-Phase: 34 (Reconcile metal holdings and History) — EXECUTING
-Plan: 8 of 9 complete. Continue with 34-06.
-Status: Executing Phase 34
-Last activity: 2026-12-10 -- Phase 34 wave 5 verified
+Phase: 35 of 35 (Verify recovery and production metal trading)
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-12-10 — Phase 34 exact built candidate verified
 
 ## Precious-metal source qualification
 
@@ -51,6 +51,16 @@ covers priced holdings, allocation, returns and History. Phase 35 qualifies
 current-source recovery and production activation.
 [Candidate](phases/33-trade-precious-metals-in-existing-portfolios/33-CANDIDATE.md) ·
 [Verification](phases/33-trade-precious-metals-in-existing-portfolios/33-VERIFICATION.md)
+
+## Precious-metal portfolio candidate
+
+Phase 34 verified METAL-11 through METAL-13 on schema `0033`. The compiled
+candidate reconciled exact valuations and daily records, nullable expired
+values, filtered private History and frozen closure. The affected Chromium
+campaign passed 34 cases across six specs. Phase 35 qualifies current-source
+hosted recovery, new production configuration and live serving transactions.
+[Candidate](phases/34-reconcile-metal-holdings-and-history/34-CANDIDATE.md) ·
+[Verification](phases/34-reconcile-metal-holdings-and-history/34-VERIFICATION.md)
 
 ## Bond source qualification
 
@@ -159,5 +169,5 @@ December 5. That test used the previous release. [Renewal recheck](phases/26-res
 ## Session
 
 Last Date: 2026-12-10
-Stopped at: Phase 34 wave 5 verified. Ready to execute 34-06.
-Resume file: phases/34-reconcile-metal-holdings-and-history/34-06-PLAN.md
+Stopped at: Phase 34 complete (9/9). Ready to plan Phase 35.
+Resume file: ROADMAP.md#phase-35-verify-recovery-and-production-metal-trading
