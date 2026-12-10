@@ -17,7 +17,7 @@ revision: str = "0033"
 down_revision: str | Sequence[str] | None = "0032"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
-SQL_SHA256 = "594551106990e9e796a6c7ec21dab658bd0e5f571ad7a5b94cb4c91e77a1d88f"
+SQL_SHA256 = "ebc328c3b4fa3c87f3fd99dfa9720ea68a5720ebae0f6362f4f2e51623653a32"
 
 
 def _migrator() -> Connection:
@@ -52,4 +52,9 @@ def downgrade() -> None:
     bind.exec_driver_sql("LOCK TABLE public.portfolio_daily_metal_values IN ACCESS EXCLUSIVE MODE")
     if bind.scalar(sa.text("SELECT EXISTS (SELECT FROM public.portfolio_daily_metal_values)")):
         raise RuntimeError("Cannot downgrade with captured metal evidence")
+    bind.exec_driver_sql("""
+        DROP FUNCTION public.append_portfolio_daily_value(
+            bigint,bigint,date,timestamptz,numeric,numeric,boolean,jsonb
+        )
+    """)
     bind.exec_driver_sql("DROP TABLE public.portfolio_daily_metal_values")

@@ -44,7 +44,9 @@ APPEND = text("""
 """)
 
 
-async def _seed_metal_positions(conn: AsyncConnection) -> tuple[PortfolioWorld, int, int, int]:
+async def _seed_metal_positions(
+    conn: AsyncConnection, price: Decimal
+) -> tuple[PortfolioWorld, int, int, int]:
     world = await seed_portfolio_world(conn)
     gold = await conn.scalar(
         insert(Coin)
@@ -64,7 +66,9 @@ async def _seed_metal_positions(conn: AsyncConnection) -> tuple[PortfolioWorld, 
             reviewed_at=AUTHORED_AT,
             valid_until=AUTHORED_AT + timedelta(days=30),
             withdrawn=False,
-            scopes={symbol: {"purposes": ["valuation"]} for symbol in ("XAU", "XAG", "XPT")},
+            scopes={
+                symbol: {"purposes": ["display", "valuation"]} for symbol in ("XAU", "XAG", "XPT")
+            },
             **SOURCE,
         )
     )
@@ -73,7 +77,7 @@ async def _seed_metal_positions(conn: AsyncConnection) -> tuple[PortfolioWorld, 
         .values(
             coin_id=gold,
             price_date=AUTHORED_AT.date(),
-            price=Decimal("2500"),
+            price=price,
             observed_at=AUTHORED_AT,
             published_at=PUBLISHED_AT,
             next_publication_at=AUTHORED_AT + timedelta(days=2),
@@ -93,10 +97,12 @@ async def _seed_metal_positions(conn: AsyncConnection) -> tuple[PortfolioWorld, 
     return world, gold, silver, mark
 
 
-async def _seed_predecessor(engine: AsyncEngine) -> tuple[PortfolioWorld, int, int, int, list]:
+async def _seed_predecessor(
+    engine: AsyncEngine, *, price: Decimal = Decimal("2500")
+) -> tuple[PortfolioWorld, int, int, int, list]:
     await run_migration(engine, "0032")
     async with engine.begin() as conn:
-        world, gold, silver, mark = await _seed_metal_positions(conn)
+        world, gold, silver, mark = await _seed_metal_positions(conn, price)
         await conn.execute(OBSERVATION, observation(world.owner, world.first))
         rows = (await conn.execute(DAILY_ROWS)).all()
     return world, gold, silver, mark, list(rows)
@@ -291,13 +297,15 @@ async def test_atomic_append_accounts_for_held_metals_under_restricted_scheduler
 
 async def test_atomic_append_rolls_back_invalid_payload_and_serializes_first_day(scratch_database):
     _, migrator = scratch_database
-    world, gold, silver, mark, earlier = await _seed_predecessor(migrator)
+    world, gold, silver, mark, earlier = await _seed_predecessor(migrator, price=Decimal("2505"))
     await run_migration(migrator, "0033")
-    priced = _priced(gold, mark)
+    # Both 2.505 market value and 0.025 gain choose the even cent.
+    priced = _priced(gold, mark) | {"unrealized_pl_percent": "1.01"}
     unpriced = _unpriced(silver)
     async with migrator.begin() as conn:
         for metals in (
             [priced],
+            [priced, "not an object"],
             [priced, priced],
             [priced, unpriced | {"quantity": "0.004000001"}],
             [priced, unpriced | {"quantity": 0.004}],
@@ -313,6 +321,40 @@ async def test_atomic_append_rolls_back_invalid_payload_and_serializes_first_day
             assert not await conn.scalar(
                 text("SELECT count(*) FROM public.portfolio_daily_metal_values")
             )
+        with pytest.raises(DBAPIError) as outside_window:
+            async with conn.begin_nested():
+                await conn.scalar(
+                    APPEND,
+                    _capture(
+                        world.owner,
+                        world.first,
+                        [priced, unpriced],
+                        capture=CAPTURED_AT - timedelta(microseconds=1),
+                    ),
+                )
+        assert outside_window.value.orig.sqlstate == "23514"
+        with pytest.raises(DBAPIError) as scope_refused:
+            async with conn.begin_nested():
+                await conn.execute(
+                    text("""
+                    INSERT INTO public.metal_source_reviews (
+                        revision, digest, source, endpoint, basis, terms_url, license_url,
+                        attribution, reviewed_at, valid_until, withdrawn, scopes
+                    ) SELECT 2, repeat('b', 64), source, endpoint, basis, terms_url, license_url,
+                        attribution, reviewed_at, valid_until, false,
+                        jsonb_set(scopes, '{XAU,purposes}', '["valuation"]')
+                    FROM public.metal_source_reviews WHERE revision=1
+                """)
+                )
+                await conn.scalar(
+                    APPEND,
+                    _capture(
+                        world.owner,
+                        world.first,
+                        [priced | {"valuation_review_revision": "2"}, unpriced],
+                    ),
+                )
+        assert scope_refused.value.orig.sqlstate == "23514"
 
     async def append() -> bool:
         async with migrator.begin() as conn:
@@ -325,4 +367,23 @@ async def test_atomic_append_rolls_back_invalid_payload_and_serializes_first_day
         assert len((await conn.execute(DAILY_ROWS)).all()) == 2
         assert (
             await conn.scalar(text("SELECT count(*) FROM public.portfolio_daily_metal_values")) == 2
+        )
+
+    async with migrator.begin() as conn:
+        await conn.execute(
+            text("""
+                INSERT INTO public.holdings (portfolio_id, user_id, coin_id, quantity, cost_basis)
+                VALUES (:portfolio, :owner, :gold, 0.001, 2.48)
+            """),
+            {"portfolio": world.sibling, "owner": world.owner, "gold": gold},
+        )
+        sibling = _capture(
+            world.owner, world.sibling, [priced], complete=True, total=Decimal("4323.60")
+        )
+        with pytest.raises(DBAPIError) as allocation_required:
+            async with conn.begin_nested():
+                await conn.scalar(APPEND, sibling)
+        assert allocation_required.value.orig.sqlstate == "23514"
+        assert await conn.scalar(
+            APPEND, sibling | {"metals": json.dumps([priced | {"allocation_percent": "0.06"}])}
         )
