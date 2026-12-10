@@ -26,7 +26,13 @@ BOND_HELPERS = ROOT / "backend/tests/bond_payment_fixtures.py"
 BOND_HELPER_TARGET = "/app/bond_payment_fixtures.py"
 # The guarded dividend browser fixture also authenticates this synthetic role.
 BOND_SCHEDULER_URL = "postgresql+asyncpg://birja_scheduler:syntheticSchedulerE2E@postgres:5432/birja"
-BOND_STATIC_COMMAND = [
+METAL_INPUTS = ROOT / (
+    ".planning/phases/32-qualify-precious-metal-sources-and-prices/32-QUALIFICATION-INPUTS.json"
+)
+METAL_INPUT_TARGET = "/phase32-metal-inputs.json"
+METAL_INPUT_SHA256 = "e84f4c438b2e5aa5fbb140ff8062d4bce06be929a135198c6c0efe108dc72e70"
+METAL_APP_URL = "postgresql+asyncpg://birja_app:syntheticAppE2E@postgres:5432/birja"
+STATIC_COMMAND = [
     "sh", "-c",
     "pnpm run build && exec pnpm exec vite preview --host 0.0.0.0 --port 5173 --strictPort",
 ]
@@ -36,10 +42,11 @@ def browser_specs(suite):
     retained = ('auth', 'csp', 'health', 'markets', 'trade', 'stocks',
                 'stock-trades', 'stock-catalog', 'stock-actions', 'dividends-history',
                 'portfolio-history', 'portfolio-ownership', 'portfolio-strategies',
-                'portfolio-deletion', 'bond-trades', 'bond-payments')
+                'portfolio-deletion', 'bond-trades', 'bond-payments', 'metal-trades')
     selections = {'all': retained, 'stocks': ('stock-trades',),
                   'actions': ('stock-actions',), 'dividends': ('dividends-history',),
                   'catalog': ('stock-catalog',), 'bonds': ('bond-trades', 'bond-payments'),
+                  'metals': ('metal-trades',),
                   'portfolios': ('portfolio-ownership', 'portfolio-strategies', 'portfolio-deletion')}
     if suite not in selections:
         raise ValueError('unsupported browser suite')
@@ -59,7 +66,7 @@ def source_snapshot():
     paths = [ROOT / 'frontend/package-lock.json', ROOT / 'frontend/pnpm-lock.yaml',
              ROOT / 'frontend/Dockerfile', ROOT / 'frontend/vite.config.ts',
              ROOT / 'backend/Dockerfile', ROOT / 'backend/uv.lock',
-             ROOT / 'docker-compose.yml', BOND_INPUTS, BOND_HELPERS, Path(__file__),
+             ROOT / 'docker-compose.yml', BOND_INPUTS, BOND_HELPERS, METAL_INPUTS, Path(__file__),
              ROOT / 'deploy/db/bootstrap-roles.sql', ROOT / 'deploy/tests/test-dev-bootstrap.py',
              ROOT / 'deploy/tests/dividend-execution-fixture.py',
              ROOT / 'frontend/index.html', ROOT / 'frontend/public/brand/icon-96.png',
@@ -102,7 +109,7 @@ def finish_review(directory, source, commit, phase=12):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite", choices=("all", "stocks", "actions", "dividends", "portfolios", "catalog", "bonds"), default="all")
+    parser.add_argument("--suite", choices=("all", "stocks", "actions", "dividends", "portfolios", "catalog", "bonds", "metals"), default="all")
     parser.add_argument("--review-dir", type=Path, help="Exclusive synthetic Phase12 review directory under /tmp")
     parser.add_argument("--grep", help="Optional bounded Playwright test-name selector")
     parser.add_argument("--verify-bond-bootstrap", action="store_true",
@@ -135,11 +142,15 @@ def main():
         "OTP_HMAC_SECRET=synthetic-e2e-only-otp-" + "a" * 64 + "\n"
         "JWT_SECRET=synthetic-e2e-only-jwt-" + "b" * 64 + "\n"
         "EMAIL_BACKEND=console\nPRICE_SOURCE=fake\n"
-        "STOCK_DATA_ENABLED=false\nSTOCK_ACTIONS_ENABLED=false\n"
+        "STOCK_DATA_ENABLED=false\nSTOCK_ACTIONS_ENABLED=false\nMETAL_COLLECTION_ENABLED=false\n"
     )
     envfile.chmod(0o600)
     catalog_fixture = "1" if args.suite in ("all", "catalog") else "0"
     bond_fixture = args.suite in ("all", "bonds")
+    metal_fixture = args.suite in ("all", "metals")
+    compiled = bond_fixture or metal_fixture
+    if metal_fixture and source[METAL_INPUTS.relative_to(ROOT).as_posix()] != METAL_INPUT_SHA256:
+        raise RuntimeError("The retained metal qualification input does not match Phase 32")
     services = {
         name: {"restart": "no"}
         for name in ("postgres", "redis", "backend", "scheduler", "frontend")
@@ -185,9 +196,29 @@ def main():
             for source_path, target in ((BOND_INPUTS, BOND_INPUT_TARGET),
                                         (BOND_HELPERS, BOND_HELPER_TARGET))
         ])
+    if compiled:
         services["backend"]["environment"]["BIRJA_E2E_BOND_SCHEDULER_URL"] = BOND_SCHEDULER_URL
         services["scheduler"]["environment"] = {"DATABASE_URL": BOND_SCHEDULER_URL}
-        services["frontend"]["command"] = BOND_STATIC_COMMAND
+        services["frontend"]["command"] = STATIC_COMMAND
+        # Put bounded, disposable compiler output on tmpfs, leaving the built
+        # source and dependencies untouched under the image's non-root UID.
+        services["frontend"]["tmpfs"] = [
+            "/app/node_modules/.tmp:size=16777216,uid=1000,gid=1000,mode=0750",
+            "/app/node_modules/.vite-temp:size=16777216,uid=1000,gid=1000,mode=0750",
+            "/app/dist:size=67108864,uid=1000,gid=1000,mode=0750",
+        ]
+        services["backend"]["tmpfs"] = ["/tmp:size=67108864,mode=1777"]
+        services["scheduler"]["tmpfs"] = ["/tmp:size=67108864,mode=1777"]
+    if metal_fixture:
+        qualification_mount = {"type": "bind", "source": str(METAL_INPUTS),
+                               "target": METAL_INPUT_TARGET, "read_only": True}
+        services["backend"]["volumes"].append(qualification_mount)
+        services["backend"]["environment"].update(BIRJA_E2E_METALS="1",
+                                                    BIRJA_E2E_METAL_APP_URL=METAL_APP_URL)
+        services["scheduler"]["volumes"] = [services["backend"]["volumes"][0], qualification_mount]
+        services["scheduler"]["environment"].update(BIRJA_E2E_METALS="1",
+                                                      BIRJA_E2E_GUARD="phase09-isolated",
+                                                      COMPOSE_PROJECT_NAME=PROJECT)
     services["frontend"]["ports"] = [f"127.0.0.1:{port}:5173"]
     # YAML reset tags remove base persistent mounts; the rest is JSON-compatible YAML.
     # Generate each service as a JSON object, replacing only the fixed RESET sentinel.
@@ -223,6 +254,8 @@ def main():
     if bond_fixture:
         env['BIRJA_PHASE29_EVIDENCE'] = str(work)
         env['BIRJA_PHASE30_EVIDENCE'] = str(work)
+    if metal_fixture:
+        env['BIRJA_PHASE33_EVIDENCE'] = str(work)
     env['BIRJA_PHASE12_SOURCE'] = subprocess.check_output(
         ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     if 'BIRJA_PHASE14_REVIEW_DIR' in env:
@@ -301,18 +334,27 @@ def main():
             assert service["restart"] == "no"
             if name == "backend":
                 mounts = service.get("volumes", [])
-                assert len(mounts) == 2 + 2 * bond_fixture and mounts[0]["read_only"] and mounts[0]["target"] == "/e2e"
+                assert len(mounts) == 2 + 2 * bond_fixture + metal_fixture and mounts[0]["read_only"] and mounts[0]["target"] == "/e2e"
                 assert mounts[0]["source"] == str(ROOT / "frontend/e2e")
                 assert mounts[1]["read_only"] and mounts[1]["target"] == "/browser-fixtures"
                 assert mounts[1]["source"] == str(ROOT / "deploy/tests")
                 if bond_fixture:
                     for mount, source_path, target in zip(
-                        mounts[2:], (BOND_INPUTS, BOND_HELPERS), (BOND_INPUT_TARGET, BOND_HELPER_TARGET),
+                        mounts[2:4], (BOND_INPUTS, BOND_HELPERS), (BOND_INPUT_TARGET, BOND_HELPER_TARGET),
                         strict=True,
                     ):
                         assert (
                             mount["type"], mount["source"], mount["target"], mount["read_only"]
                         ) == ("bind", str(source_path), target, True)
+                if metal_fixture:
+                    assert all(mounts[-1].get(key) == value for key, value in qualification_mount.items())
+            elif name == "scheduler" and metal_fixture:
+                mounts = service.get("volumes", [])
+                expected = services["scheduler"]["volumes"]
+                assert len(mounts) == len(expected) and all(
+                    all(mount.get(key) == value for key, value in wanted.items())
+                    for mount, wanted in zip(mounts, expected, strict=True)
+                )
             else:
                 assert not service.get("volumes")
             if name != "frontend":
@@ -324,8 +366,9 @@ def main():
         assert cfg["services"]["backend"]["environment"]["BIRJA_E2E_BONDS"] == (
             "1" if bond_fixture else "0"
         )
-        if bond_fixture:
-            assert cfg["services"]["frontend"]["command"] == BOND_STATIC_COMMAND
+        assert cfg["services"]["scheduler"]["environment"]["METAL_COLLECTION_ENABLED"] == "false"
+        if compiled:
+            assert cfg["services"]["frontend"]["command"] == STATIC_COMMAND
             assert cfg["services"]["scheduler"]["command"] == ["python", "-m", "app.tasks.scheduler"]
             assert cfg["services"]["scheduler"]["environment"]["DATABASE_URL"] == BOND_SCHEDULER_URL
             assert cfg["services"]["backend"]["environment"]["BIRJA_E2E_BOND_SCHEDULER_URL"] == (
@@ -365,7 +408,7 @@ def main():
         run(
             "up-app",
             dc + ["up", "--no-build", "-d", "--wait", "--wait-timeout", "180"]
-            + (["backend", "frontend"] if bond_fixture else []),
+            + (["backend", "frontend"] if compiled else []),
             timeout=240,
         )
         if bond_fixture:
@@ -374,12 +417,20 @@ def main():
                 'bond-publish',
             ])
             published = json.loads(publication.stdout)
-            if (published["revision"], published["publisher"]) != ("0031", "birja_migrator"):
+            if (published["revision"], published["publisher"]) != ("0032", "birja_migrator"):
                 raise RuntimeError("Unexpected bond candidate publication role or schema")
             run("enroll-bond-scheduler", dc + [
                 "exec", "-T", "backend", "python", "/e2e/stock-trade-fixture.py", "bond-scheduler-enroll",
             ])
-            run("up-bond-scheduler", dc + [
+        if metal_fixture:
+            metal_prepared = json.loads(run("metal-prepare", dc + [
+                "exec", "-T", "backend", "python", "/e2e/stock-trade-fixture.py", "metal-prepare",
+            ]).stdout)
+            if metal_prepared != {"revision": "0032", "publisher": "birja_migrator",
+                                  "app": "birja_app", "scheduler": "birja_scheduler"}:
+                raise RuntimeError("Unexpected isolated metal authority")
+        if compiled:
+            run("up-scheduler", dc + [
                 "up", "--no-build", "-d", "--wait", "--wait-timeout", "60", "scheduler",
             ])
             images = run('bond-images', dc + ['images', '--format', 'json'])
@@ -395,7 +446,25 @@ def main():
                 run("bond-dev-bootstrap", [
                     sys.executable, str(ROOT / "deploy/tests/test-dev-bootstrap.py"), "--image", runtime,
                 ], timeout=900)
+        if metal_fixture:
+            metal_initial = json.loads(run("metal-first-publication", dc + [
+                "exec", "-T", "-e", "METAL_COLLECTION_ENABLED=true", "scheduler", "python",
+                "/e2e/metal-price-fixture.py", "initial",
+            ]).stdout)
+            if metal_initial != {"accepted": 3, "attempts": 1, "role": "birja_scheduler"}:
+                raise RuntimeError("The isolated collector did not publish three qualified marks")
         run("browser-" + args.suite, pw, timeout=1800 if args.suite == "all" else 900)
+        if metal_fixture:
+            if source != source_snapshot():
+                raise RuntimeError('Source drift during metal candidate proof')
+            metal_candidate = {
+                'git_commit': env['BIRJA_PHASE12_SOURCE'], 'source_sha256': source,
+                'project': PROJECT, 'suite': args.suite, 'grep': args.grep,
+                'compiled_frontend': True, 'runtime_images': json.loads(images.stdout),
+                'backend_runtime_id': runtime, 'qualified_input_sha256': METAL_INPUT_SHA256,
+                'authority': metal_prepared, 'first_publication': metal_initial,
+            }
+            (work / 'metal-candidate.json').write_text(json.dumps(metal_candidate, indent=2) + '\n')
         if bond_fixture:
             if source != source_snapshot():
                 raise RuntimeError('Source drift during bond candidate proof')

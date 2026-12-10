@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import re
+import runpy
 import secrets
 import sys
 from contextlib import asynccontextmanager, suppress
@@ -1633,10 +1634,22 @@ if __name__ == "__main__":
 
             register_bond_payment_issues()
             bond_markets.bond_clock = bond_clock
-        if os.environ.get("BIRJA_E2E_CATALOG") == "1":
-            uvicorn.run(catalog_app(), host="0.0.0.0", port=8000)
+        from app.main import create_app
+
+        app = catalog_app() if os.environ.get("BIRJA_E2E_CATALOG") == "1" else create_app()
+        if os.environ.get("BIRJA_E2E_METALS") == "1":
+            app = runpy.run_path("/e2e/metal-price-fixture.py")["capture_metal_requests"](app)
+        uvicorn.run(app, host="0.0.0.0", port=8000)
+    elif sys.argv[1].startswith("metal-"):
+        fixture = runpy.run_path("/e2e/metal-price-fixture.py")
+        if sys.argv[1] == "metal-prepare":
+            asyncio.run(fixture["prepare"](enrolled_fixture_migrator))
+        elif sys.argv[1] == "metal-clock":
+            fixture["set_clock"](sys.argv[2])
+        elif sys.argv[1] == "metal-facts":
+            asyncio.run(fixture["facts"](*sys.argv[2:]))
         else:
-            uvicorn.run("app.main:create_app", factory=True, host="0.0.0.0", port=8000)
+            raise ValueError("Invalid isolated metal fixture command")
     elif sys.argv[1] in {"bond-publish", "bond-reprice"}:
         asyncio.run(prepare_bonds(reprice=sys.argv[1] == "bond-reprice"))
     elif sys.argv[1] == "bond-clock":

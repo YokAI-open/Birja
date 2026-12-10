@@ -351,3 +351,44 @@ async def test_retry_window_does_not_overlap_a_late_first_request(
         result = await run_metal_cycle(sessionmaker=metal_db.scheduler, http=http, clock=clock)
         assert result.accepted == 3
     assert calls == 2
+
+
+@pytest.mark.parametrize("enabled,raises", [(False, False), (True, False), (True, True)])
+async def test_scheduler_main_wires_and_closes_the_configured_metal_loop(
+    monkeypatch, enabled, raises
+):
+    from app.core.config import SchedulerSettings
+    from app.services import metal_daily
+    from app.tasks import metal_scheduler, scheduler
+
+    monkeypatch.setenv("METAL_COLLECTION_ENABLED", str(enabled).lower())
+    settings = SchedulerSettings()
+    assert settings.metal_collection_enabled is enabled
+    monkeypatch.setattr(scheduler, "get_scheduler_settings", lambda: settings)
+    observed = []
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _request: httpx.Response(200)))
+
+    async def record_cycle(*, sessionmaker, http):
+        assert http is client
+        if raises:
+            raise RuntimeError("synthetic controlled worker error")
+        return scheduler.CycleResult("ok", accepted=3)
+
+    async def run_one(*, cycle, interval, stop, heartbeat=scheduler.HEARTBEAT_PATH):
+        if cycle.__name__ == "metal_cycle":
+            assert heartbeat is None
+            assert interval == metal_scheduler.CHECK_INTERVAL_SECONDS
+            observed.append(await cycle())
+
+    monkeypatch.setattr(metal_daily, "new_daily_client", lambda: client)
+    monkeypatch.setattr(metal_scheduler, "run_metal_cycle", record_cycle)
+    monkeypatch.setattr(scheduler, "run", run_one)
+    try:
+        await scheduler.amain(asyncio.Event())
+        expected = scheduler.CycleResult(
+            "source_error" if raises else "ok", accepted=0 if raises else 3
+        )
+        assert observed == ([expected] if enabled else [])
+        assert client.is_closed is enabled
+    finally:
+        await client.aclose()
