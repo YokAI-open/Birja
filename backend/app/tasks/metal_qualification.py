@@ -28,6 +28,8 @@ from pydantic_core import to_jsonable_python
 from app.services.accounts import STARTING_CASH
 from app.services.metal_qualification import (
     METAL_SYMBOLS,
+    WORLDSPOTRATE_DAILY_BASIS,
+    WORLDSPOTRATE_DAILY_ENDPOINT,
     DailyPolicy,
     IntradayPolicy,
     MetalObservation,
@@ -81,9 +83,7 @@ ROUTES: dict[RouteId, Route] = {
     "standard_xau": Route(f"{_STANDARD}/api/v1/market/history?metal=XAU&range=3m", ("XAU",)),
     "standard_xag": Route(f"{_STANDARD}/api/v1/market/history?metal=XAG&range=3m", ("XAG",)),
     "standard_xpt": Route(f"{_STANDARD}/api/v1/market/history?metal=XPT&range=3m", ("XPT",)),
-    "worldspotrate_daily": Route(
-        "https://worldspotrate.com/api/data/metals-daily.csv", media_type="text/csv"
-    ),
+    "worldspotrate_daily": Route(WORLDSPOTRATE_DAILY_ENDPOINT, media_type="text/csv"),
 }
 
 
@@ -110,7 +110,7 @@ class CollectionReview(EvidenceModel):
     schema_version: Literal[1]
     campaign: Name
     rounds: Annotated[tuple[Name, ...], Field(min_length=1, max_length=24)]
-    grants: Annotated[tuple[CollectionGrant, ...], Field(min_length=1, max_length=6)]
+    grants: Annotated[tuple[CollectionGrant, ...], Field(min_length=1, max_length=len(ROUTES))]
 
 
 class ReceiptLink(EvidenceModel):
@@ -280,6 +280,16 @@ def replay(path: Path, as_of: datetime) -> tuple[bool, dict[str, object]]:
     }
 
 
+def _collection_allowed(grant: CollectionGrant, now: datetime) -> bool:
+    return (
+        "collection" in grant.purposes
+        and _utc(grant.reviewed_at)
+        and _utc(grant.valid_until)
+        and grant.reviewed_at <= now < grant.valid_until
+        and _reference_valid(grant.scope_reference)
+    )
+
+
 def _review_scope(review: CollectionReview, name: str, now: datetime) -> list[CollectionGrant]:
     rounds = set(review.rounds)
     if name not in rounds or len(rounds) != len(review.rounds):
@@ -289,14 +299,7 @@ def _review_scope(review: CollectionReview, name: str, now: datetime) -> list[Co
     if any(set(grant.rounds) - rounds for grant in review.grants):
         raise EvidenceError("collection_round_unreviewed")
     grants = [grant for grant in review.grants if not grant.rounds or name in grant.rounds]
-    if not grants or any(
-        "collection" not in grant.purposes
-        or not _utc(grant.reviewed_at)
-        or not _utc(grant.valid_until)
-        or not grant.reviewed_at <= now < grant.valid_until
-        or not _reference_valid(grant.scope_reference)
-        for grant in grants
-    ):
+    if not grants or not all(_collection_allowed(grant, now) for grant in grants):
         raise EvidenceError("collection_use_unreviewed")
     return grants
 
@@ -530,9 +533,9 @@ def _daily_metals(content: bytes, grant: CollectionGrant, received: datetime) ->
             identity = QuoteIdentity(
                 symbol,
                 "worldspotrate",
-                ROUTES["worldspotrate_daily"].url,
+                WORLDSPOTRATE_DAILY_ENDPOINT,
                 "keyless",
-                "utc_daily_composite_close",
+                WORLDSPOTRATE_DAILY_BASIS,
                 "daily",
                 "daily_reference",
             )
@@ -646,6 +649,8 @@ async def collect(review_path: Path, output_dir: Path, name: str) -> dict[str, A
     digest = sha256(content).hexdigest()
     with _reserve(output_dir, review.campaign, digest, name, len(grants)) as (fd, used):
         attempts: list[dict[str, object]] = []
+        rate_limited_hosts: set[str] = set()
+        dispatched = 0
         async with httpx.AsyncClient(
             trust_env=False,
             follow_redirects=False,
@@ -653,13 +658,35 @@ async def collect(review_path: Path, output_dir: Path, name: str) -> dict[str, A
             headers={"accept": "application/json", "accept-encoding": "identity"},
         ) as client:
             for grant in grants:
-                attempts.append(await _attempt(client, grant))
+                uri = ROUTES[grant.route].url
+                host = httpx.URL(uri).host
+                now = datetime.now(UTC)
+                if not _collection_allowed(grant, now):
+                    result = "collection_grant_expired"
+                elif host in rate_limited_hosts:
+                    result = "provider_rate_limit_skipped"
+                else:
+                    dispatched += 1
+                    attempt = await _attempt(client, grant)
+                    if attempt.get("http_status") == 429:
+                        rate_limited_hosts.add(host)
+                    attempts.append(attempt)
+                    continue
+                attempts.append(
+                    {
+                        "uri": uri,
+                        "route": grant.route,
+                        "checked_at": now.isoformat(),
+                        "result": result,
+                    }
+                )
         receipt = {
             "schema_version": 1,
             "campaign": review.campaign,
             "round": name,
             "review_sha256": digest,
             "attempts_reserved": used,
+            "attempts_dispatched": dispatched,
             "attempts": to_jsonable_python(attempts),
         }
         _write_once(output_dir / f"{name}.json", receipt, fd)

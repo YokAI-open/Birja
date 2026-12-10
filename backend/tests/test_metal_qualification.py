@@ -627,6 +627,59 @@ def test_replay_falls_back_to_daily_only_when_intraday_is_refused(tmp_path: Path
 
 
 @pytest.mark.parametrize(
+    ("seconds_from_midnight", "zone", "precision", "expected"),
+    [
+        (-1, "UTC", "date", "invalid_daily_observation"),
+        (0, "UTC", "date", None),
+        (0, "Etc/UTC", "date", "invalid_daily_observation"),
+        (0, "UTC", "timestamp", "invalid_daily_observation"),
+    ],
+)
+def test_replay_worldspotrate_requires_an_ended_utc_price_date(
+    tmp_path: Path, seconds_from_midnight: int, zone: str, precision: str, expected: str | None
+) -> None:
+    packet = _replay_value(OBSERVED)
+    row = packet["metals"][0]
+    base = row["daily"]["observation"]
+    midnight = OBSERVED.replace(hour=0, minute=0)
+    observed_at = midnight - timedelta(days=1)
+    identity = replace(
+        base.identity,
+        provider="worldspotrate",
+        endpoint="https://worldspotrate.com/api/data/metals-daily.csv",
+        basis="utc_daily_composite_close",
+    )
+    observation = replace(
+        base,
+        identity=identity,
+        observed_at=observed_at,
+        price_date=observed_at.date(),
+        published_at=midnight + timedelta(seconds=seconds_from_midnight),
+        observation_precision=precision,
+    )
+    policy = replace(
+        row["daily"]["policy"],
+        identity=identity,
+        price_date=observed_at.date(),
+        publication_zone=zone,
+        observation_precision=precision,
+        max_age_seconds=52 * 3600,
+    )
+    row["intraday"] = {"refusal": "missing_input"}
+    row["daily"] = _candidate(observation, policy)
+    packet["source_receipts"][0]["uri"] = identity.endpoint
+    _, report = qualification.replay(_write_json(tmp_path / "packet.json", packet), OBSERVED)
+    metals = report["metals"]
+    assert isinstance(metals, list)
+    if expected:
+        assert metals[0]["daily"] == {"refusal": expected}
+        assert metals[0]["selected"] is None
+    else:
+        assert metals[0]["daily"]["price_date"] == observed_at.date()
+        assert metals[0]["selected"] == "daily"
+
+
+@pytest.mark.parametrize(
     "problem",
     [
         "duplicate_symbol",
@@ -681,6 +734,23 @@ def _collection_review(
             ],
         },
     )
+
+
+def _reviewed_routes(base: Path, routes: dict[str, tuple[qualification.RouteId, ...]]) -> Path:
+    review = _collection_review(base, rounds=list(routes))
+    value = json.loads(review.read_bytes())
+    template = value["grants"][0]
+    value["grants"] = [
+        {
+            **template,
+            "route": route,
+            "rounds": [name],
+            "scope_reference": qualification.ROUTES[route].url,
+        }
+        for name, named_routes in routes.items()
+        for route in named_routes
+    ]
+    return _write_json(review, value)
 
 
 def _raw_metals(at: datetime) -> dict[str, Any]:
@@ -794,6 +864,91 @@ async def test_collection_claims_campaign_before_awaiting_transport(
     with pytest.raises(qualification.EvidenceError, match="campaign_budget_exhausted"):
         await qualification.collect(review, tmp_path / "rounds", "second")
     assert transport_calls == 1
+
+
+@respx.mock
+async def test_collection_skips_grant_that_expires_after_round_preflight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    current = datetime.now(UTC)
+    expires = current + timedelta(seconds=1)
+
+    class RoundClock(datetime):
+        @classmethod
+        def now(cls, tz: object = None) -> datetime:
+            assert tz is UTC
+            return current
+
+    async def finish_first_route(request: httpx.Request) -> httpx.Response:
+        nonlocal current
+        current = expires
+        return httpx.Response(200, json={})
+
+    active = respx.get(_STANDARD_RAW).mock(side_effect=finish_first_route)
+    expired = respx.get(qualification.ROUTES["goldprice_spot"].url).mock(
+        return_value=httpx.Response(200, json={})
+    )
+    review = _reviewed_routes(tmp_path, {"first": ("standard_raw", "goldprice_spot")})
+    value = json.loads(review.read_bytes())
+    value["grants"][1]["valid_until"] = expires.isoformat()
+    _write_json(review, value)
+    monkeypatch.setattr(qualification, "datetime", RoundClock)
+    output = tmp_path / "rounds"
+    receipt = await qualification.collect(review, output, "first")
+    assert active.call_count == 1 and expired.call_count == 0
+    assert receipt["attempts_reserved"] == 2 and receipt["attempts_dispatched"] == 1
+    assert receipt["attempts"][1] == {
+        "checked_at": expires.isoformat(),
+        "result": "collection_grant_expired",
+        "route": "goldprice_spot",
+        "uri": qualification.ROUTES["goldprice_spot"].url,
+    }
+    assert json.loads((output / "first.reserved.json").read_bytes()) == {"attempts": 2}
+
+
+@respx.mock
+async def test_collection_skips_later_rate_limited_host_but_dispatches_other_host(
+    tmp_path: Path,
+) -> None:
+    review = _reviewed_routes(
+        tmp_path, {"first": ("standard_raw", "standard_bundle", "goldprice_spot", "standard_xau")}
+    )
+    route_ids = ("standard_raw", "standard_bundle", "goldprice_spot", "standard_xau")
+    statuses = (429, 200, 200, 200)
+    calls = [
+        respx.get(qualification.ROUTES[route].url).mock(
+            return_value=httpx.Response(status, json={})
+        )
+        for route, status in zip(route_ids, statuses, strict=True)
+    ]
+    output = tmp_path / "rounds"
+    receipt = await qualification.collect(review, output, "first")
+    assert [route.call_count for route in calls] == [1, 0, 1, 0]
+    assert [row["result"] for row in receipt["attempts"]] == [
+        "provider_rate_limited",
+        "provider_rate_limit_skipped",
+        "received",
+        "provider_rate_limit_skipped",
+    ]
+    assert receipt["attempts_reserved"] == 4 and receipt["attempts_dispatched"] == 2
+    assert json.loads((output / "first.reserved.json").read_bytes()) == {"attempts": 4}
+
+
+@respx.mock
+async def test_collection_shares_campaign_budget_across_all_seven_routes(tmp_path: Path) -> None:
+    all_routes = tuple(qualification.ROUTES)
+    routes = {"first": all_routes[:4], "second": all_routes[4:]}
+    review = _reviewed_routes(tmp_path, routes)
+    for route in qualification.ROUTES.values():
+        respx.get(route.url).mock(return_value=httpx.Response(403))
+    output = tmp_path / "rounds"
+    first = await qualification.collect(review, output, "first")
+    second = await qualification.collect(review, output, "second")
+    assert first["attempts_reserved"] == 4 and first["attempts_dispatched"] == 4
+    assert second["attempts_reserved"] == 7 and second["attempts_dispatched"] == 3
+    assert first["review_sha256"] == second["review_sha256"]
+    assert json.loads((output / "first.reserved.json").read_bytes()) == {"attempts": 4}
+    assert json.loads((output / "second.reserved.json").read_bytes()) == {"attempts": 3}
 
 
 @respx.mock

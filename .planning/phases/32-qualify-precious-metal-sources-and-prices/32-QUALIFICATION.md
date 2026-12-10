@@ -28,7 +28,7 @@ The recorded review validity in the packet applies to new observation admission.
 ### Daily publication and failure rules
 
 - Require the latest distinct final date to be the previous UTC calendar day. Verify consecutive dated rows, a valid OHLC range and a different last close. Refuse late, unchanged or flat rows when they cannot distinguish a new observation from carry. WorldSpotRate documents a calendar-day series. Use the same rule on weekends and holidays. If the source carries the prior close, keep the already admitted mark within its own deadline and never relabel it as a new day's price.
-- Store the observation clock conservatively as `00:00:00Z` on its authored price date. `published_at` represents the verified upper bound when the final dated row was collected. Birja expects the next calendar-day row after the following UTC midnight and allows four hours for it to arrive. On this sample the next boundary was December 11 `00:00Z`, ending at `04:00Z`. Hard age is 52 hours from the observation date's midnight, exclusive. Admit the known final row only inside that interval.
+- Store the observation clock conservatively as `00:00:00Z` on its authored price date. `published_at` represents the verified upper bound when the final dated row was collected. The date must finish at the next UTC midnight before this source can qualify. Birja expects the following calendar-day row after the next UTC midnight and allows four hours for it to arrive. On this sample the next expected row was due after December 11 `00:00Z`, with grace ending at `04:00Z`. Hard age is 52 hours from the observation date's midnight, exclusive. Admit the known final row only inside that interval.
 - Plan a shared attempt at `00:15Z` and a single retry at `03:55Z` if the new row is missing or invalid. Both times are Birja's conservative allowance for the provider's unspecified after-midnight window. Total budget is two CSV reads per UTC day for all three symbols including retries and failed attempts. Keep a single refresh owner for a shared IP. The dataset gives a daily cadence with no numeric CSV quota. The separate public JSON API asks clients to cache and wait at least a minute between requests. A quota or HTTP failure cannot extend the admitted date's deadline. [CSV publishing schedule and separate API guidance](https://worldspotrate.com/data/)
 - Retain the last admitted observation in its original form through its validity window. Reject stale, missing, flat or carried daily data and any fresh-looking date derived from an expired intraday price. Futures, fallback-to-zero, estimates and a current-clock relabel are ineligible.
 
@@ -55,6 +55,8 @@ Gold API remains an intraday alternative to investigate if a later phase needs i
 
 The main campaign reserved 15 attempts, and the newly documented CSV had one reserved follow-up in an independently bound review. Five preliminary reads were counted against the same approved 24-attempt ceiling. Total is 21 attempts including preliminary requests, with no automatic retries. The two immutable review files and round receipts used private paths and contain no credentials.
 
+Later campaigns can schedule all seven routes under one 24-attempt reservation store. Recheck the grant immediately before each dispatch. A `429` suppresses subsequent routes on that hostname for the rest of the round. The round receipt reports the number of dispatched requests and identifies skips. Skipped slots still count against the durable campaign reservation.
+
 ## Offline replay receipt
 
 | Evidence | Value |
@@ -80,3 +82,7 @@ sha256sum "$input" "$replay_dir/first.json" "$replay_dir/second.json"
 ```
 
 Phase 33 must bind the display, valuation and scheduler to this exact selected daily basis, show its date and attribution, preserve the original expiry, and report a missing new close. Phase 35 must verify actual production access and policy/output, the expected dated price, and one simulated buy and sell per metal plus History and encrypted recovery. Daily qualification is sufficient for Phase 32; intraday requires new measured evidence before activation.
+
+### Phase 33 production download bound
+
+The campaign's 64 KiB cap covers evidence collection. WorldSpotRate's full CSV grew to 3,820 bytes across 24 rows and adds one row per day. At that density the campaign cap would last roughly 410 rows. For production, first verify whether the publisher offers a documented date-window route for the same licensed final daily data. If it does, fetch only the rows needed to establish freshness and carry status. Otherwise use a separate streaming response cap for the full CSV. Size it for at least three years of headroom after deployment, using the widest verified row and CSV header rather than the sample mean. Alert before the full CSV reaches the cap and record an explicit oversized-response state if it exceeds the bound. The two-request daily limit and original observation expiry apply to either transport.

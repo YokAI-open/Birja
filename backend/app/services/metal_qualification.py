@@ -15,6 +15,8 @@ METAL_SYMBOLS = frozenset({"XAU", "XAG", "XPT"})
 MINIMUM_QUANTITY = Decimal("0.001")
 GRAMS_PER_TROY_OUNCE = Decimal("31.1034768")
 INTRADAY_MAX_AGE_SECONDS = 900
+WORLDSPOTRATE_DAILY_ENDPOINT = "https://worldspotrate.com/api/data/metals-daily.csv"
+WORLDSPOTRATE_DAILY_BASIS = "utc_daily_composite_close"
 REQUIRED_USES = frozenset(
     {
         "collection",
@@ -327,6 +329,19 @@ def _verify_daily(
         or not _utc(published_at)
         or not observation.observed_at <= published_at <= observation.retrieved_at
         or not published_at < policy.next_publication_at
+    ):
+        raise MetalRefused("invalid_daily_observation")
+
+    identity = observation.identity
+    if (
+        identity.provider == "worldspotrate"
+        and identity.endpoint == WORLDSPOTRATE_DAILY_ENDPOINT
+        and identity.basis == WORLDSPOTRATE_DAILY_BASIS
+        and (
+            policy.publication_zone != "UTC"
+            or policy.observation_precision != "date"
+            or published_at.date() <= policy.price_date
+        )
     ):
         raise MetalRefused("invalid_daily_observation")
 
