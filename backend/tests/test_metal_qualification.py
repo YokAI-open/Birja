@@ -1,10 +1,18 @@
 """Deterministic fixtures for the Metal Phase 32 pricing and eligibility rules."""
 
+import asyncio
+import json
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal, localcontext
+from hashlib import sha256
+from pathlib import Path
+from typing import Any
 
+import httpx
 import pytest
+import respx
+from pydantic_core import to_jsonable_python
 
 from app.services.accounts import STARTING_CASH
 from app.services.metal_qualification import (
@@ -20,6 +28,7 @@ from app.services.metal_qualification import (
     normalize_quote,
     qualify_observation,
 )
+from app.tasks import metal_qualification as qualification
 
 OBSERVED = datetime(2026, 12, 10, 13, tzinfo=UTC)
 IDENTITY = QuoteIdentity(
@@ -489,3 +498,288 @@ def test_qualify_requires_retention_of_the_original_daily_date(
             as_of=WEEKEND,
             starting_cash=STARTING_CASH,
         )
+
+
+_STANDARD_RAW = "https://standardbullion.com/api/v1/spot-prices"
+_SYNTHETIC_CLOCK = "https://example.test/clock"
+_SOURCE_DIGEST = "a" * 64
+
+
+def _write_json(path: Path, value: object) -> Path:
+    path.write_text(json.dumps(to_jsonable_python(value), sort_keys=True), encoding="utf-8")
+    return path
+
+
+def _usage(identity: QuoteIdentity, at: datetime) -> UsageReview:
+    return UsageReview(
+        identity=identity,
+        terms_url="https://example.test/terms",
+        revision="synthetic-v1",
+        reviewed_at=at - timedelta(days=1),
+        valid_until=at + timedelta(days=2),
+        purposes=REQUIRED_USES,
+        attribution="Synthetic test",
+        receipt_fields=REQUIRED_RECEIPT_FIELDS | {"price_date"},
+        retention_conditions="Synthetic exact receipt",
+        retirement_terms="Synthetic ownership retained",
+    )
+
+
+def _candidate(observation: MetalObservation, policy: IntradayPolicy | DailyPolicy) -> dict:
+    return {
+        "observation": observation,
+        "review": _usage(observation.identity, observation.observed_at),
+        "policy": policy,
+        "receipt_sha256": _SOURCE_DIGEST,
+    }
+
+
+def _replay_value(at: datetime) -> dict:
+    ident = replace(IDENTITY, symbol="XAU")
+    observation = MetalObservation(
+        ident, "USD", "toz", "currency_per_unit", at, at, bid=Decimal("2000"), ask=Decimal("2010")
+    )
+    daily_ident = replace(ident, mode="daily", price_kind="daily_reference")
+    daily_observation = replace(
+        observation,
+        identity=daily_ident,
+        bid=None,
+        ask=None,
+        reference=Decimal("1995"),
+        clock_basis="daily_publication",
+        price_date=at.date(),
+        published_at=at,
+        final=True,
+    )
+    daily_policy = DailyPolicy(
+        daily_ident, at.date(), "UTC", _SYNTHETIC_CLOCK, at + timedelta(days=1), 0, 86400
+    )
+    return {
+        "schema_version": 1,
+        "as_of": at,
+        "source_receipts": [{"uri": ident.endpoint, "sha256": _SOURCE_DIGEST, "checked_at": at}],
+        "metals": [
+            {
+                "symbol": "XAU",
+                "intraday": _candidate(observation, IntradayPolicy(ident, _SYNTHETIC_CLOCK)),
+                "daily": _candidate(daily_observation, daily_policy),
+            },
+            {
+                "symbol": "XAG",
+                "intraday": {"refusal": "missing_input"},
+                "daily": {"refusal": "unproved_daily"},
+            },
+            {
+                "symbol": "XPT",
+                "intraday": {"refusal": "missing_input"},
+                "daily": {"refusal": "unproved_daily"},
+            },
+        ],
+    }
+
+
+def test_replay_preserves_both_modes_and_prefers_intraday(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    packet = _write_json(tmp_path / "packet.json", _replay_value(OBSERVED))
+
+    def forbid_network(*args: object, **kwargs: object) -> None:
+        pytest.fail("replay tried to instantiate a network client")
+
+    monkeypatch.setattr(qualification.httpx, "AsyncClient", forbid_network)
+    result, output = qualification.replay(packet, OBSERVED)
+    assert not result
+    assert qualification.replay(packet, OBSERVED) == (result, output)
+    assert output["input_sha256"] == sha256(packet.read_bytes()).hexdigest()
+    metals = output["metals"]
+    assert isinstance(metals, list)
+    assert metals[0]["selected"] == "intraday"
+    assert metals[0]["intraday"]["buy_cash"] == "2.01"
+    assert metals[0]["daily"]["buy_cash"] == "2.00"
+    assert metals[1]["intraday"] == {"refusal": "missing_input"}
+
+
+def test_replay_admits_all_symbols_using_one_fixed_clock(tmp_path: Path) -> None:
+    packet = _replay_value(OBSERVED)
+    for row in packet["metals"][1:]:
+        ident = replace(IDENTITY, symbol=row["symbol"])
+        observation = MetalObservation(
+            ident, "USD", "toz", "currency_per_unit", OBSERVED, OBSERVED, reference=Decimal("29.75")
+        )
+        row["intraday"] = _candidate(observation, IntradayPolicy(ident, _SYNTHETIC_CLOCK))
+    source = _write_json(tmp_path / "packet.json", packet)
+    assert qualification.replay(source, OBSERVED)[0]
+    with pytest.raises(qualification.EvidenceError, match="as_of_mismatch"):
+        qualification.replay(source, OBSERVED + timedelta(seconds=1))
+
+
+def test_replay_falls_back_to_daily_only_when_intraday_is_refused(tmp_path: Path) -> None:
+    observed = OBSERVED - timedelta(seconds=901)
+    packet = _replay_value(OBSERVED)
+    candidate = packet["metals"][0]["intraday"]
+    candidate["observation"] = replace(candidate["observation"], observed_at=observed)
+    source = _write_json(tmp_path / "packet.json", packet)
+    _, report = qualification.replay(source, OBSERVED)
+    metals = report["metals"]
+    assert isinstance(metals, list)
+    assert metals[0]["selected"] == "daily"
+    assert metals[0]["intraday"] == {"refusal": "intraday_expired"}
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "duplicate_symbol",
+        "missing_symbol",
+        "missing_mode",
+        "number_price",
+        "duplicate_key",
+        "nonfinite",
+        "oversized",
+    ],
+)
+def test_replay_refuses_malformed_packets(tmp_path: Path, problem: str) -> None:
+    value = to_jsonable_python(_replay_value(OBSERVED))
+    if problem == "duplicate_symbol":
+        value["metals"][2]["symbol"] = "XAG"
+    elif problem == "missing_symbol":
+        value["metals"].pop()
+    elif problem == "missing_mode":
+        del value["metals"][2]["intraday"]
+    elif problem == "number_price":
+        value["metals"][0]["intraday"]["observation"]["ask"] = 2010
+    source = _write_json(tmp_path / "packet.json", value)
+    if problem == "duplicate_key":
+        source.write_text('{"as_of":null,"as_of":null}', encoding="utf-8")
+    elif problem == "nonfinite":
+        source.write_text('{"as_of":NaN}', encoding="utf-8")
+    elif problem == "oversized":
+        source.write_bytes(b" " * (1024 * 1024 + 1))
+    with pytest.raises(qualification.EvidenceError):
+        qualification.replay(source, OBSERVED)
+
+
+def _collection_review(
+    base: Path, *, permits: bool = True, rounds: list[str] | None = None
+) -> Path:
+    now = datetime.now(UTC)
+    return _write_json(
+        base / "review.json",
+        {
+            "schema_version": 1,
+            "campaign": "test-campaign",
+            "rounds": rounds or ["first", "second"],
+            "grants": [
+                {
+                    "route": "standard_raw",
+                    "scope_reference": "https://standardbullion.com/market-data",
+                    "revision": "synthetic-test",
+                    "reviewed_at": now - timedelta(minutes=1),
+                    "valid_until": now + timedelta(hours=1),
+                    "purposes": ["collection"] if permits else [],
+                }
+            ],
+        },
+    )
+
+
+def _raw_metals(at: datetime) -> dict[str, Any]:
+    return {
+        "prices": {
+            symbol: {"bid": 31, "ask": 33, "symbol": symbol, "updatedAt": at.isoformat()}
+            for symbol in ("XAU", "XAG", "XPT")
+        }
+    }
+
+
+@respx.mock
+async def test_collection_exact_route_idempotency_and_selective_retention(tmp_path: Path) -> None:
+    route = respx.get(_STANDARD_RAW).mock(
+        return_value=httpx.Response(200, json=_raw_metals(datetime.now(UTC)))
+    )
+    review = _collection_review(tmp_path)
+    receipt = await qualification.collect(review, tmp_path / "rounds", "first")
+    assert route.call_count == 1
+    assert route.calls.last.request.headers["accept-encoding"] == "identity"
+    assert "cookie" not in route.calls.last.request.headers
+    assert "authorization" not in route.calls.last.request.headers
+    assert "proxy-authorization" not in route.calls.last.request.headers
+    attempt = receipt["attempts"][0]
+    assert attempt["http_status"] == 200 and len(attempt["sha256"]) == 64
+    assert attempt["metals"]["XAU"]["refusal"] == "receipt_retention_unreviewed"
+    assert "bid" not in json.dumps(receipt) and "ask" not in json.dumps(receipt)
+    assert json.loads((tmp_path / "rounds" / "first.json").read_bytes()) == receipt
+    with pytest.raises(qualification.EvidenceError, match="round_already_reserved"):
+        await qualification.collect(review, tmp_path / "rounds", "first")
+    with review.open("a", encoding="utf-8") as file:
+        file.write("\n")
+    with pytest.raises(qualification.EvidenceError, match="campaign_review_mismatch"):
+        await qualification.collect(review, tmp_path / "rounds", "second")
+    assert route.call_count == 1
+
+
+@respx.mock
+async def test_collection_refuses_unknown_and_unreviewed_scope_before_network(
+    tmp_path: Path,
+) -> None:
+    route = respx.get(_STANDARD_RAW).mock(return_value=httpx.Response(200, json={}))
+    review = _collection_review(tmp_path, permits=False)
+    with pytest.raises(qualification.EvidenceError, match="collection_use_unreviewed"):
+        await qualification.collect(review, tmp_path / "rounds", "first")
+    value = json.loads(review.read_bytes())
+    value["grants"][0]["route"] = "https://example.test/arbitrary"
+    _write_json(review, value)
+    with pytest.raises(qualification.EvidenceError, match="invalid_input"):
+        await qualification.collect(review, tmp_path / "rounds", "first")
+    assert route.call_count == 0
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("status", "headers", "content", "reason"),
+    [
+        (429, {}, b"", "provider_rate_limited"),
+        (302, {"Location": "https://example.test/elsewhere"}, b"", "unexpected_redirect"),
+        (200, {"Content-Type": "application/json"}, b" " * 65537, "response_too_large"),
+        (200, {"Content-Type": "application/json"}, b'{"prices":1,"prices":2}', "invalid_response"),
+        (200, {"Content-Type": "application/json"}, b'{"prices":NaN}', "invalid_response"),
+    ],
+)
+async def test_collection_counts_refusals_without_retries(
+    tmp_path: Path, status: int, headers: dict[str, str], content: bytes, reason: str
+) -> None:
+    route = respx.get(_STANDARD_RAW).mock(
+        return_value=httpx.Response(status, content=content, headers=headers)
+    )
+    receipt = await qualification.collect(
+        _collection_review(tmp_path), tmp_path / "rounds", "first"
+    )
+    assert route.call_count == 1
+    assert receipt["attempts_reserved"] == 1
+    assert receipt["attempts"][0]["result"] == reason
+
+
+@respx.mock
+async def test_collection_claims_campaign_before_awaiting_transport(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = asyncio.Event()
+
+    async def delayed(request: httpx.Request) -> httpx.Response:
+        entered.set()
+        await asyncio.sleep(10)
+        return httpx.Response(200, json={})
+
+    route = respx.get(_STANDARD_RAW).mock(side_effect=delayed)
+    monkeypatch.setattr(qualification, "REQUEST_TIMEOUT", 0.1)
+    monkeypatch.setattr(qualification, "MAX_ATTEMPTS", 1)
+    review = _collection_review(tmp_path)
+    first = asyncio.create_task(qualification.collect(review, tmp_path / "rounds", "first"))
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    with pytest.raises(qualification.EvidenceError, match="campaign_active"):
+        await qualification.collect(review, tmp_path / "rounds", "second")
+    receipt = await first
+    assert receipt["attempts"][0]["result"] == "request_timeout"
+    with pytest.raises(qualification.EvidenceError, match="campaign_budget_exhausted"):
+        await qualification.collect(review, tmp_path / "rounds", "second")
+    assert route.call_count == 1
