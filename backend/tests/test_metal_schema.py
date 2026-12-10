@@ -2,6 +2,8 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -9,6 +11,7 @@ from sqlalchemy import insert, select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
+from app.db import metal_bootstrap
 from app.db.metal_bootstrap import (
     METAL_ROSTER,
     MetalReviewInput,
@@ -18,6 +21,7 @@ from app.db.metal_bootstrap import (
 from app.db.portfolio_bootstrap import (
     ACL_0031_SHA256,
     ACL_0032_SHA256,
+    ACL_0033_SHA256,
     ACL_SQL,
     CATALOGUE_0023_SQL,
     CATALOGUE_0032_SHA256,
@@ -221,11 +225,13 @@ def _review_packet(revision: int, *, withdrawn: bool = False) -> MetalReviewInpu
     )
 
 
+@pytest.mark.parametrize("revision", ["0032", "0033"])
 async def test_checked_roster_and_source_review_are_repeatable_and_scoped(
     retained_migration_db: AsyncEngine,
+    revision: str,
 ) -> None:
     db = retained_migration_db
-    await asyncio.to_thread(run_test_migration, "0032")
+    await asyncio.to_thread(run_test_migration, revision)
     async with db.begin() as conn:
         await conn.execute(text("ALTER SCHEMA public OWNER TO pg_database_owner"))
         with pytest.raises(SchemaAdmissionError, match="incompatible_authority"):
@@ -234,7 +240,7 @@ async def test_checked_roster_and_source_review_are_repeatable_and_scoped(
     try:
         review = _review_packet(1)
         async with migrator.begin() as conn:
-            assert await require_migrator(conn) == "0032"
+            assert await require_migrator(conn) == revision
             assert not (
                 await conn.execute(select(Coin.id).where(Coin.asset_class == "metal"))
             ).all()
@@ -274,7 +280,10 @@ async def test_checked_roster_and_source_review_are_repeatable_and_scoped(
         async with db.begin() as conn:
             driver = (await conn.get_raw_connection()).driver_connection
             await driver.execute(body[start:end])
-            assert await conn.scalar(text(ACL_SQL)) == ACL_0032_SHA256
+            assert (
+                await conn.scalar(text(ACL_SQL))
+                == {"0032": ACL_0032_SHA256, "0033": ACL_0033_SHA256}[revision]
+            )
             assert await conn.scalar(text(DEFAULT_ACL_0023_SQL)) == DEFAULT_ACL_0023_SHA256
             assert (
                 await conn.execute(
@@ -291,9 +300,69 @@ async def test_checked_roster_and_source_review_are_repeatable_and_scoped(
                 )
             ).one() == (True, True, False, True, False, False, True, False)
             await conn.execute(text("SET LOCAL ROLE birja_app"))
-            assert await require_schema(conn, consumer="metal") == "0032"
-            with pytest.raises(ValueError, match="authenticated 0032 migrator"):
+            assert await require_schema(conn, consumer="metal") == revision
+            with pytest.raises(ValueError, match="authenticated metal-schema migrator"):
                 await enroll_metal_roster(conn)
+    finally:
+        await migrator.dispose()
+
+
+@pytest.mark.parametrize("revision", ["0032", "0033"])
+async def test_checked_source_review_command_uses_the_authenticated_migrator(
+    retained_migration_db: AsyncEngine, tmp_path: Path, revision: str
+) -> None:
+    await asyncio.to_thread(run_test_migration, revision)
+    async with retained_migration_db.begin() as conn:
+        await conn.execute(text("ALTER SCHEMA public OWNER TO pg_database_owner"))
+    migrator = create_async_engine(test_migration_url())
+    now = datetime.now(UTC)
+    packet = _review_packet(1).model_copy(
+        update={"reviewed_at": now - timedelta(minutes=1), "valid_until": now + timedelta(days=1)}
+    )
+    path = tmp_path / "source-review.json"
+    await asyncio.to_thread(path.write_text, packet.model_dump_json())
+    settings = SimpleNamespace(
+        env="dev", database_url="postgresql+asyncpg://birja_migrator:fixture@postgres:5432/birja"
+    )
+    try:
+        async with migrator.begin() as conn:
+            await enroll_metal_roster(conn)
+        # Match the checked Compose shape, then route only this test's
+        # connection to its owned disposable database.
+        with (
+            patch.object(metal_bootstrap, "get_settings", return_value=settings),
+            patch.object(metal_bootstrap, "database_connect_args", return_value={}),
+            patch.object(metal_bootstrap, "create_async_engine", return_value=migrator),
+        ):
+            await metal_bootstrap._activate(path)
+        async with migrator.connect() as conn:
+            assert await conn.scalar(select(MetalSourceReview.revision)) == 1
+    finally:
+        await migrator.dispose()
+
+
+async def test_checked_current_authority_refuses_partial_metal_daily_grants(
+    retained_migration_db: AsyncEngine,
+) -> None:
+    db = retained_migration_db
+    await asyncio.to_thread(run_test_migration, "0033")
+    async with db.begin() as conn:
+        await conn.execute(text("ALTER SCHEMA public OWNER TO pg_database_owner"))
+        await install_runtime_grants_for_revision(conn, "0033")
+        await conn.execute(
+            text("REVOKE SELECT ON public.portfolio_daily_metal_values FROM birja_app")
+        )
+    migrator = create_async_engine(test_migration_url())
+    try:
+        async with migrator.connect() as conn:
+            with pytest.raises(ValueError, match="Unrecognized current or retained migration"):
+                await require_migrator(conn)
+        async with db.connect() as conn:
+            with pytest.raises(SchemaAdmissionError, match="incompatible_authority"):
+                await require_schema(conn, consumer="metal_daily")
+        async with db.connect() as conn:
+            with pytest.raises(DBAPIError, match="unexpected closure privileges or defaults"):
+                await install_runtime_grants_for_revision(conn, "0033")
     finally:
         await migrator.dispose()
 

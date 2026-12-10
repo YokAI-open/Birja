@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 from decimal import Decimal
 
+import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -22,14 +23,17 @@ from tests.test_portfolio_daily_schema import authorize_dev, run_migration
 from tests.test_portfolio_daily_schema import scratch_database as scratch_database
 
 
-async def test_successor_operator_and_runtime_keep_stock_and_bond_authority(scratch_database):
+@pytest.mark.parametrize("revision", ["0032", "0033"])
+async def test_successor_operator_and_runtime_keep_stock_and_bond_authority(
+    scratch_database, revision
+):
     admin, migrator = scratch_database
-    await run_migration(migrator, "0032")
-    await authorize_dev(admin, "0032")
+    await run_migration(migrator, revision)
+    await authorize_dev(admin, revision)
     async with migrator.begin() as conn:
         launch = await conn.scalar(text("SELECT (now() AT TIME ZONE 'America/New_York')::date"))
         assert await _bind_launch(conn, launch) == DividendActivation(
-            "bound", "0032", launch, launch
+            "bound", revision, launch, launch
         )
         await _check_connection(conn, fixture=False, for_finance=True)
     stock = SchedulerSettings(
@@ -45,7 +49,7 @@ async def test_successor_operator_and_runtime_keep_stock_and_bond_authority(scra
         await conn.exec_driver_sql("SET LOCAL ROLE birja_scheduler")
         await conn.exec_driver_sql("SET TRANSACTION READ ONLY")
         assert await read_activation(conn, stock) == DividendActivation(
-            "ready", "0032", launch, launch, True
+            "ready", revision, launch, launch, True
         )
 
     session = async_sessionmaker(migrator, expire_on_commit=False)
@@ -57,14 +61,15 @@ async def test_successor_operator_and_runtime_keep_stock_and_bond_authority(scra
         assert result.refusal is None and result.contract_review_id is not None
     async with AsyncSession(admin) as db:
         await db.execute(text("SET LOCAL ROLE birja_app"))
-        assert await require_schema(await db.connection(), consumer="bond_payment") == "0032"
+        assert await require_schema(await db.connection(), consumer="bond_payment") == revision
         market = await load_bond_market_state(db, TREASURY_KEY, as_of=BOND_TEST_NOW)
         assert market is not None and market.qualification.price is not None
         assert market.contract_review_id == result.contract_review_id
 
 
+@pytest.mark.parametrize("revision", ["0032", "0033"])
 async def test_successor_preserves_posted_bond_amounts_and_owned_seek_order(
-    bond_book, scratch_database
+    bond_book, scratch_database, revision
 ):
     book = bond_book
     admin, migrator = scratch_database
@@ -92,10 +97,10 @@ async def test_successor_preserves_posted_bond_amounts_and_owned_seek_order(
     parameters = {"id": portfolio.portfolio_id}
     async with admin.connect() as conn:
         before = await conn.scalar(cash, parameters)
-    await run_migration(migrator, "0032")
-    await authorize_dev(admin, "0032")
+    await run_migration(migrator, revision)
+    await authorize_dev(admin, revision)
     async with book.scheduler.connect() as conn:
-        assert await require_schema(conn, consumer="bond_payment") == "0032"
+        assert await require_schema(conn, consumer="bond_payment") == revision
     replay = await run_bond_payment_cycle(book.scheduler, BondPaymentCursor())
     assert replay.posted == 0
     assert await activity() == principal
