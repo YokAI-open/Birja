@@ -36,6 +36,7 @@ from app.schemas.event_history import (
     EventDividend,
     EventHistoryFilters,
     EventHistoryPage,
+    MetalEventHistoryFilters,
 )
 from app.services.bond_authority import NEW_YORK
 from app.services.history import validate_portfolio_read
@@ -44,11 +45,12 @@ from app.services.portfolios import OwnedActivePortfolio
 MAX_ID = 9223372036854775807
 TIMESTAMP = re.compile(r"[1-9][0-9]{3}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z")
 DEFAULT_FILTERS = EventHistoryFilters()
-CURSOR_FIELDS = {"v", "recorded_at", "kind_rank", "source_id", "portfolio_id"}
+CURSOR_FIELDS = ("v", "portfolio_id", "recorded_at", "kind_rank", "source_id")
 LEGACY_RANKS = (1, 2, 3, 4)
 BOND_TRADE_RANK = 5
 PAYMENT_RANKS = {"coupon": 6, "principal": 7}
-HistoryFilters = EventHistoryFilters | BondEventHistoryFilters
+METAL_TRADE_RANK = 8
+HistoryFilters = EventHistoryFilters | BondEventHistoryFilters | MetalEventHistoryFilters
 
 
 class InvalidCursor(ValueError):
@@ -76,12 +78,20 @@ def _bond_ranks(filters: HistoryFilters) -> tuple[int, ...]:
 
 
 def _cursor_version(rank: int, filters: HistoryFilters) -> int:
+    if rank == METAL_TRADE_RANK:
+        return 6
     if rank > LEGACY_RANKS[-1]:
         return 5
     return 4 if filters.filtered else 3
 
 
-def encode_cursor(value: EventHistoryCursor, *, include_bonds: bool = False) -> str:
+def _allows_metals(filters: HistoryFilters) -> bool:
+    return filters.asset in ("all", "metal") and filters.activity in ("all", "buy", "sell")
+
+
+def encode_cursor(
+    value: EventHistoryCursor, *, include_bonds: bool = False, include_metals: bool = False
+) -> str:
     if value.recorded_at.tzinfo is None or value.recorded_at.utcoffset() is None:
         raise InvalidCursor()
     if type(value.source_id) is not int or type(value.kind_rank) is not int:
@@ -109,6 +119,7 @@ def encode_cursor(value: EventHistoryCursor, *, include_bonds: bool = False) -> 
         expected_portfolio_id=value.portfolio_id,
         expected_filters=value.filters,
         include_bonds=include_bonds,
+        include_metals=include_metals,
     )
     return encoded
 
@@ -128,6 +139,7 @@ def decode_cursor(
     expected_portfolio_id: int,
     expected_filters: HistoryFilters = DEFAULT_FILTERS,
     include_bonds: bool = False,
+    include_metals: bool = False,
 ) -> EventHistoryCursor:
     try:
         if (
@@ -142,9 +154,9 @@ def decode_cursor(
         decoded = raw.decode("utf-8")
         obj = json.loads(decoded, object_pairs_hook=_object)
         expected_fields = (
-            CURSOR_FIELDS | {"activity", "asset"} if expected_filters.filtered else CURSOR_FIELDS
+            (*CURSOR_FIELDS, "activity", "asset") if expected_filters.filtered else CURSOR_FIELDS
         )
-        if not isinstance(obj, dict) or set(obj) != expected_fields:
+        if not isinstance(obj, dict) or set(obj) != set(expected_fields):
             raise InvalidCursor()
         if json.dumps(obj, separators=(",", ":"), ensure_ascii=True) != decoded:
             raise InvalidCursor()
@@ -152,7 +164,17 @@ def decode_cursor(
         if type(rank) is not int or type(obj["v"]) is not int:
             raise InvalidCursor()
         if rank in LEGACY_RANKS:
-            if expected_filters.asset == "bond" or expected_filters.activity in PAYMENT_RANKS:
+            if (
+                expected_filters.asset in ("bond", "metal")
+                or expected_filters.activity in PAYMENT_RANKS
+            ):
+                raise InvalidCursor()
+        elif rank == METAL_TRADE_RANK:
+            if (
+                not include_metals
+                or not _allows_metals(expected_filters)
+                or tuple(obj) != expected_fields
+            ):
                 raise InvalidCursor()
         elif not include_bonds or rank not in _bond_ranks(expected_filters):
             raise InvalidCursor()
