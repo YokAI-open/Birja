@@ -88,18 +88,23 @@ async def test_acl_bootstrap_accepts_exact_current_authority(engine, migrated):
       ROLLBACK;
     """
     script = script.rsplit("COMMIT;", 1)[0] + matrix
+    from tests.guard import recovery_postgres_exec
+
+    prefix = await asyncio.to_thread(recovery_postgres_exec) or [
+        "docker",
+        "compose",
+        "--env-file",
+        "/dev/null",
+        "-f",
+        str(root / "docker-compose.test.yml"),
+        "exec",
+        "-T",
+        "postgres",
+    ]
     result = await asyncio.to_thread(
         subprocess.run,
         [
-            "docker",
-            "compose",
-            "--env-file",
-            "/dev/null",
-            "-f",
-            str(root / "docker-compose.test.yml"),
-            "exec",
-            "-T",
-            "postgres",
+            *prefix,
             "psql",
             "-U",
             "birja_test",
