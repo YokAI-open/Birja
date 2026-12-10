@@ -29,7 +29,7 @@ from app.models.metal import (
     MetalSourceReview,
 )
 from app.models.portfolio_creation import PortfolioCreation, PortfolioInitialization
-from app.models.portfolio_daily_value import PortfolioDailyValue
+from app.models.portfolio_daily_value import PortfolioDailyMetalValue, PortfolioDailyValue
 from app.models.portfolio_lifecycle import PortfolioClosureIntent, PortfolioLifecycleClosure
 from app.models.price import Coin, Price
 from app.models.stock import StockDataAdmission, StockInstrument, StockQuote, StockSession
@@ -66,6 +66,7 @@ __all__ = [
     "PortfolioClosureIntent",
     "PortfolioLifecycleClosure",
     "PortfolioCreation",
+    "PortfolioDailyMetalValue",
     "PortfolioDailyValue",
     "PortfolioInitialization",
     "StockDividendPayment",

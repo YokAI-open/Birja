@@ -4,10 +4,13 @@ from datetime import timedelta
 from decimal import Decimal
 
 import pytest
+from alembic.autogenerate import compare_metadata
+from alembic.migration import MigrationContext
 from sqlalchemy import insert, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from app.db.base import Base
 from app.models.metal import MetalObservation, MetalSourceReview
 from app.models.portfolio_daily_value import PortfolioDailyValue
 from app.models.price import Coin
@@ -94,6 +97,15 @@ async def _seed_predecessor(engine: AsyncEngine) -> tuple[PortfolioWorld, int, i
 async def test_populated_upgrade_and_empty_downgrade_preserve_predecessor(scratch_database):
     _, migrator = scratch_database
     *_, before = await _seed_predecessor(migrator)
+    async with migrator.connect() as conn:
+        additions = await conn.run_sync(
+            lambda sync: [
+                diff[1].name
+                for diff in compare_metadata(MigrationContext.configure(sync), Base.metadata)
+                if diff[0] == "add_table"
+            ]
+        )
+        assert additions == ["portfolio_daily_metal_values"]
     await run_migration(migrator, "0033")
     async with migrator.connect() as conn:
         assert await conn.scalar(MIGRATION_REVISION) == "0033"
