@@ -228,7 +228,7 @@ async def authority_case(dividend_case, request):
         ids,
     )
     revision = await conn.scalar(text("SELECT version_num FROM public.alembic_version"))
-    if revision in {"0029", "0030", "0031"}:
+    if revision in {"0029", "0030", "0031", "0032"}:
         await bind_synthetic_launch(conn, date.fromisoformat(terms["payable_date"]))
         await complete_featured_dividend_fixture(conn, ids["event_id"])
     else:
