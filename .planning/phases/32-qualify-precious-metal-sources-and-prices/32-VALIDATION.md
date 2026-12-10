@@ -1,9 +1,9 @@
 ---
 phase: 32
 slug: qualify-precious-metal-sources-and-prices
-status: planned
+status: complete
 nyquist_compliant: true
-wave_0_complete: false
+wave_0_complete: true
 created: 2026-12-10
 ---
 
@@ -26,10 +26,10 @@ never connects to either datastore. [Repository test pattern](32-PATTERNS.md)
 
 | Task | Plan | Wave | Requirements | Threat ref | Secure behavior | Test type | Automated command | File exists | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 32-01-01 | 01 | 1 | METAL-02 | T-32-01 | Exact USD per troy ounce and no invalid, crossed or zero-cent execution | Unit | `uv run --offline --locked pytest tests/test_metal_qualification.py -q` | Wave 1 adds tests | Pending |
-| 32-01-02 | 01 | 1 | METAL-01, METAL-02 | T-32-02 | Usage, exact basis and source clocks match, with separate intraday and daily evidence | Unit | `uv run --offline --locked pytest tests/test_metal_qualification.py -q` | Wave 1 adds tests | Pending |
-| 32-02-01 | 02 | 2 | METAL-01 | T-32-03 | Configured HTTPS only, bounded transport, no credentials or raw response retention | Isolated integration | `uv run --offline --locked pytest tests/test_metal_qualification.py -q` | Wave 2 adds transport tests | Pending |
-| 32-02-02 | 02 | 2 | METAL-01, METAL-02 | T-32-04 | Compact evidence matches the receipt and independently reproduces all qualified observations | Bounded live and offline replay | [Plan 02 verification command](32-02-PLAN.md) compares both fixed-clock replay receipts under egress denial, including valid blocked outcomes | Wave 2 adds CLI | Pending |
+| 32-01-01 | 01 | 1 | METAL-02 | T-32-01 | Exact USD per troy ounce and no invalid, crossed or zero-cent execution | Unit | `uv run --offline --locked --no-sync pytest tests/test_metal_qualification.py -q` | Yes | Passed |
+| 32-01-02 | 01 | 1 | METAL-01, METAL-02 | T-32-02 | Usage, exact basis and source clocks match, with separate intraday and daily evidence | Unit | `uv run --offline --locked --no-sync pytest tests/test_metal_qualification.py -q` | Yes | Passed |
+| 32-02-01 | 02 | 2 | METAL-01 | T-32-03 | Configured HTTPS only, bounded transport, no credentials or raw response retention | Isolated integration | `uv run --offline --locked --no-sync pytest tests/test_metal_qualification.py -q` | Yes | Passed |
+| 32-02-02 | 02 | 2 | METAL-01, METAL-02 | T-32-04 | Compact evidence matches the receipt and independently reproduces all qualified observations | Bounded live and offline replay | [Plan 02 verification command](32-02-PLAN.md) compares both fixed-clock replay receipts under egress denial, including valid blocked outcomes | Yes | Passed |
 
 ## Sampling rate
 
@@ -54,6 +54,6 @@ and requires no separate owner test.
 ## Validation sign-off
 
 - [x] Each task has an executable check or directly supports the later live evidence check. The independent plan checker passed both plans on 2026-12-10.
-- [ ] The focused suite and deterministic replay pass.
-- [ ] Source evidence and compact receipt scope cover all qualifying metals.
-- [ ] Results preserve unresolved modes without assigning a passing status.
+- [x] The focused suite and deterministic replay passed.
+- [x] Source evidence and compact receipt scope cover all three metals in daily mode.
+- [x] Intraday refusals remain recorded. [Independent verification](32-VERIFICATION.md)

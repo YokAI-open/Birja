@@ -6,11 +6,11 @@ USD portfolios. [Project](PROJECT.md#current-milestone-v18-precious-metals-tradi
 
 ## Prices and trading availability
 
-- [ ] **METAL-01** — A bounded real-source qualification verifies free data
+- [x] **METAL-01** — A bounded real-source qualification verifies free data
   for XAU, XAG and XPT. It records price basis, per-metal observation clock,
   sustained coverage, quota headroom and the terms for display, simulated
   execution, valuation and minimum receipt retention in encrypted backups.
-- [ ] **METAL-02** — The same executable price policy uses exact USD per troy
+- [x] **METAL-02** — The same executable price policy uses exact USD per troy
   ounce and prefers qualified intraday prices with delay up to 15 minutes.
   If a suitable free source is unavailable, an independent dated daily
   observation may qualify against its own publication schedule and age limit.
@@ -101,8 +101,8 @@ instruments, leverage, short sales, taxes and paid data subscriptions.
 
 | Requirement | Phase | Status |
 | --- | --- | --- |
-| METAL-01 | Phase 32 | Pending |
-| METAL-02 | Phase 32 | Pending |
+| METAL-01 | Phase 32 | Complete |
+| METAL-02 | Phase 32 | Complete |
 | METAL-03 | Phase 33 | Pending |
 | METAL-04 | Phase 33 | Pending |
 | METAL-05 | Phase 33 | Pending |

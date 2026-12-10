@@ -98,6 +98,10 @@ Making a trade at a real, recent market price and then seeing what it's worth no
   recorded receipt. Verified on the isolated 0030 candidate (BOND-03–11).
   [Phase 29 verification](phases/29-trade-bonds-in-existing-portfolios/29-VERIFICATION.md)
 
+- [x] Qualify WorldSpotRate's free dated USD close for gold, silver and
+  platinum, with exact troy-ounce pricing and independent replay (METAL-01/02).
+  [Phase 32 verification](phases/32-qualify-precious-metal-sources-and-prices/32-VERIFICATION.md)
+
 ### Active
 
 - [ ] Find gold, silver and platinum in Markets with verified USD prices and their timestamps.
@@ -143,6 +147,10 @@ round trips, reconciliation and renewal evidence. [Bond handoff](milestones/v1.7
 - The design system lives in `design-system/birja/MASTER.md`; existing Tailwind/shadcn components and Node 24 were established in Phase 1. Codex discovers maintained skills through `.agents/skills/`; shared project rules remain in CLAUDE.md.
 
 ## Current State
+
+Phase 32 verified the daily metals source and exact cash examples. Phase 33
+will add scheduled collection and simulated fractional metal fills to existing
+portfolios. [Qualification](phases/32-qualify-precious-metal-sources-and-prices/32-QUALIFICATION.md)
 
 Phases 22, 24 and 25 shipped in v0.9.0. PR #55
 passed all six required jobs and the authenticated seven-stage recovery
@@ -502,4 +510,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-10 when starting v1.8.*
+*Last updated: 2026-12-10 after Phase 32 verification.*

@@ -2,15 +2,15 @@
 gsd_state_version: 1.0
 milestone: v1.8
 milestone_name: Precious Metals Trading
-status: executing
-stopped_at: Phase 32 has two independently checked plans and is ready to execute.
-last_updated: "2026-12-10T13:13:42.737Z"
+status: ready_to_plan
+stopped_at: Phase 32 complete (2/2) — ready to discuss Phase 33
+last_updated: 2026-12-10T14:02:33.057Z
 last_activity: 2026-12-10 -- Phase 32 planning complete
 progress:
   total_phases: 4
   completed_phases: 0
   total_plans: 2
-  completed_plans: 0
+  completed_plans: 229
   percent: 0
 ---
 
@@ -21,16 +21,25 @@ progress:
 Core value: Make a trade at a real, recent price and see its value and
 return to the cent. [Project](PROJECT.md)
 
-Current focus is Phase 32 source and price qualification for v1.8.
+Current focus is Phase 33 fractional metal trading in existing USD portfolios.
 [Project](PROJECT.md#current-milestone-v18-precious-metals-trading) ·
-[Roadmap](ROADMAP.md#phase-32-qualify-precious-metal-sources-and-prices)
+[Roadmap](ROADMAP.md#phase-33-trade-precious-metals-in-existing-portfolios)
 
 ## Current Position
 
-Phase: 32 of 35 (Qualify precious-metal sources and prices)
-Plan: 0 of 2 complete
-Status: Ready to execute
-Last activity: 2026-12-10 -- Phase 32 planning complete
+Phase: 33 of 35 (Trade precious metals in existing portfolios)
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-12-10 — Phase 32 source qualification passed
+
+## Precious-metal source qualification
+
+Phase 32 verified METAL-01 and METAL-02 for the WorldSpotRate daily USD close
+of XAU, XAG and XPT. Both fixed-clock offline replays, expiry checks and
+219 combined regression tests passed. Phase 33 owns scheduled collection and
+fractional fills, including transport headroom for the growing source file.
+[Qualification](phases/32-qualify-precious-metal-sources-and-prices/32-QUALIFICATION.md) ·
+[Verification](phases/32-qualify-precious-metal-sources-and-prices/32-VERIFICATION.md)
 
 ## Bond source qualification
 
@@ -139,5 +148,5 @@ December 5. That test used the previous release. [Renewal recheck](phases/26-res
 ## Session
 
 Last Date: 2026-12-10
-Stopped at: Phase 32 has two independently checked plans and is ready to execute.
-Resume file: phases/32-qualify-precious-metal-sources-and-prices/32-01-PLAN.md
+Stopped at: Phase 32 source qualification passed. Phase 33 is ready to plan.
+Resume file: ROADMAP.md#phase-33-trade-precious-metals-in-existing-portfolios

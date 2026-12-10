@@ -23,7 +23,7 @@ for each metal and pass independent recovery. [Requirements](REQUIREMENTS.md) ·
 
 ## Phases
 
-- [ ] **Phase 32: Qualify precious-metal sources and prices** - Verify affordable, permitted price inputs and define executable price rules for XAU, XAG and XPT.
+- [x] **Phase 32: Qualify precious-metal sources and prices** - Verify affordable, permitted price inputs and define executable price rules for XAU, XAG and XPT. (completed 2026-12-10)
 - [ ] **Phase 33: Trade precious metals in existing portfolios** - Find all three metals and complete fractional buys and sells against shared USD cash.
 - [ ] **Phase 34: Reconcile metal holdings and History** - Reconcile positions, valuation, returns and trades in the owning portfolio.
 - [ ] **Phase 35: Verify recovery and production metal trading** - Prove exact upgrade and recovery in release CI and reconcile each metal on the serving release.
@@ -45,24 +45,30 @@ for each metal and pass independent recovery. [Requirements](REQUIREMENTS.md) ·
 3. If suitable free intraday coverage is unavailable, an independent dated daily observation qualifies only under its own verified publication schedule and age limit. Examples cover weekend or holiday gaps when applicable and show that an expired intraday quote cannot serve as a daily observation.
 4. Sample prices for all three metals show how the proposed `0.001` troy-ounce increment interacts with affordability and cent rounding.
 
-**Plans**: 0 of 2 complete
+**Plans**: 2 of 2 complete
 
 **Wave 1**
 
-- [ ] [32-01-PLAN.md](phases/32-qualify-precious-metal-sources-and-prices/32-01-PLAN.md) — Define exact price normalization, minimum cash and source eligibility.
+- [x] [32-01-PLAN.md](phases/32-qualify-precious-metal-sources-and-prices/32-01-PLAN.md) — Define exact price normalization, minimum cash and source eligibility.
 
 **Wave 2** *(after Wave 1)*
 
-- [ ] [32-02-PLAN.md](phases/32-qualify-precious-metal-sources-and-prices/32-02-PLAN.md) — Qualify all three metals with bounded public sampling and independently reproducible results.
+- [x] [32-02-PLAN.md](phases/32-qualify-precious-metal-sources-and-prices/32-02-PLAN.md) — Qualify all three metals with bounded public sampling and independently reproducible results.
 
 [Phase 32 research](phases/32-qualify-precious-metal-sources-and-prices/32-RESEARCH.md) ·
-[Validation strategy](phases/32-qualify-precious-metal-sources-and-prices/32-VALIDATION.md)
+[Qualification](phases/32-qualify-precious-metal-sources-and-prices/32-QUALIFICATION.md) ·
+[Verification](phases/32-qualify-precious-metal-sources-and-prices/32-VERIFICATION.md)
 
 ### Phase 33: Trade precious metals in existing portfolios
 
 **Goal**: Users can find the three qualified metals and complete fractional purchases and sales in their selected active USD portfolios with exact receipts.
 
 **Depends on**: Phase 32
+
+Use the qualified WorldSpotRate dated USD close for all three metals. Choose a
+bounded production transport and test oversized responses before enabling the
+scheduler because the source's full-history CSV grows daily.
+[Collection handoff](phases/32-qualify-precious-metal-sources-and-prices/32-QUALIFICATION.md)
 
 **Requirements**: METAL-03, METAL-04, METAL-05, METAL-06, METAL-07, METAL-08, METAL-09, METAL-10
 
@@ -117,7 +123,7 @@ for each metal and pass independent recovery. [Requirements](REQUIREMENTS.md) ·
 
 | Phase | Plans Complete | Status | Completed |
 | --- | --- | --- | --- |
-| 32. Qualify precious-metal sources and prices | 0/2 | Planned    |  |
+| 32. Qualify precious-metal sources and prices | 2/2 | Complete    | 2026-12-10 |
 | 33. Trade precious metals in existing portfolios | 0/TBD | Not started | — |
 | 34. Reconcile metal holdings and History | 0/TBD | Not started | — |
 | 35. Verify recovery and production metal trading | 0/TBD | Not started | — |
