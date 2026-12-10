@@ -97,7 +97,7 @@ async def prepare(enrolled_migrator):
         "scopes": scopes,
     })
     try:
-        async with enrolled_migrator(admin, revisions=["0032"]) as migrator, migrator.begin() as db:
+        async with enrolled_migrator(admin, revisions=["0033"]) as migrator, migrator.begin() as db:
             revision = await require_schema(await db.connection(), consumer="metal")
             publisher = await db.scalar(text("SELECT session_user"))
             await apply_metal_source_review(await db.connection(), review, now=INITIAL)

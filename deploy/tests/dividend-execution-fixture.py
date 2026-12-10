@@ -658,7 +658,7 @@ async def browser_main(
     restricted = create_async_engine(scheduler_url)
     try:
         assert await owner.fetchval("SELECT current_database()") == "birja"
-        assert await owner.fetchval("SELECT version_num FROM alembic_version") == "0032"
+        assert await owner.fetchval("SELECT version_num FROM alembic_version") == "0033"
         launch = await browser_launch(owner, raw)
         uid = await owner.fetchval("SELECT id FROM users WHERE email=$1", email)
         if uid is None:
