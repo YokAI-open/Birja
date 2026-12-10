@@ -146,16 +146,20 @@ afterEach(() => {
 
 it("expires a cached overview metal at its exclusive deadline without another poll", async () => {
   const { wrapper } = setup();
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
   let now = 0;
   vi.mocked(performance.now).mockImplementation(() => now);
   const p = metalBook();
   const mark = p.holdings[0].metal_mark!;
   if (mark.state === "valued") mark.valid_until = "2026-11-10T15:00:10.125Z";
-  const fetch = vi.fn(() => Promise.resolve(json([overviewRow(p)])));
+  const pending = deferred();
+  const fetch = vi.fn(() => pending.promise);
   vi.stubGlobal("fetch", fetch);
   const hook = renderHook(usePortfolioOverview, { wrapper });
+  // Let owner and deletion-storage discovery settle before intercepting the deadline timer.
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   await act(async () => {
+    pending.resolve(json([overviewRow(p)]));
     for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(0);
   });
   expect(hook.result.current.data?.[0].total_value).toBe("10000.05");
