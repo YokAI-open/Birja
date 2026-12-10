@@ -720,9 +720,9 @@ DAILY_APPEND_SIGNATURE = (
     "public.append_portfolio_daily_value("
     "bigint,bigint,date,timestamptz,numeric,numeric,boolean,jsonb)"
 )
-# Compare both parts of the incoming authority. A checked upgrade can carry
-# 0031 or 0032 grants through additive DDL. Fresh migrations retain the
-# restricted initial grants until ordinary bootstrap installs the final ACL.
+# Compare both parts of the incoming authority. Ordinary bootstrap installs
+# the final ACL after fresh migration or a checked additive upgrade. The
+# populated 0014 upgrade retains its pinned relationship grants and defaults.
 _CLOSURE_0032_AUTHORITY = PREFLIGHT_0032_SQL.split(f" IF ({ACL_SQL}) NOT IN", 1)[1].split(
     " IF EXISTS(SELECT FROM public.accounts a", 1
 )[0]
@@ -741,6 +741,8 @@ PREFLIGHT_0033_SQL = (
  IF (({ACL_SQL}),({DEFAULT_ACL_0023_SQL})) NOT IN (
   ('{ACL_0023_INITIAL_SHA256}','{DEFAULT_ACL_0020_BUILTIN_SHA256}'),
   ('{ACL_0023_INITIAL_SHA256}','{DEFAULT_ACL_0023_SHA256}'),
+  ('{ACL_0023_FROM_0014_SHA256}','{DEFAULT_ACL_0020_BUILTIN_SHA256}'),
+  ('{ACL_0023_FROM_0014_SHA256}','{DEFAULT_ACL_0023_SHA256}'),
   ('{ACL_0031_SHA256}','{DEFAULT_ACL_0023_SHA256}'),
   ('{ACL_0032_SHA256}','{DEFAULT_ACL_0023_SHA256}'),
   ('{ACL_0033_SHA256}','{DEFAULT_ACL_0023_SHA256}')
