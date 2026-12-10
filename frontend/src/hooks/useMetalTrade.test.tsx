@@ -19,17 +19,42 @@ const asOf = "2026-12-10T00:30:00Z";
 const deadline = "2026-12-11T04:00:00Z";
 const symbol = "XAU";
 const mark = {
-  quote_id: "8", price: "3832.465", price_date: "2026-12-09",
-  observed_at: "2026-12-09T00:00:00Z", published_at: "2026-12-10T00:15:00Z",
-  source: "worldspotrate", mode: "daily_reference", basis: "utc_daily_composite_close",
+  quote_id: "8",
+  price: "3832.465",
+  price_date: "2026-12-09",
+  observed_at: "2026-12-09T00:00:00Z",
+  published_at: "2026-12-10T00:15:00Z",
+  source: "worldspotrate",
+  mode: "daily_reference",
+  basis: "utc_daily_composite_close",
 } as const;
-const metal = { symbol, name: "Gold", as_of: asOf, state: "ready", mark, valid_until: deadline } as const;
+const metal = {
+  symbol,
+  name: "Gold",
+  as_of: asOf,
+  state: "ready",
+  mark,
+  valid_until: deadline,
+} as const;
 const details = {
-  portfolio_id: "1", symbol, name: "Gold", side: "buy" as const,
-  quantity: "0.001", cash_before: "10000.00", cash_delta: "-3.83", cash_after: "9996.17",
-  quantity_before: "0.000", quantity_after: "0.001", mark,
+  portfolio_id: "1",
+  symbol,
+  name: "Gold",
+  side: "buy" as const,
+  quantity: "0.001",
+  cash_before: "10000.00",
+  cash_delta: "-3.83",
+  cash_after: "9996.17",
+  quantity_before: "0.000",
+  quantity_after: "0.001",
+  mark,
 } as const;
-const preview = { ...details, preview_token: "123." + "a".repeat(64), as_of: asOf, valid_until: deadline };
+const preview = {
+  ...details,
+  preview_token: "123." + "a".repeat(64),
+  as_of: asOf,
+  valid_until: deadline,
+};
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -86,8 +111,18 @@ it("requires a fresh explicit confirmation after the server changes the order", 
     }),
   );
   const newMark = { ...mark, quote_id: "9", price: "3850" };
-  vi.mocked(metals.fetchMetalTradeContext).mockResolvedValue({ portfolio_id: "1", cash: "10000.00", held_quantity: "0.000", metal: { ...metal, mark: newMark } });
-  vi.mocked(metals.previewMetalOrder).mockResolvedValueOnce({ ...preview, mark: newMark, cash_delta: "-3.85", cash_after: "9996.15" });
+  vi.mocked(metals.fetchMetalTradeContext).mockResolvedValue({
+    portfolio_id: "1",
+    cash: "10000.00",
+    held_quantity: "0.000",
+    metal: { ...metal, mark: newMark },
+  });
+  vi.mocked(metals.previewMetalOrder).mockResolvedValueOnce({
+    ...preview,
+    mark: newMark,
+    cash_delta: "-3.85",
+    cash_after: "9996.15",
+  });
   await act(async () => result.current.confirm());
   await waitFor(() => expect(result.current.quote?.cash_delta).toBe("-3.85"));
   expect(result.current.previousCashDelta).toBe("-3.83");
@@ -124,12 +159,7 @@ it("recovers only the original active portfolio after a lost response and target
     executed_at: asOf,
   });
   await act(async () => result.current.checkResult());
-  expect(metals.fetchMetalReceipt).toHaveBeenCalledWith(
-    "1",
-    symbol,
-    attempt,
-    expect.any(Function),
-  );
+  expect(metals.fetchMetalReceipt).toHaveBeenCalledWith("1", symbol, attempt, expect.any(Function));
   await waitFor(() => expect(result.current.receipt?.trade_id).toBe("8"));
   expect(invalidate).toHaveBeenCalledWith({
     queryKey: ["portfolio", "first@example.test", "1"],
