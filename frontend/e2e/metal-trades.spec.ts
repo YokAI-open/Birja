@@ -85,7 +85,9 @@ async function preview(
   side: Side,
   quantity = "0.001",
 ) {
-  await page.getByRole("radio", { name: side === "buy" ? "Buy" : "Sell", exact: true }).check();
+  const radio = page.getByRole("radio", { name: side === "buy" ? "Buy" : "Sell", exact: true });
+  await radio.press("Space");
+  await expect(radio).toBeChecked();
   await amount(page).fill(quantity);
   const response = watch(page, trade(portfolio, symbol) + "/preview");
   // Pressing Enter exercises the form's keyboard path.
@@ -200,7 +202,33 @@ test("metal ticket stays operable on mobile and at native Chromium zoom", async 
       expect(finalLayout.content).toBeLessThanOrEqual(finalLayout.viewport);
       const evidence = process.env.BIRJA_PHASE33_EVIDENCE;
       expect(evidence).toMatch(/^\/tmp\/birja-phase09-browser-/);
-      await native.screenshot({ path: join(evidence!, "metal-native-200.png"), fullPage: true });
+      const controls = [
+        chooser(native),
+        amount(native),
+        button(native, "Confirm buy"),
+        ...["Markets", "Portfolios", "History"].map((name) =>
+          native.getByRole("navigation", { name: "Main" }).getByRole("link", { name, exact: true }),
+        ),
+      ];
+      for (const control of controls) {
+        const box = await control.boundingBox();
+        expect(box).not.toBeNull();
+        expect(box!.x).toBeGreaterThanOrEqual(0);
+        expect(box!.x + box!.width).toBeLessThanOrEqual(finalLayout.viewport + 1);
+      }
+      await button(native, "Confirm buy").scrollIntoViewIfNeeded();
+      // Capture the physical viewport from Chromium. Playwright's full-page
+      // capture applies a CSS-size clip to this null-viewport, native-zoom tab.
+      const cdp = await context.newCDPSession(native);
+      const screenshot = await cdp.send("Page.captureScreenshot", {
+        format: "png",
+        fromSurface: true,
+        captureBeyondViewport: false,
+      });
+      await cdp.detach();
+      const png = Buffer.from(screenshot.data, "base64");
+      expect(png.readUInt32BE(16)).toBe(finalLayout.viewport * finalLayout.ratio);
+      await writeFile(join(evidence!, "metal-native-200.png"), png, { flag: "wx" });
       await writeFile(
         join(evidence!, "metal-native-zoom.json"),
         JSON.stringify({ desktop, zoom, doubled, preview: finalLayout }),
