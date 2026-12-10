@@ -1,5 +1,6 @@
 import { apiFetch } from "./client";
 import { isBondIssueKey, validBondFace } from "./bonds";
+import { isMetalSymbol, METAL_SOURCE } from "./metals";
 import { isPortfolioId, isCanonicalPortfolioName } from "./portfolios";
 import { stockTimestamp, stockInstant } from "./stocks";
 import {
@@ -37,6 +38,36 @@ export type PortfolioBondMark = {
   accrued_per_100: string | null;
   dirty_per_100: string | null;
 };
+const METAL_VALUATION_REASONS = ["price_missing", "price_expired", "review_unavailable"] as const;
+export type MetalValuationReason = (typeof METAL_VALUATION_REASONS)[number];
+export function isMetalValuationReason(value: unknown): value is MetalValuationReason {
+  return METAL_VALUATION_REASONS.includes(value as MetalValuationReason);
+}
+export type PortfolioMetalMark =
+  | {
+      state: "valued";
+      reason: null;
+      price_date: string;
+      basis: "utc_daily_composite_close";
+      source: "worldspotrate";
+      attribution: string;
+      license_url: typeof METAL_SOURCE.license;
+      valid_until: string;
+      observation_id: string;
+      review_revision: string;
+    }
+  | {
+      state: "unavailable";
+      reason: MetalValuationReason;
+      price_date: null;
+      basis: null;
+      source: null;
+      attribution: null;
+      license_url: null;
+      valid_until: null;
+      observation_id: null;
+      review_revision: string | null;
+    };
 export type PendingBondCash = {
   issue_key: string;
   name: string;
@@ -57,6 +88,7 @@ export type PortfolioHolding = {
   stock_mark: StockMark | null;
   issue_key?: string;
   bond_mark?: PortfolioBondMark;
+  metal_mark?: PortfolioMetalMark;
   quantity: string;
   cost_basis: string;
   average_cost: string | null;
@@ -87,12 +119,14 @@ export type Portfolio = {
     stocks: string | null;
     crypto: string | null;
     bonds?: string | null;
+    metals?: string | null;
   };
   class_allocation_percent: {
     cash: string | null;
     stocks: string | null;
     crypto: string | null;
     bonds?: string | null;
+    metals?: string | null;
   };
   pending_bond_cash?: PendingBondCash[];
   valued_at: string;
@@ -117,6 +151,16 @@ const calendarDate = (v: unknown): v is string =>
   /^\d{4}-\d{2}-\d{2}$/.test(v) &&
   !v.startsWith("0000-") &&
   stockTimestamp(v + "T00:00:00Z");
+export function isMetalHoldingQuantity(v: unknown): v is string {
+  const quantity = stockFixed(v);
+  return (
+    typeof v === "string" &&
+    /^(?:0|[1-9]\d{0,11})(?:\.\d{1,8})?$/.test(v) &&
+    quantity !== null &&
+    quantity > 0n &&
+    quantity % (STOCK_SCALE / 1_000n) === 0n
+  );
+}
 
 // Model quotes retain the server's full Decimal precision, unlike stock marks.
 const QUOTE_PLACES = 128;
@@ -243,10 +287,52 @@ function isMark(v: unknown, catalog: boolean): v is StockMark {
   );
 }
 
+function isMetalMark(v: unknown): v is PortfolioMetalMark {
+  if (
+    !stockRecord(v) ||
+    !stockExact(
+      v,
+      "state reason price_date basis source attribution license_url valid_until observation_id review_revision",
+    )
+  )
+    return false;
+  if (v.state === "unavailable")
+    return (
+      isMetalValuationReason(v.reason) &&
+      nullable(v.review_revision, id) &&
+      v.price_date === null &&
+      v.basis === null &&
+      v.source === null &&
+      v.attribution === null &&
+      v.license_url === null &&
+      v.valid_until === null &&
+      v.observation_id === null
+    );
+  return (
+    v.state === "valued" &&
+    v.reason === null &&
+    calendarDate(v.price_date) &&
+    v.basis === "utc_daily_composite_close" &&
+    v.source === "worldspotrate" &&
+    typeof v.attribution === "string" &&
+    v.attribution.trim().length > 0 &&
+    v.attribution.length <= 512 &&
+    v.license_url === METAL_SOURCE.license &&
+    stockTimestamp(v.valid_until) &&
+    id(v.observation_id) &&
+    id(v.review_revision)
+  );
+}
+
 const HOLDING_KEYS =
   "symbol name is_active asset_class coin_id provider_asset_id stock_mark quantity cost_basis average_cost mid current_value unrealized_pl unrealized_pl_percent allocation_percent as_of age_seconds status";
 
-function isHolding(v: unknown, bondAware: boolean): v is PortfolioHolding {
+function isHolding(
+  v: unknown,
+  bondAware: boolean,
+  metalAware: boolean,
+  valuedAt: string,
+): v is PortfolioHolding {
   if (!stockRecord(v)) return false;
   const bond = bondAware && v.asset_class === "bond";
   const metal = bondAware && v.asset_class === "metal";
@@ -256,6 +342,7 @@ function isHolding(v: unknown, bondAware: boolean): v is PortfolioHolding {
   const keys =
     HOLDING_KEYS +
     (bond ? " issue_key bond_mark" : "") +
+    (metal && metalAware ? " metal_mark" : "") +
     (catalog ? " catalog_id" + (exchange ? " listing_exchange" : "") : "");
   if (
     !stockExact(v, keys) ||
@@ -308,16 +395,35 @@ function isHolding(v: unknown, bondAware: boolean): v is PortfolioHolding {
     if (mark.state === "principal_due") return !v.is_active && quoteFixed(v.mid) === QUOTE_SCALE;
     return quoteFixed(v.mid)! * 100n === quoteFixed(mark.dirty_per_100);
   }
-  if (metal)
+  if (metal) {
+    if (
+      catalog ||
+      !isMetalSymbol(v.symbol) ||
+      !isMetalHoldingQuantity(v.quantity) ||
+      v.provider_asset_id !== null ||
+      v.stock_mark !== null ||
+      v.average_cost === null
+    )
+      return false;
+    if (!metalAware) return unpriced;
+    if (!isMetalMark(v.metal_mark)) return false;
+    const mark = v.metal_mark;
+    if (mark.state === "unavailable") return unpriced;
+    const price = quoteFixed(v.mid);
     return (
-      !catalog &&
-      unpriced &&
-      ["XAU", "XAG", "XPT"].includes(v.symbol) &&
-      quantity % (STOCK_SCALE / 1_000n) === 0n &&
-      v.provider_asset_id === null &&
-      v.stock_mark === null &&
-      v.average_cost !== null
+      !unpriced &&
+      price !== null &&
+      price > 0n &&
+      stockFixed(v.mid)! % 10n === 0n &&
+      v.status === "fresh" &&
+      typeof v.as_of === "string" &&
+      v.as_of.slice(0, 10) === mark.price_date &&
+      stockInstant(valuedAt) < stockInstant(mark.valid_until) &&
+      stockFixed(v.current_value) === stockFixed(roundedMoney(quantity * price)) &&
+      v.unrealized_pl !== null &&
+      (stockFixed(v.average_cost) === 0n) === (v.unrealized_pl_percent === null)
     );
+  }
   if (v.asset_class === "crypto")
     return (
       !catalog && v.provider_asset_id === null && v.stock_mark === null && v.average_cost !== null
@@ -346,6 +452,7 @@ function isHolding(v: unknown, bondAware: boolean): v is PortfolioHolding {
 }
 
 function roundedMoney(value: bigint): string {
+  if (value < 0n) return "-" + roundedMoney(-value);
   let cents = value / SUBCENTS;
   const remainder = (value % SUBCENTS) * 2n;
   if (remainder > SUBCENTS || (remainder === SUBCENTS && cents % 2n !== 0n)) cents++;
@@ -357,20 +464,24 @@ export function knownPortfolioAmounts(
   cash: string,
   holdings: readonly PortfolioHolding[],
   pending: readonly PendingBondCash[],
+  startingCash = "0.00",
 ) {
-  let stockAndCrypto = 0n;
-  let bonds = 0n;
+  const values = { stock: 0n, crypto: 0n, bond: 0n, metal: 0n };
   for (const holding of holdings) {
     if (holding.mid === null) continue;
-    const value = stockFixed(holding.quantity)! * quoteFixed(holding.mid)!;
-    if (holding.asset_class === "bond") bonds += value;
-    else stockAndCrypto += value;
+    values[holding.asset_class] += stockFixed(holding.quantity)! * quoteFixed(holding.mid)!;
   }
   for (const item of pending)
-    if (!item.included_in_holding_value) bonds += stockFixed(item.amount)! * QUOTE_SCALE;
+    if (!item.included_in_holding_value) values.bond += stockFixed(item.amount)! * QUOTE_SCALE;
+  const raw =
+    stockFixed(cash)! * QUOTE_SCALE + values.stock + values.crypto + values.bond + values.metal;
   return {
-    known: roundedMoney(stockFixed(cash)! * QUOTE_SCALE + stockAndCrypto + bonds),
-    bonds: roundedMoney(bonds),
+    known: roundedMoney(raw),
+    totalPl: roundedMoney(raw - stockFixed(startingCash)! * QUOTE_SCALE),
+    stocks: roundedMoney(values.stock),
+    crypto: roundedMoney(values.crypto),
+    bonds: roundedMoney(values.bond),
+    metals: roundedMoney(values.metal),
   };
 }
 
@@ -382,7 +493,11 @@ export function oldestPortfolioMark(holdings: readonly PortfolioHolding[]): stri
   return oldest;
 }
 
-function consistentBondFacts(p: Portfolio, bondCount: number): boolean {
+function consistentBondFacts(
+  p: Portfolio,
+  bondCount: number,
+  amounts: ReturnType<typeof knownPortfolioAmounts>,
+): boolean {
   const holdings = p.holdings.filter((h) => h.asset_class === "bond");
   const pending = p.pending_bond_cash!;
   const byIssue = new Map(holdings.map((h) => [h.issue_key, h]));
@@ -412,7 +527,6 @@ function consistentBondFacts(p: Portfolio, bondCount: number): boolean {
   }
   if (holdings.some((h) => h.bond_mark?.state === "principal_due" && !parIssues.has(h.issue_key!)))
     return false;
-  const amounts = knownPortfolioAmounts(p.cash, p.holdings, pending);
   return (
     stockFixed(p.known_value) === stockFixed(amounts.known) &&
     (bondCount > 0 || stockFixed(p.class_values.bonds) === stockFixed(amounts.bonds))
@@ -423,7 +537,9 @@ export function isPortfolio(v: unknown): v is Portfolio {
   if (!stockRecord(v)) return false;
   const hasBondCount = Object.hasOwn(v, "unvalued_bond_count");
   const bondAware = Object.hasOwn(v, "pending_bond_cash");
-  const classKeys = "cash stocks crypto" + (bondAware ? " bonds" : "");
+  const metalAware = stockRecord(v.class_values) && Object.hasOwn(v.class_values, "metals");
+  const classKeys =
+    "cash stocks crypto" + (bondAware ? " bonds" : "") + (metalAware ? " metals" : "");
   if (
     !stockExact(
       v,
@@ -450,7 +566,8 @@ export function isPortfolio(v: unknown): v is Portfolio {
     v.fresh_seconds > v.stale_seconds ||
     !Array.isArray(v.holdings) ||
     v.holdings.length > 1000 ||
-    !v.holdings.every((h) => isHolding(h, bondAware)) ||
+    !v.holdings.every((h) => isHolding(h, bondAware, metalAware, v.valued_at as string)) ||
+    (metalAware && !bondAware) ||
     (bondAware &&
       (!Array.isArray(v.pending_bond_cash) || !v.pending_bond_cash.every(isPendingBondCash))) ||
     !stockRecord(v.class_values) ||
@@ -459,6 +576,7 @@ export function isPortfolio(v: unknown): v is Portfolio {
     !nullable(v.class_values.stocks, unsigned) ||
     !nullable(v.class_values.crypto, unsigned) ||
     (bondAware && !nullable(v.class_values.bonds, unsigned)) ||
+    (metalAware && !nullable(v.class_values.metals, unsigned)) ||
     !stockRecord(v.class_allocation_percent) ||
     !stockExact(v.class_allocation_percent, classKeys) ||
     !Object.values(v.class_allocation_percent).every((x) => nullable(x, allocation))
@@ -475,18 +593,30 @@ export function isPortfolio(v: unknown): v is Portfolio {
     stockFixed(p.class_values.cash) !== stockFixed(p.cash)
   )
     return false;
-  if (bondAware && !consistentBondFacts(p, bondCount)) return false;
+  const amounts = knownPortfolioAmounts(
+    p.cash,
+    p.holdings,
+    p.pending_bond_cash ?? [],
+    p.starting_cash,
+  );
+  if (bondAware && !consistentBondFacts(p, bondCount, amounts)) return false;
   if (p.holdings.some((h) => h.as_of !== null && stockInstant(h.as_of) > stockInstant(p.valued_at)))
     return false;
   for (const [asset, key] of [
     ["stock", "stocks"],
     ["crypto", "crypto"],
-  ] as const)
+    ["metal", "metals"],
+  ] as const) {
+    if (asset === "metal" && !metalAware) continue;
     if (
       (p.class_values[key] === null) !==
-      p.holdings.some((h) => h.asset_class === asset && h.mid === null)
+        p.holdings.some((h) => h.asset_class === asset && h.mid === null) ||
+      (metalAware &&
+        p.class_values[key] !== null &&
+        stockFixed(p.class_values[key]) !== stockFixed(amounts[key]))
     )
       return false;
+  }
   const allocations = [
     p.cash_allocation_percent,
     ...Object.values(p.class_allocation_percent),
@@ -503,7 +633,10 @@ export function isPortfolio(v: unknown): v is Portfolio {
     p.total_value === null ||
     p.total_pl === null ||
     stockFixed(p.total_value) !== stockFixed(p.known_value) ||
-    stockFixed(p.total_pl, true) !== stockFixed(p.total_value)! - stockFixed(p.starting_cash)! ||
+    stockFixed(p.total_pl, true) !==
+      (metalAware
+        ? stockFixed(amounts.totalPl, true)
+        : stockFixed(p.total_value)! - stockFixed(p.starting_cash)!) ||
     (stockFixed(p.starting_cash) === 0n) !== (p.total_pl_percent === null)
   )
     return false;
