@@ -80,7 +80,7 @@ scheduler because the source's full-history CSV grows daily.
 4. Confirmation rechecks the quote identity, age, eligibility, side, quantity and portfolio after acquiring the ledger lock. Material changes require a fresh preview and separate confirmation. Valid fills update shared cash, quantity and basis once. Invalid, zero-cent, unaffordable, oversized or unauthorized orders leave the ledger unchanged.
 5. Repeating an authorized order returns the original receipt. Changing the payload or portfolio invalidates its key. The receipt gives exact ounces, USD per ounce, source and basis, observation time, settled USD, resulting cash and ounces. Retained fill facts reproduce it after the price source changes.
 
-**Plans**: 3 of 7 complete
+**Plans**: 5 of 7 complete
 
 **Wave 1**
 
@@ -93,8 +93,8 @@ scheduler because the source's full-history CSV grows daily.
 
 **Wave 3** *(after Wave 2)*
 
-- [ ] [33-03-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-03-PLAN.md) — Preview, settle and recover exact trades in one owned USD portfolio.
-- [ ] [33-07-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-07-PLAN.md) — Verify current-schema finance fixtures and authenticated predecessor recovery fixtures.
+- [x] [33-03-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-03-PLAN.md) — Preview, settle and recover exact trades in one owned USD portfolio.
+- [x] [33-07-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-07-PLAN.md) — Verify current-schema finance fixtures and authenticated predecessor recovery fixtures.
 
 **Wave 4** *(after Plan 33-03)*
 
@@ -156,7 +156,7 @@ scheduler because the source's full-history CSV grows daily.
 | Phase | Plans Complete | Status | Completed |
 | --- | --- | --- | --- |
 | 32. Qualify precious-metal sources and prices | 2/2 | Complete    | 2026-12-10 |
-| 33. Trade precious metals in existing portfolios | 3/7 | In Progress|  |
+| 33. Trade precious metals in existing portfolios | 5/7 | In Progress|  |
 | 34. Reconcile metal holdings and History | 0/TBD | Not started | — |
 | 35. Verify recovery and production metal trading | 0/TBD | Not started | — |
 
