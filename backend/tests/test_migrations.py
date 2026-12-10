@@ -453,7 +453,7 @@ async def install_current_test_grants() -> None:
             for role in ("birja_app", "birja_scheduler"):
                 password = secrets.token_hex(32)
                 await conn.execute(text(f"ALTER ROLE {role} LOGIN PASSWORD '{password}'"))  # noqa: S608
-        if revision == "0032":
+        if revision in {"0032", "0033"}:
             migrator = create_async_engine(migrator_dsn)
             try:
                 async with migrator.begin() as conn:

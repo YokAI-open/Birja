@@ -30,6 +30,7 @@ from app.services.metal_qualification import (
     _verify_usage,
 )
 
+_METAL_SCHEMA_REVISIONS = ("0032", "0033")
 METAL_ROSTER = {"XAU": "Gold", "XAG": "Silver", "XPT": "Platinum"}
 METAL_SOURCE = "worldspotrate"
 METAL_TERMS_URL = "https://worldspotrate.com/data/"
@@ -88,11 +89,13 @@ async def _require_metal_migrator(conn: AsyncConnection) -> None:
     allowed = await conn.scalar(
         text(
             "SELECT session_user='birja_migrator' AND current_user=session_user "
-            "AND (SELECT count(*)=1 AND bool_and(version_num='0032') FROM public.alembic_version)"
-        )
+            "AND (SELECT count(*)=1 AND bool_and(version_num=ANY(:revisions)) "
+            "FROM public.alembic_version)"
+        ),
+        {"revisions": _METAL_SCHEMA_REVISIONS},
     )
     if not allowed:
-        raise ValueError("Metal enrollment requires the authenticated 0032 migrator")
+        raise ValueError("Metal enrollment requires an authenticated metal-schema migrator")
 
 
 async def enroll_metal_roster(conn: AsyncConnection) -> None:
