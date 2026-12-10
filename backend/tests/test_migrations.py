@@ -474,6 +474,7 @@ async def install_runtime_grants_for_revision(conn, revision: str) -> None:
         GRANTS_0030_SQL,
         GRANTS_0031_SQL,
         GRANTS_0032_SQL,
+        GRANTS_0033_SQL,
         PORTFOLIO_PREFLIGHT_SQL,
     )
 
@@ -488,6 +489,7 @@ async def install_runtime_grants_for_revision(conn, revision: str) -> None:
         "0030": GRANTS_0030_SQL,
         "0031": GRANTS_0031_SQL,
         "0032": GRANTS_0032_SQL,
+        "0033": GRANTS_0033_SQL,
     }[revision]
     await conn.execute(text(PORTFOLIO_PREFLIGHT_SQL[revision]))
     # The grant contract includes a dollar-quoted block.
@@ -613,13 +615,22 @@ async def test_current_fixture_installs_exact_restricted_authority(engine, migra
         assert await conn.scalar(
             text("""
             SELECT has_table_privilege('birja_app','portfolio_daily_metal_values','SELECT')
-             AND NOT has_any_column_privilege('birja_scheduler','portfolio_daily_metal_values','SELECT')
-             AND NOT has_any_column_privilege('birja_app','portfolio_daily_metal_values','INSERT,UPDATE')
-             AND NOT has_any_column_privilege('birja_scheduler','portfolio_daily_metal_values','INSERT,UPDATE')
-             AND NOT has_table_privilege('birja_app','portfolio_daily_metal_values','DELETE,TRUNCATE')
-             AND NOT has_table_privilege('birja_scheduler','portfolio_daily_metal_values','DELETE,TRUNCATE')
-             AND NOT has_any_column_privilege('birja_scheduler','portfolio_daily_values','INSERT,UPDATE')
-             AND NOT has_sequence_privilege('birja_scheduler','portfolio_daily_values_id_seq','USAGE')
+             AND NOT has_any_column_privilege(
+                'birja_scheduler','portfolio_daily_metal_values','SELECT')
+             AND NOT has_any_column_privilege(
+                'birja_app','portfolio_daily_metal_values','INSERT,UPDATE')
+             AND NOT has_any_column_privilege(
+                'birja_scheduler','portfolio_daily_metal_values','INSERT,UPDATE')
+             AND NOT has_table_privilege(
+                'birja_app','portfolio_daily_metal_values','DELETE,TRUNCATE')
+             AND NOT has_table_privilege(
+                'birja_scheduler','portfolio_daily_metal_values','DELETE,TRUNCATE')
+             AND NOT has_any_column_privilege(
+                'birja_app','portfolio_daily_values','INSERT,UPDATE')
+             AND NOT has_any_column_privilege(
+                'birja_scheduler','portfolio_daily_values','INSERT,UPDATE')
+             AND NOT has_sequence_privilege(
+                'birja_scheduler','portfolio_daily_values_id_seq','USAGE')
              AND has_column_privilege('birja_scheduler','portfolio_daily_values','utc_day','SELECT')
              AND has_function_privilege('birja_scheduler','public.append_portfolio_daily_value(
                 bigint,bigint,date,timestamptz,numeric,numeric,boolean,jsonb)','EXECUTE')

@@ -617,7 +617,7 @@ DEFAULT_ACL_0025_SQL = DEFAULT_ACL_0023_SQL
 DEFAULT_ACL_0025_SHA256 = DEFAULT_ACL_0023_SHA256
 CATALOGUE_0025_SHA256 = "64ae5dbb83bfa0fa764d667a91f09abcf023b39f3e3b032354ce1088c45135a3"
 ACL_0025_SHA256 = "a055778473726ac8321879c4c3a93d2810217a388bf70794b7ca773ada1aaf8f"
-CURRENT_PORTFOLIO_REVISION = "0032"
+CURRENT_PORTFOLIO_REVISION = "0033"
 PREFLIGHT_0025_SQL = (
     PREFLIGHT_0024_SQL.replace("version_num='0024'", "version_num='0025'")
     .replace(CATALOGUE_0024_SHA256, CATALOGUE_0025_SHA256)
@@ -714,6 +714,40 @@ PREFLIGHT_0032_SQL = (
     .replace(f"'{ACL_0031_SHA256}',", f"'{ACL_0031_SHA256}','{ACL_0032_SHA256}',")
     .replace(f"'{ACL_0031_SHA256}') AND", f"'{ACL_0031_SHA256}','{ACL_0032_SHA256}') AND")
 )
+CATALOGUE_0033_SHA256 = "96266035dd8faaf85c6dc90c7d7fa744399fd512815b88c85b3a1c688bbda66c"
+ACL_0033_SHA256 = "577f9331dcecfb0a4eea0cc1d2f522c56a5686878692eb08e03d53776c36c8e2"
+DAILY_APPEND_SIGNATURE = (
+    "public.append_portfolio_daily_value("
+    "bigint,bigint,date,timestamptz,numeric,numeric,boolean,jsonb)"
+)
+# Compare both parts of the incoming authority. A checked upgrade can carry
+# 0031 or 0032 grants through additive DDL. Fresh migrations retain the
+# restricted initial grants until ordinary bootstrap installs the final ACL.
+_CLOSURE_0032_AUTHORITY = PREFLIGHT_0032_SQL.split(f" IF ({ACL_SQL}) NOT IN", 1)[1].split(
+    " IF EXISTS(SELECT FROM public.accounts a", 1
+)[0]
+PREFLIGHT_0033_SQL = (
+    PREFLIGHT_0032_SQL.replace("version_num='0032'", "version_num='0033'")
+    .replace(CATALOGUE_0032_SHA256, CATALOGUE_0033_SHA256)
+    .replace(
+        "   (x.grantee='birja_action_operator'::regrole",
+        f"   (x.grantee='birja_scheduler'::regrole"
+        f" AND p.oid=to_regprocedure('{DAILY_APPEND_SIGNATURE}')) OR\n"
+        "   (x.grantee='birja_action_operator'::regrole",
+    )
+    .replace(
+        f" IF ({ACL_SQL}) NOT IN{_CLOSURE_0032_AUTHORITY}",
+        f"""
+ IF (({ACL_SQL}),({DEFAULT_ACL_0023_SQL})) NOT IN (
+  ('{ACL_0023_INITIAL_SHA256}','{DEFAULT_ACL_0020_BUILTIN_SHA256}'),
+  ('{ACL_0023_INITIAL_SHA256}','{DEFAULT_ACL_0023_SHA256}'),
+  ('{ACL_0031_SHA256}','{DEFAULT_ACL_0023_SHA256}'),
+  ('{ACL_0032_SHA256}','{DEFAULT_ACL_0023_SHA256}'),
+  ('{ACL_0033_SHA256}','{DEFAULT_ACL_0023_SHA256}')
+ ) THEN RAISE EXCEPTION 'unexpected closure privileges or defaults'; END IF;
+""",
+    )
+)
 PORTFOLIO_PREFLIGHT_SQL = {
     "0023": PREFLIGHT_0023_SQL,
     "0024": PREFLIGHT_0024_SQL,
@@ -725,6 +759,7 @@ PORTFOLIO_PREFLIGHT_SQL = {
     "0030": PREFLIGHT_0030_SQL,
     "0031": PREFLIGHT_0031_SQL,
     "0032": PREFLIGHT_0032_SQL,
+    "0033": PREFLIGHT_0033_SQL,
 }
 CATALOGUE_TABLES = frozenset(
     {
@@ -876,5 +911,24 @@ GRANT SELECT,INSERT ON public.metal_collection_slots TO birja_scheduler;
 GRANT UPDATE(finished_at,state,byte_count,results) ON public.metal_collection_slots
  TO birja_scheduler;
 GRANT USAGE ON SEQUENCE public.metal_observations_id_seq TO birja_scheduler;
+"""
+)
+
+METAL_DAILY_TABLES = frozenset({"portfolio_daily_metal_values"})
+METAL_DAILY_FUNCTIONS = frozenset(
+    {
+        "append_portfolio_daily_value("
+        "bigint,bigint,date,timestampwithtimezone,numeric,numeric,boolean,jsonb)"
+    }
+)
+GRANTS_0033_SQL = (
+    GRANTS_0032_SQL
+    + f"""
+REVOKE INSERT (
+ portfolio_id,user_id,utc_day,captured_at,starting_cash,total_value,valuation_complete
+) ON public.portfolio_daily_values FROM birja_scheduler;
+REVOKE USAGE ON SEQUENCE public.portfolio_daily_values_id_seq FROM birja_scheduler;
+GRANT SELECT ON public.portfolio_daily_metal_values TO birja_app;
+GRANT EXECUTE ON FUNCTION {DAILY_APPEND_SIGNATURE} TO birja_scheduler;
 """
 )
