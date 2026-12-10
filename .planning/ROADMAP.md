@@ -131,7 +131,7 @@ scheduler because the source's full-history CSV grows daily.
 2. The owner can filter metal fills in private History and see metal, side, quantity, execution time and settled USD. Existing asset history remains readable and retains its pagination after upgrade.
 3. Metal positions, cash and History remain scoped to the owning strategy. A portfolio with metal holdings can be deleted under the existing closure rules and its retained records remain frozen.
 
-**Plans**: 2 of 9 complete
+**Plans**: 5 of 9 complete
 
 **Wave 1**
 
@@ -143,9 +143,9 @@ scheduler because the source's full-history CSV grows daily.
 
 **Wave 3** *(after Wave 2)*
 
-- [ ] [34-02-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-02-PLAN.md) — Reconcile current holdings and totals from permitted metal prices in owned portfolios.
-- [ ] [34-04-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-04-PLAN.md) — Add original metal fills to mixed private History with compatible pagination.
-- [ ] [34-08-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-08-PLAN.md) — Carry the exact successor through existing financial fixtures and startup diagnostics.
+- [x] [34-02-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-02-PLAN.md) — Reconcile current holdings and totals from permitted metal prices in owned portfolios.
+- [x] [34-04-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-04-PLAN.md) — Add original metal fills to mixed private History with compatible pagination.
+- [x] [34-08-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-08-PLAN.md) — Carry the exact successor through existing financial fixtures and startup diagnostics.
 
 **Wave 4** *(after the valuation and History plans in Wave 3)*
 
@@ -195,7 +195,7 @@ scheduler because the source's full-history CSV grows daily.
 | --- | --- | --- | --- |
 | 32. Qualify precious-metal sources and prices | 2/2 | Complete    | 2026-12-10 |
 | 33. Trade precious metals in existing portfolios | 7/7 | Complete    | 2026-12-10 |
-| 34. Reconcile metal holdings and History | 2/9 | In Progress|  |
+| 34. Reconcile metal holdings and History | 5/9 | In Progress|  |
 | 35. Verify recovery and production metal trading | 0/TBD | Not started | — |
 
 All 17 v1.8 requirements map once. Phases 33 and 34 use `frontend-design` for
