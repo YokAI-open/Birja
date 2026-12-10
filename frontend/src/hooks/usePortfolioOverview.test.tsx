@@ -9,6 +9,7 @@ import { usePortfolio } from "./usePortfolio";
 import { usePortfolioTarget } from "./usePortfolioTarget";
 import { broadcastMetadataChange } from "@/lib/portfolioMetadataEvents";
 import { usePortfolioDeletion } from "./usePortfolioDeletion";
+import type { Portfolio, PortfolioHolding } from "@/api/portfolio";
 
 const alice = "alice@example.test",
   bob = "bob@example.test";
@@ -18,6 +19,102 @@ function row(id = "1", stock = false) {
   const { portfolio_id: _id, ...body } = stock ? mixedPortfolio() : cashPortfolio();
   void _id;
   return { ...body, id, name: "Strategy " + id, description: "Book " + id };
+}
+function metalBook(portfolio_id = "1"): Portfolio {
+  const portfolio = cashPortfolio();
+  const holding: PortfolioHolding = {
+    symbol: "XAG",
+    name: "Silver",
+    coin_id: "99",
+    is_active: true,
+    asset_class: "metal",
+    quantity: "0.00100000",
+    cost_basis: "0.05",
+    average_cost: "50.00000000",
+    mid: "50.00000000",
+    current_value: "0.05",
+    unrealized_pl: "0.00",
+    unrealized_pl_percent: "0.00",
+    allocation_percent: "0.00",
+    age_seconds: 54010,
+    as_of: "2026-11-10T00:00:00Z",
+    status: "fresh",
+    provider_asset_id: null,
+    stock_mark: null,
+    metal_mark: {
+      state: "valued",
+      reason: null,
+      price_date: "2026-11-10",
+      basis: "utc_daily_composite_close",
+      source: "worldspotrate",
+      attribution: "WorldSpotRate",
+      license_url: "https://creativecommons.org/licenses/by/4.0/",
+      valid_until: "2026-11-10T15:00:12Z",
+      observation_id: "9007199254740993",
+      review_revision: "9007199254740992",
+    },
+  };
+  return {
+    ...portfolio,
+    portfolio_id,
+    name: "Strategy " + portfolio_id,
+    known_value: "10000.05",
+    total_value: "10000.05",
+    total_pl: "0.05",
+    class_values: { ...portfolio.class_values, bonds: "0.00", metals: "0.05" },
+    class_allocation_percent: {
+      ...portfolio.class_allocation_percent,
+      bonds: "0.00",
+      metals: "0.00",
+    },
+    pending_bond_cash: [],
+    prices_as_of: holding.as_of,
+    holdings: [holding],
+  };
+}
+function overviewRow({ portfolio_id, ...portfolio }: Portfolio) {
+  return { ...portfolio, id: portfolio_id, description: "" };
+}
+function withdrawnMetal(p: Portfolio): Portfolio {
+  const holding = p.holdings[0];
+  return {
+    ...p,
+    valuation_complete: false,
+    known_value: p.cash,
+    total_value: null,
+    total_pl: null,
+    total_pl_percent: null,
+    cash_allocation_percent: null,
+    unvalued_holding_count: 1,
+    prices_as_of: null,
+    class_values: { ...p.class_values, metals: null },
+    class_allocation_percent: { cash: null, stocks: null, crypto: null, bonds: null, metals: null },
+    holdings: [
+      {
+        ...holding,
+        mid: null,
+        current_value: null,
+        unrealized_pl: null,
+        unrealized_pl_percent: null,
+        allocation_percent: null,
+        age_seconds: null,
+        as_of: null,
+        status: "unpriced",
+        metal_mark: {
+          state: "unavailable",
+          reason: "review_unavailable",
+          price_date: null,
+          basis: null,
+          source: null,
+          attribution: null,
+          license_url: null,
+          valid_until: null,
+          observation_id: null,
+          review_revision: "9007199254740993",
+        },
+      },
+    ],
+  };
 }
 function deferred() {
   let resolve!: (value: Response) => void;
@@ -43,8 +140,145 @@ afterEach(() => {
   clients.splice(0).forEach((client) => client.clear());
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
   sessionStorage.clear();
 });
+
+it("expires a cached overview metal at its exclusive deadline without another poll", async () => {
+  const { wrapper } = setup();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  let now = 0;
+  vi.mocked(performance.now).mockImplementation(() => now);
+  const p = metalBook();
+  const mark = p.holdings[0].metal_mark!;
+  if (mark.state === "valued") mark.valid_until = "2026-11-10T15:00:10.125Z";
+  const fetch = vi.fn(() => Promise.resolve(json([overviewRow(p)])));
+  vi.stubGlobal("fetch", fetch);
+  const hook = renderHook(usePortfolioOverview, { wrapper });
+  await act(async () => {
+    for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(hook.result.current.data?.[0].total_value).toBe("10000.05");
+  now = 124;
+  await act(async () => vi.advanceTimersByTimeAsync(124));
+  expect(hook.result.current.data?.[0].total_value).toBe("10000.05");
+  now = 125;
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(hook.result.current.data?.[0]).toMatchObject({
+    known_value: "10000.00",
+    total_value: null,
+    prices_as_of: null,
+    holdings: [
+      { quantity: "0.00100000", cost_basis: "0.05", metal_mark: { reason: "price_expired" } },
+    ],
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it.each(["detail", "overview"] as const)(
+  "shares %s metal withdrawal with the other view and fences its outstanding response",
+  async (source) => {
+    const { wrapper } = setup();
+    const p = metalBook();
+    const sibling = metalBook("2");
+    const withdrawalTime = "2026-11-10T15:00:10.000002Z";
+    const olderTime = "2026-11-10T15:00:10.000001Z";
+    const originalOverview = {
+      ...p,
+      cash: "10001.00",
+      known_value: "10001.05",
+      total_value: "10001.05",
+      total_pl: "1.05",
+      class_values: { ...p.class_values, cash: "10001.00" },
+    };
+    let detail = p;
+    let overview = [overviewRow(originalOverview), overviewRow(sibling)];
+    const late = deferred();
+    const other = source === "detail" ? "overview" : "detail";
+    let wait = false;
+    let waiting = false;
+    const fetch = vi.fn((input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path.endsWith("/portfolios"))
+        return Promise.resolve(
+          json([
+            { id: "1", name: p.name },
+            { id: "2", name: sibling.name },
+          ]),
+        );
+      const view = path.endsWith("/overview") ? "overview" : "detail";
+      if (wait && view === other) {
+        waiting = true;
+        return late.promise;
+      }
+      return Promise.resolve(json(view === "detail" ? detail : overview));
+    });
+    vi.stubGlobal("fetch", fetch);
+    const hook = renderHook(
+      () => {
+        const target = usePortfolioTarget("1");
+        return { detail: usePortfolio(target.target), overview: usePortfolioOverview() };
+      },
+      { wrapper },
+    );
+    await waitFor(() => {
+      expect(hook.result.current.detail.data?.total_value).toBe("10000.05");
+      expect(hook.result.current.overview.data?.[0].total_value).toBe("10001.05");
+    });
+    wait = true;
+    act(() => {
+      void hook.result.current[other].refetch();
+    });
+    await waitFor(() => expect(waiting).toBe(true));
+    if (source === "detail") detail = withdrawnMetal({ ...p, valued_at: withdrawalTime });
+    else
+      overview = [
+        overviewRow(withdrawnMetal({ ...originalOverview, valued_at: withdrawalTime })),
+        overviewRow({ ...sibling, valued_at: withdrawalTime }),
+      ];
+    await act(async () => {
+      await hook.result.current[source].refetch();
+    });
+    expect(hook.result.current.detail.data).toMatchObject({
+      cash: "10000.00",
+      total_value: null,
+      holdings: [{ current_value: null }],
+    });
+    expect(hook.result.current.overview.data?.[0]).toMatchObject({
+      cash: "10001.00",
+      total_value: null,
+      holdings: [{ current_value: null }],
+    });
+    expect(hook.result.current.overview.data?.[1].total_value).toBe("10000.05");
+    await act(async () =>
+      late.resolve(
+        json(
+          other === "detail"
+            ? { ...p, valued_at: olderTime }
+            : [
+                overviewRow({ ...originalOverview, valued_at: olderTime }),
+                overviewRow({ ...sibling, valued_at: olderTime }),
+              ],
+        ),
+      ),
+    );
+    await waitFor(() => expect(hook.result.current[other].isFetching).toBe(false));
+    expect(hook.result.current.detail.data?.known_value).toBe("10000.00");
+    expect(hook.result.current.overview.data?.[0].known_value).toBe("10001.00");
+    expect(hook.result.current.overview.data?.[1].known_value).toBe("10000.05");
+
+    // A conflicting valued response at the withdrawal instant stays fenced.
+    wait = false;
+    detail = { ...p, valued_at: withdrawalTime };
+    const conflictingMark = detail.holdings[0].metal_mark!;
+    if (conflictingMark.state === "valued") conflictingMark.review_revision = "9007199254740993";
+    await act(async () => {
+      await hook.result.current.detail.refetch();
+    });
+    expect(hook.result.current.detail.data?.holdings[0].current_value).toBeNull();
+    expect(hook.result.current.overview.data?.[0].holdings[0].current_value).toBeNull();
+  },
+);
 it("omits only the original unknown deletion despite repeated active server rows and failed refresh", async () => {
   document.cookie = "bj_csrf=test; path=/";
   const { client, wrapper } = setup();
