@@ -238,16 +238,19 @@ it("reads exact licensed metal facts, including a zero-cent value and zero basis
   }
   for (const change of [
     { metal_mark: undefined },
+    { is_active: false },
     { quantity: "0.00099999" },
     { mid: "0.00000000" },
     { current_value: null },
     { current_value: "0.01" },
+    { unrealized_pl: "0.01" },
     { unrealized_pl_percent: "0.00" },
   ]) {
     expect(isPortfolio({ ...complete, holdings: [{ ...complete.holdings[0], ...change }] })).toBe(
       false,
     );
   }
+  expect(isPortfolio({ ...complete, holdings: [metal, { ...metal, coin_id: "999" }] })).toBe(false);
   const unavailable = {
     ...complete,
     total_value: null,

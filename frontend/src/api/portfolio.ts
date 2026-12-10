@@ -410,18 +410,22 @@ function isHolding(
     const mark = v.metal_mark;
     if (mark.state === "unavailable") return unpriced;
     const price = quoteFixed(v.mid);
+    const basis = stockFixed(v.cost_basis)!;
     return (
       !unpriced &&
+      v.is_active === true &&
       price !== null &&
       price > 0n &&
       stockFixed(v.mid)! % 10n === 0n &&
+      basis % STOCK_SUBCENTS === 0n &&
       v.status === "fresh" &&
       typeof v.as_of === "string" &&
       v.as_of.slice(0, 10) === mark.price_date &&
       stockInstant(valuedAt) < stockInstant(mark.valid_until) &&
       stockFixed(v.current_value) === stockFixed(roundedMoney(quantity * price)) &&
-      v.unrealized_pl !== null &&
-      (stockFixed(v.average_cost) === 0n) === (v.unrealized_pl_percent === null)
+      stockFixed(v.unrealized_pl, true) ===
+        stockFixed(roundedMoney(quantity * price - basis * QUOTE_SCALE), true) &&
+      (basis === 0n) === (v.unrealized_pl_percent === null)
     );
   }
   if (v.asset_class === "crypto")
@@ -584,10 +588,12 @@ export function isPortfolio(v: unknown): v is Portfolio {
     return false;
   const p = v as unknown as Portfolio;
   const bondCount = p.unvalued_bond_count ?? 0;
+  const metalHoldings = metalAware ? p.holdings.filter((h) => h.asset_class === "metal") : [];
   const unvalued =
     p.holdings.filter((h) => h.mid === null && h.asset_class !== "bond").length + bondCount;
   if (
     new Set(p.holdings.map((h) => h.coin_id)).size !== p.holdings.length ||
+    new Set(metalHoldings.map((h) => h.symbol)).size !== metalHoldings.length ||
     unvalued !== p.unvalued_holding_count ||
     p.valuation_complete !== (unvalued === 0) ||
     stockFixed(p.class_values.cash) !== stockFixed(p.cash)
