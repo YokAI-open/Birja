@@ -16,6 +16,17 @@ import {
   formatBondDate,
   formatBondFace,
 } from "@/api/bonds";
+import {
+  fetchMetalMarket,
+  fetchMetals,
+  formatMetalDate,
+  formatMetalPrice,
+  METAL_SOURCE,
+  metalDeadline,
+  metalStateMessage,
+  metalTradeRoute,
+  type MetalSymbol,
+} from "@/api/metals";
 import type { HistoryInstrument, HistoryRange } from "@/api/marketHistory";
 import type { StockCatalogItem } from "@/api/stockCatalog";
 import type { StockItem } from "@/api/stocks";
@@ -389,6 +400,226 @@ function BondMarkets({
   );
 }
 
+function MetalMarkets({
+  selection,
+  onSelection,
+  portfolioId,
+  portfolioBlock,
+}: {
+  selection: MetalSymbol | undefined;
+  onSelection: (symbol: MetalSymbol) => void;
+  portfolioId?: string;
+  portfolioBlock?: "pending" | "unavailable";
+}) {
+  const client = useQueryClient();
+  const { email, epoch } = eventHistorySession(client);
+  const [expiredCutoff, setExpiredCutoff] = useState<string | null>(null);
+  const selectedRow = useRef<HTMLButtonElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const list = useQuery({
+    queryKey: ["metals", email, epoch, "list"],
+    queryFn: ({ signal }) => fetchMetals(signal),
+    enabled: email !== null,
+    retry: false,
+    gcTime: 0,
+    refetchInterval: 30_000,
+  });
+  const items = !list.isError ? list.data : undefined;
+  const selected = items?.find((item) => item.symbol === selection) ?? items?.[0];
+  const symbol = selected?.symbol;
+  const detail = useQuery({
+    queryKey: ["metals", email, epoch, "detail", symbol],
+    queryFn: async ({ signal }) => {
+      const started = performance.now();
+      const market = await fetchMetalMarket(symbol!, signal);
+      const deadline = metalDeadline(market, started);
+      return {
+        market,
+        deadline,
+        expiredOnArrival: deadline !== null && performance.now() >= deadline,
+      };
+    },
+    enabled: email !== null && symbol !== undefined,
+    retry: false,
+    gcTime: 0,
+    refetchInterval: 30_000,
+  });
+  const timed = !detail.isError ? detail.data : undefined;
+  const market = timed?.market;
+  const deadline = timed?.deadline ?? null;
+  const cutoff = market?.valid_until ? `${market.symbol}/${market.valid_until}` : null;
+  const expired = timed?.expiredOnArrival === true || (cutoff !== null && cutoff === expiredCutoff);
+  const { refetch: refetchDetail } = detail;
+  useEffect(() => {
+    if (deadline === null || cutoff === null || cutoff === expiredCutoff) return;
+    const timer = window.setTimeout(
+      () => {
+        setExpiredCutoff(cutoff);
+        void refetchDetail({ cancelRefetch: false });
+      },
+      Math.max(0, Math.ceil(deadline - performance.now())),
+    );
+    return () => window.clearTimeout(timer);
+  }, [cutoff, deadline, expiredCutoff, refetchDetail]);
+  const executable = market?.mark != null && deadline !== null && !expired;
+  const reason = market && metalStateMessage(market.state, executable);
+  const hasVisiblePrice = Boolean(market?.mark || items?.some((item) => item.mark));
+
+  function select(symbol: MetalSymbol) {
+    onSelection(symbol);
+    if (window.matchMedia?.("(width < 48rem)").matches) {
+      requestAnimationFrame(() => heading.current?.focus());
+    }
+  }
+
+  return (
+    <>
+      <div className="market-workspace">
+        <section aria-label="Find a metal" className="min-w-0">
+          {list.isError ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <p role="status">Couldn’t load metals.</p>
+              <button
+                type="button"
+                className="min-h-11 underline"
+                onClick={() => void list.refetch()}
+              >
+                Try again
+              </button>
+            </div>
+          ) : !items ? (
+            <div className="metal-market-skeleton" aria-busy="true">
+              <span role="status" className="sr-only">
+                Loading metals…
+              </span>
+              <span />
+              <span />
+              <span />
+            </div>
+          ) : (
+            <ul aria-label="Metals" className="market-list">
+              {items.map((item) => {
+                const active = selected?.symbol === item.symbol;
+                const mark = active && market ? market.mark : item.mark;
+                return (
+                  <li key={item.symbol}>
+                    <button
+                      type="button"
+                      ref={active ? selectedRow : undefined}
+                      aria-current={active ? true : undefined}
+                      aria-label={`${item.name} ${item.symbol}${mark ? ` ${formatMetalPrice(mark.price)}` : ""}`}
+                      className="market-row metal-market-columns"
+                      onClick={() => select(item.symbol)}
+                    >
+                      <span className="market-row-identity">
+                        <AssetStamp symbol={item.symbol} crypto={false} />
+                        <span className="min-w-0 text-left">
+                          <span className="block font-semibold">{item.name}</span>
+                          <span className="block text-sm text-muted-foreground">{item.symbol}</span>
+                        </span>
+                      </span>
+                      <span className="market-row-price">
+                        {mark ? formatMetalPrice(mark.price) : "—"}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+        {selected && (
+          <section className="market-detail" aria-labelledby="market-metal">
+            <button
+              type="button"
+              className="mb-3 min-h-11 underline md:hidden"
+              onClick={() => selectedRow.current?.focus()}
+            >
+              Back to results
+            </button>
+            <h2
+              id="market-metal"
+              ref={heading}
+              tabIndex={-1}
+              className="scroll-mt-4 text-2xl leading-tight font-semibold tracking-tight"
+            >
+              {selected.name}
+            </h2>
+            {detail.isError ? (
+              <div className="mt-4 flex flex-wrap items-center gap-3">
+                <p role="status">Couldn’t load this metal.</p>
+                <button
+                  type="button"
+                  className="min-h-11 underline"
+                  onClick={() => void refetchDetail()}
+                >
+                  Try again
+                </button>
+              </div>
+            ) : !market ? (
+              <p role="status" className="mt-4">
+                Loading metal details…
+              </p>
+            ) : (
+              <>
+                {market.mark && (
+                  <div className="metal-market-price mt-4 border-y border-border py-4">
+                    <p className="text-3xl font-semibold tabular-nums wrap-anywhere">
+                      {formatMetalPrice(market.mark.price)}
+                    </p>
+                    <p className="text-sm text-muted-foreground">per troy ounce</p>
+                    <p className="mt-2 text-sm text-muted-foreground">
+                      Daily reference ·{" "}
+                      <time dateTime={market.mark.price_date}>
+                        {formatMetalDate(market.mark.price_date)}
+                      </time>
+                    </p>
+                  </div>
+                )}
+                {reason && (
+                  <p role="status" className="mt-4 text-sm text-muted-foreground">
+                    {reason}
+                  </p>
+                )}
+                {executable && (
+                  <div className="market-action-row">
+                    {portfolioBlock === "pending" ? (
+                      <p role="status" className="text-muted-foreground">
+                        Checking your trading portfolio…
+                      </p>
+                    ) : !portfolioId || portfolioBlock === "unavailable" ? (
+                      <Link
+                        className="inline-flex min-h-11 items-center underline"
+                        to="/portfolios"
+                      >
+                        Choose an available portfolio
+                      </Link>
+                    ) : (
+                      <Link
+                        className="market-action inline-flex min-h-11 items-center justify-center rounded-pill px-5 py-2 font-semibold"
+                        aria-label={`Trade ${market.name}`}
+                        to={metalTradeRoute(portfolioId, market.symbol)}
+                      >
+                        Trade
+                      </Link>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+        )}
+      </div>
+      {hasVisiblePrice && (
+        <p className="market-source-credit text-sm text-muted-foreground">
+          Daily composite close by <a href={METAL_SOURCE.data}>WorldSpotRate</a> ·{" "}
+          <a href={METAL_SOURCE.license}>CC BY 4.0</a>
+        </p>
+      )}
+    </>
+  );
+}
+
 export default function MarketsPage({
   portfolioId,
   onSelectPortfolio,
@@ -399,7 +630,8 @@ export default function MarketsPage({
   portfolioBlock?: "pending" | "unavailable";
 }) {
   const [market, setMarket] = useState<Market>("stock");
-  const [bondMarket, setBondMarket] = useState(false);
+  const [extraMarket, setExtraMarket] = useState<"bond" | "metal" | null>(null);
+  const [metalSelection, setMetalSelection] = useState<MetalSymbol>();
   const [bondSearch, setBondSearch] = useState("");
   const [bondSelection, setBondSelection] = useState<string>();
   const [search, setSearch] = useState("");
@@ -582,7 +814,7 @@ export default function MarketsPage({
     !marketClosed && (stockRestriction === "Market open" || quoteView?.session.state === "open");
 
   function selectMarket(next: Market) {
-    setBondMarket(false);
+    setExtraMarket(null);
     if (next === market) return;
     setMarket(next);
     setSearch("");
@@ -609,7 +841,7 @@ export default function MarketsPage({
         <div role="group" aria-label="Asset class" className="flex flex-wrap gap-x-6">
           <button
             type="button"
-            aria-pressed={!bondMarket && stockMarket}
+            aria-pressed={extraMarket === null && stockMarket}
             className="market-tab"
             onClick={() => selectMarket("stock")}
           >
@@ -617,7 +849,7 @@ export default function MarketsPage({
           </button>
           <button
             type="button"
-            aria-pressed={!bondMarket && !stockMarket}
+            aria-pressed={extraMarket === null && !stockMarket}
             className="market-tab"
             onClick={() => selectMarket("crypto")}
           >
@@ -625,11 +857,19 @@ export default function MarketsPage({
           </button>
           <button
             type="button"
-            aria-pressed={bondMarket}
+            aria-pressed={extraMarket === "bond"}
             className="market-tab"
-            onClick={() => setBondMarket(true)}
+            onClick={() => setExtraMarket("bond")}
           >
             Bonds
+          </button>
+          <button
+            type="button"
+            aria-pressed={extraMarket === "metal"}
+            className="market-tab"
+            onClick={() => setExtraMarket("metal")}
+          >
+            Metals
           </button>
         </div>
         {onSelectPortfolio && (
@@ -638,7 +878,7 @@ export default function MarketsPage({
       </div>
     </>
   );
-  if (bondMarket)
+  if (extraMarket === "bond")
     return (
       <div className="markets">
         {header}
@@ -650,6 +890,19 @@ export default function MarketsPage({
           portfolioId={portfolioId}
           portfolioBlock={portfolioBlock}
           now={now}
+        />
+      </div>
+    );
+
+  if (extraMarket === "metal")
+    return (
+      <div className="markets">
+        {header}
+        <MetalMarkets
+          selection={metalSelection}
+          onSelection={setMetalSelection}
+          portfolioId={portfolioId}
+          portfolioBlock={portfolioBlock}
         />
       </div>
     );

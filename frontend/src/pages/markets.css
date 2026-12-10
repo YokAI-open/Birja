@@ -349,3 +349,32 @@
 .bond-market-terms dd {
   overflow-wrap: anywhere;
 }
+
+.metal-market-columns {
+  grid-template-columns: minmax(0, 1fr) minmax(5rem, 34%);
+}
+
+.metal-market-skeleton {
+  display: grid;
+  min-height: 10.5rem;
+  align-content: center;
+  gap: 1.625rem;
+  border-block: 1px solid var(--border);
+  padding-inline: 1rem;
+}
+
+.metal-market-skeleton > span:not(.sr-only) {
+  width: 65%;
+  height: 1rem;
+  border-radius: var(--radius-control);
+  background: var(--accent);
+}
+
+.market-source-credit {
+  margin-top: 0.75rem;
+}
+
+.market-source-credit a {
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+}
