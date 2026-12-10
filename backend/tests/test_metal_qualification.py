@@ -686,7 +686,13 @@ def _collection_review(
 def _raw_metals(at: datetime) -> dict[str, Any]:
     return {
         "prices": {
-            symbol: {"bid": 31, "ask": 33, "symbol": symbol, "updatedAt": at.isoformat()}
+            symbol: {
+                "bid": 31,
+                "ask": 33,
+                "symbol": symbol,
+                "updatedAt": at.isoformat(),
+                "provider": "example",
+            }
             for symbol in ("XAU", "XAG", "XPT")
         }
     }
@@ -707,6 +713,8 @@ async def test_collection_exact_route_idempotency_and_selective_retention(tmp_pa
     attempt = receipt["attempts"][0]
     assert attempt["http_status"] == 200 and len(attempt["sha256"]) == 64
     assert attempt["metals"]["XAU"]["refusal"] == "receipt_retention_unreviewed"
+    assert attempt["metals"]["XAU"]["upstream_reference"] == "example"
+    assert "observed_at" not in attempt["metals"]["XAU"]
     assert "bid" not in json.dumps(receipt) and "ask" not in json.dumps(receipt)
     assert json.loads((tmp_path / "rounds" / "first.json").read_bytes()) == receipt
     with pytest.raises(qualification.EvidenceError, match="round_already_reserved"):
