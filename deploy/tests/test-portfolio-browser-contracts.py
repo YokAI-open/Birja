@@ -51,7 +51,8 @@ class BrowserContracts(unittest.TestCase):
                         key, value = line.strip().split(': ', 1)
                         services[name][key] = [] if value == '!reset []' else json.loads(value)
                 for service in services.values():
-                    service.setdefault('environment', {}).update(ENV='dev', EMAIL_BACKEND='console', STOCK_DATA_ENABLED='false', PRICE_SOURCE='fake', STOCK_ACTIONS_ENABLED='false')
+                    service.setdefault('environment', {}).update(ENV='dev', EMAIL_BACKEND='console', STOCK_DATA_ENABLED='false', PRICE_SOURCE='fake', STOCK_ACTIONS_ENABLED='false', METAL_COLLECTION_ENABLED=
+                        service.get('environment', {}).get('METAL_COLLECTION_ENABLED', 'false'))
                 services['scheduler']['command'] = ["python", "-m", "app.tasks.scheduler"]
                 services['frontend']['ports'] = [{'host_ip': '127.0.0.1'}]
                 if mutation == 'mount': services['postgres']['volumes'] = ['/srv/birja:/data']
@@ -62,9 +63,15 @@ class BrowserContracts(unittest.TestCase):
                 if mutation == 'project': services['backend']['environment']['COMPOSE_PROJECT_NAME'] = 'another-project'
                 if mutation == 'scheduler': services['scheduler']['environment']['DATABASE_URL'] = 'unused'
                 if mutation == 'compiled': services['frontend']['command'] = ['vite']
+                if mutation == 'metal-network': services['scheduler']['environment']['METAL_COLLECTION_ENABLED'] = 'true'
                 output = json.dumps({'name': runner.PROJECT, 'services': services})
+            if 'metal-prepare' in argv:
+                output = json.dumps({'revision': '0032', 'publisher': 'birja_migrator',
+                                     'app': 'birja_app', 'scheduler': 'birja_scheduler'})
+            if '/e2e/metal-price-fixture.py' in argv:
+                output = json.dumps({'accepted': 3, 'attempts': 1, 'role': 'birja_scheduler'})
             if 'bond-publish' in argv:
-                revision = '0030' if mutation == 'revision' else '0031'
+                revision = '0031' if mutation == 'revision' else '0032'
                 output = json.dumps({'revision': revision, 'publisher': 'birja_migrator'})
             if argv[-3:] == ['ps', '-q', 'backend']:
                 output = 'a' * 64
@@ -111,7 +118,7 @@ class BrowserContracts(unittest.TestCase):
         expected = ('auth', 'csp', 'health', 'markets', 'trade', 'stocks',
                     'stock-trades', 'stock-catalog', 'stock-actions', 'dividends-history',
                     'portfolio-history', 'portfolio-ownership', 'portfolio-strategies',
-                    'portfolio-deletion', 'bond-trades', 'bond-payments')
+                    'portfolio-deletion', 'bond-trades', 'bond-payments', 'metal-trades')
         self.assertEqual(runner.browser_specs('all'),
                          ['e2e/' + name + '.spec.ts' for name in expected])
         with self.assertRaises(ValueError):
@@ -136,6 +143,18 @@ class BrowserContracts(unittest.TestCase):
         bootstrap = next(call for call in calls if any(arg.endswith('test-dev-bootstrap.py') for arg in call))
         self.assertEqual(bootstrap[-2:], ['--image', 'sha256:' + 'b' * 64])
         self.assertLess(calls.index(bootstrap), calls.index(browser))
+
+    def test_metals_only_uses_compiled_app_and_controlled_scheduler(self):
+        calls = self.command(suite='metals')
+        browser = next(call for call in calls if call[0].endswith('/playwright'))
+        self.assertEqual([arg for arg in browser if arg.endswith('.spec.ts')],
+                         ['e2e/metal-trades.spec.ts'])
+        enrolled = next(i for i, call in enumerate(calls) if 'metal-prepare' in call)
+        initial = next(i for i, call in enumerate(calls) if '/e2e/metal-price-fixture.py' in call)
+        self.assertLess(enrolled, initial)
+        self.assertLess(initial, calls.index(browser))
+        refused = self.command(suite='metals', mutation='metal-network')
+        self.assertFalse(any('build' in call for call in refused))
 
     def test_bond_runner_rejects_noncompiled_frontend_and_unrestricted_scheduler(self):
         for mutation in ('scheduler', 'compiled', 'revision'):
