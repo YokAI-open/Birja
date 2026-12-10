@@ -682,7 +682,7 @@ async def browser_main(
         )
         state = Path(f"/tmp/birja-phase10-dividend-{uid}.json")
         cid = await owner.fetchval("SELECT id FROM coins WHERE symbol=$1", symbol)
-        # Use the dev bootstrap's exact 0032 authority and a restricted login.
+        # Use the dev bootstrap's exact 0033 authority and a restricted login.
         assert not await owner.fetchval(
             "SELECT has_column_privilege('birja_scheduler','accounts','cash','UPDATE')"
         )

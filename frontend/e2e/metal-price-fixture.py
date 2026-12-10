@@ -18,11 +18,29 @@ sys.path.insert(0, "/app")
 ARCHIVE = Path("/phase32-metal-inputs.json")
 ARCHIVE_SHA256 = "e84f4c438b2e5aa5fbb140ff8062d4bce06be929a135198c6c0efe108dc72e70"
 CLOCK_FILE = Path("/tmp/birja-e2e-metal-clock")
+PORTFOLIO_CLOCK_FILE = Path("/tmp/birja-e2e-metal-portfolio-clock")
 # The stored close is from Dec 9. Move only the sandbox collection clock to
 # the following day's eligible slot. The archived publisher capture is intact.
 INITIAL = datetime(2026, 12, 10, 0, 16, tzinfo=UTC)
 PENDING = datetime(2026, 12, 11, 0, 16, tzinfo=UTC)
 EXPIRED = datetime(2026, 12, 12, 4, tzinfo=UTC)
+PORTFOLIO_COMPLETE = datetime(2026, 12, 12, 0, 16, tzinfo=UTC)
+PORTFOLIO_PARTIAL = datetime(2026, 12, 13, 0, 16, tzinfo=UTC)
+PORTFOLIO_CAPTURE = PORTFOLIO_COMPLETE.replace(hour=22, minute=30)
+PORTFOLIO_NEAR_EXPIRY = PORTFOLIO_PARTIAL.replace(hour=3, minute=59, second=52)
+PORTFOLIO_AFTER_EXPIRY = PORTFOLIO_NEAR_EXPIRY.replace(hour=22, minute=30, second=0)
+PORTFOLIO_CLOCKS = {
+    "initial": INITIAL,
+    "complete": PORTFOLIO_COMPLETE,
+    "near-expiry": PORTFOLIO_NEAR_EXPIRY,
+    "after-expiry": PORTFOLIO_AFTER_EXPIRY,
+}
+COLLECTION_CLOCKS = {
+    "initial": INITIAL,
+    "advanced": PENDING,
+    "portfolio": PORTFOLIO_COMPLETE,
+    "portfolio-partial": PORTFOLIO_PARTIAL,
+}
 
 
 def checked_url(name, user):
@@ -54,12 +72,13 @@ def archive_rows():
 
 def clock():
     state = CLOCK_FILE.read_text() if CLOCK_FILE.exists() else "initial"
-    return {"initial": INITIAL, "pending": PENDING, "expired": EXPIRED}[state]
+    return {"initial": INITIAL, "pending": PENDING - timedelta(seconds=1),
+            "advanced": PENDING, "expired": EXPIRED}[state]
 
 
 def set_clock(state):
     checked_url("DATABASE_URL", "birja")
-    if state not in {"initial", "pending", "expired"}:
+    if state not in {"initial", "pending", "advanced", "expired"}:
         raise ValueError("Invalid isolated metal clock")
     pending = CLOCK_FILE.with_suffix(".pending")
     pending.write_text(state)
@@ -134,10 +153,11 @@ async def prepare(enrolled_migrator):
 
 
 def capture_metal_requests(app):
-    """Use a restricted session only for the metal endpoints in the shared fixture."""
+    """Use the restricted app role for metal endpoints and the selected scenario."""
     import re
 
     from fastapi import Request
+    from app.api.v2 import portfolios
     from app.core.deps import get_db
     from app.services import metal_markets
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -146,6 +166,25 @@ def capture_metal_requests(app):
     app_url = checked_url("BIRJA_E2E_METAL_APP_URL", "birja_app")
     metal_markets.metal_clock = clock
     previous = app.router.lifespan_context
+    original_detail = portfolios.get_portfolio
+    original_daily = portfolios.read_portfolio_daily_history
+
+    def case():
+        return json.loads(PORTFOLIO_CLOCK_FILE.read_text()) if PORTFOLIO_CLOCK_FILE.exists() else {}
+
+    async def detail(db, *, portfolio, settings):
+        selected = case()
+        now = PORTFOLIO_CLOCKS[selected["state"]] if portfolio.portfolio_id == selected.get("root") else None
+        return await original_detail(db, portfolio=portfolio, settings=settings, now=now)
+
+    async def daily(db, *, owner_id):
+        selected = case()
+        if owner_id == selected.get("owner"):
+            return await original_daily(db, owner_id=owner_id, clock=lambda: PORTFOLIO_CLOCKS[selected["state"]])
+        return await original_daily(db, owner_id=owner_id)
+
+    portfolios.get_portfolio = detail
+    portfolios.read_portfolio_daily_history = daily
 
     @asynccontextmanager
     async def lifespan(application):
@@ -158,7 +197,13 @@ def capture_metal_requests(app):
                 await engine.dispose()
 
     async def isolated_db(request: Request):
-        if re.fullmatch(r"/api/v2/(?:metals(?:/[A-Z]{3})?|portfolios/\d+/metals/.+)", request.url.path):
+        path = request.url.path
+        root = case().get("root")
+        root_routes = (f"/api/v2/portfolios/{root}", f"/api/v2/portfolios/{root}/event-history")
+        if (
+            re.fullmatch(r"/api/v2/(?:metals(?:/[A-Z]{3})?|portfolios/\d+/metals/.+)", path)
+            or request.method == "GET" and path in root_routes
+        ):
             async with request.app.state.metal_sessions() as session:
                 yield session
         else:
@@ -170,7 +215,7 @@ def capture_metal_requests(app):
     return app
 
 
-def daily_payload(for_date, *, replace_price):
+def daily_payload(for_date, *, state):
     source_cols = {"gold": "XAU", "silver": "XAG", "platinum": "XPT"}
     prices = {row["symbol"]: Decimal(row["daily"]["observation"]["reference"])
               for row in archive_rows()}
@@ -182,9 +227,16 @@ def daily_payload(for_date, *, replace_price):
         values = []
         for symbol in source_cols.values():
             base = prices[symbol]
-            price = base if replace_price and delta else base - Decimal(delta)
-            if replace_price and not delta:
+            price = base if state == "advanced" and delta else base - Decimal(delta)
+            if state == "advanced" and not delta:
                 price += Decimal("2000" if symbol == "XAU" else "1")
+            if state in {"portfolio", "portfolio-partial"}:
+                price = {"XAU": Decimal("3900.005"), "XAG": Decimal("51.25"),
+                         "XPT": Decimal("1450.005")}[symbol]
+                if state == "portfolio-partial" and symbol != "XAG" and not delta:
+                    price += Decimal("0.000001")
+                if state == "portfolio" and delta:
+                    price -= 1
             values.extend((price, price + 1, price - 1, price))
         writer.writerow([(for_date - timedelta(days=delta)).isoformat(), *values])
     return csv_text.getvalue().encode()
@@ -200,9 +252,8 @@ async def collect(state):
 
     checked_url("DATABASE_URL", "birja_scheduler")
     assert get_scheduler_settings().metal_collection_enabled
-    times = {"initial": INITIAL, "advanced": PENDING}
-    at = times[state]
-    payload = daily_payload(at.date() - timedelta(days=1), replace_price=state == "advanced")
+    at = COLLECTION_CLOCKS[state]
+    payload = daily_payload(at.date() - timedelta(days=1), state=state)
     attempts = 0
 
     class IdentityStream(httpx.AsyncByteStream):
@@ -255,7 +306,8 @@ async def facts(selected, untouched):
             if await db.scalar(text("SELECT session_user")) != "birja_app":
                 raise RuntimeError("Expected the real restricted app session")
             portfolios = (await db.execute(text("""
-                SELECT a.id, a.cash::numeric(20,2)::text, a.user_id FROM accounts a JOIN users u ON a.user_id=u.id
+                SELECT a.id, a.cash::numeric(20,2)::text, a.user_id, a.closed_at::text
+                FROM accounts a JOIN users u ON a.user_id=u.id
                 WHERE a.id IN (:selected, :untouched) AND u.email LIKE 'e2e-%@example.com'
                 ORDER BY a.id
             """), ids)).all()
@@ -275,28 +327,104 @@ async def facts(selected, untouched):
                 JOIN coins c ON c.id=t.coin_id JOIN metal_observations o ON o.id=f.observation_id
                 WHERE f.portfolio_id=:selected ORDER BY t.id
             """), {"selected": ids["selected"]})).mappings().all()
-            untouched_writes = await db.scalar(text("""
+            sibling_writes = await db.scalar(text("""
                 SELECT (SELECT count(*) FROM trades WHERE portfolio_id=:untouched) +
                        (SELECT count(*) FROM holdings WHERE portfolio_id=:untouched)
             """), {"untouched": ids["untouched"]})
+            daily = (await db.execute(text("""
+                SELECT id::text, utc_day::text, captured_at::text, total_value::text, valuation_complete
+                FROM portfolio_daily_values WHERE portfolio_id=:selected ORDER BY utc_day
+            """), ids)).mappings().all()
+            daily_metals = (await db.execute(text("""
+                SELECT d.utc_day::text, c.symbol, h.quantity::text, h.cost_basis::text,
+                       h.current_value::text, h.unrealized_pl::text, h.unrealized_pl_percent::text,
+                       h.allocation_percent::text, h.unavailable_reason, h.observation_id::text,
+                       h.valuation_review_revision::text, o.price_date::text
+                FROM portfolio_daily_metal_values h JOIN portfolio_daily_values d ON d.id=h.daily_value_id
+                JOIN coins c ON c.id=h.coin_id LEFT JOIN metal_observations o ON o.id=h.observation_id
+                WHERE d.portfolio_id=:selected ORDER BY d.utc_day, c.sort_order, c.id
+            """), ids)).mappings().all()
         worker = create_async_engine(checked_url("BIRJA_E2E_BOND_SCHEDULER_URL", "birja_scheduler"))
         try:
             async with worker.begin() as db:
                 await db.execute(text("SET TRANSACTION READ ONLY"))
                 slots = (await db.execute(text("""
-                    SELECT utc_day::text, slot, state FROM metal_collection_slots ORDER BY utc_day, slot
+                    SELECT utc_day::text, slot, state FROM metal_collection_slots
+                    WHERE utc_day <= DATE '2026-12-11' ORDER BY utc_day, slot
                 """))).mappings().all()
         finally:
             await worker.dispose()
         cash = {row.id: row.cash for row in portfolios}
         print(json.dumps({"cash": cash[ids["selected"]], "untouched_cash": cash[ids["untouched"]],
-                          "untouched_writes": untouched_writes, "positions": list(map(dict, positions)),
-                          "trades": list(map(dict, trades)), "slots": list(map(dict, slots))}))
+                          "untouched_writes": sibling_writes, "positions": list(map(dict, positions)),
+                          "trades": list(map(dict, trades)), "slots": list(map(dict, slots)),
+                          "closed_at": portfolios[0].closed_at,
+                          "daily": list(map(dict, daily)), "daily_metals": list(map(dict, daily_metals))}))
+    finally:
+        await engine.dispose()
+
+
+async def portfolio_owner(engine, portfolio):
+    from sqlalchemy import text
+
+    if not 0 < portfolio <= 9223372036854775807:
+        raise ValueError("Expected a disposable portfolio identity")
+    async with engine.connect() as conn:
+        return (await conn.execute(text("""
+            SELECT a.user_id FROM accounts a JOIN users u ON u.id=a.user_id
+            WHERE a.id=:portfolio AND u.email LIKE 'e2e-%@example.com'
+        """), {"portfolio": portfolio})).scalar_one()
+
+
+async def portfolio_clock(portfolio, state):
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    engine = create_async_engine(checked_url("DATABASE_URL", "birja"))
+    try:
+        assert state in PORTFOLIO_CLOCKS
+        root = int(portfolio)
+        owner = await portfolio_owner(engine, root)
+        pending = PORTFOLIO_CLOCK_FILE.with_suffix(".pending")
+        pending.write_text(json.dumps({"root": root, "owner": owner, "state": state}))
+        pending.replace(PORTFOLIO_CLOCK_FILE)
+    finally:
+        await engine.dispose()
+
+
+async def capture(portfolio, state):
+    from app.core.config import get_scheduler_settings
+    from app.db.schema_contract import require_schema
+    from app.tasks.portfolio_daily_values import DailyValueCursor, run_portfolio_daily_capture
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    root = int(portfolio)
+    if not 0 < root <= 9223372036854775807:
+        raise ValueError("Expected a disposable portfolio identity")
+    at = {"complete": PORTFOLIO_CAPTURE, "after-expiry": PORTFOLIO_AFTER_EXPIRY}[state]
+    engine = create_async_engine(checked_url("DATABASE_URL", "birja_scheduler"))
+    try:
+        async with engine.connect() as conn:
+            revision = await require_schema(conn, consumer="portfolio_daily")
+            role = await conn.scalar(text("SELECT session_user"))
+            assert (revision, role) == ("0033", "birja_scheduler")
+        result = await run_portfolio_daily_capture(
+            sessionmaker=async_sessionmaker(engine), settings=get_scheduler_settings(),
+            cursor=DailyValueCursor(at.date(), root - 1), clock=lambda: at,
+        )
+        print(json.dumps({"role": role, "revision": revision, "accepted": result.accepted,
+                          "rejected": result.rejected}))
     finally:
         await engine.dispose()
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or sys.argv[1] not in {"initial", "advanced"}:
-        raise ValueError("Requires one isolated fixture collection phase")
-    asyncio.run(collect(sys.argv[1]))
+    operation, *args = sys.argv[1:]
+    if operation in COLLECTION_CLOCKS and not args:
+        asyncio.run(collect(operation))
+    elif operation == "portfolio-clock" and len(args) == 2:
+        asyncio.run(portfolio_clock(*args))
+    elif operation == "capture" and len(args) == 2:
+        asyncio.run(capture(*args))
+    else:
+        raise ValueError("Requires one isolated metal fixture operation")

@@ -42,11 +42,12 @@ def browser_specs(suite):
     retained = ('auth', 'csp', 'health', 'markets', 'trade', 'stocks',
                 'stock-trades', 'stock-catalog', 'stock-actions', 'dividends-history',
                 'portfolio-history', 'portfolio-ownership', 'portfolio-strategies',
-                'portfolio-deletion', 'bond-trades', 'bond-payments', 'metal-trades')
+                'portfolio-deletion', 'bond-trades', 'bond-payments', 'metal-trades',
+                'metal-portfolio')
     selections = {'all': retained, 'stocks': ('stock-trades',),
                   'actions': ('stock-actions',), 'dividends': ('dividends-history',),
                   'catalog': ('stock-catalog',), 'bonds': ('bond-trades', 'bond-payments'),
-                  'metals': ('metal-trades',),
+                  'metals': ('metal-trades', 'metal-portfolio'),
                   'portfolios': ('portfolio-ownership', 'portfolio-strategies', 'portfolio-deletion')}
     if suite not in selections:
         raise ValueError('unsupported browser suite')
@@ -146,7 +147,7 @@ def main():
     )
     envfile.chmod(0o600)
     catalog_fixture = "1" if args.suite in ("all", "catalog") else "0"
-    bond_fixture = args.suite in ("all", "bonds")
+    bond_fixture = args.suite in ("all", "bonds", "metals")
     metal_fixture = args.suite in ("all", "metals")
     compiled = bond_fixture or metal_fixture
     if metal_fixture and source[METAL_INPUTS.relative_to(ROOT).as_posix()] != METAL_INPUT_SHA256:

@@ -1,10 +1,10 @@
-import { chromium, expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type Page, type Route } from "@playwright/test";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { portfolioId, signInNewUser } from "./helpers.js";
+import { atNativeZoom, widths } from "./native-zoom.js";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const roster = [
@@ -109,14 +109,6 @@ async function fill(page: Page, portfolio: string, symbol: Symbol, side: Side): 
   return await order.json();
 }
 
-async function widths(page: Page): Promise<{ viewport: number; content: number; ratio: number }> {
-  return await page.evaluate(`({
-    viewport: document.documentElement.clientWidth,
-    content: document.documentElement.scrollWidth,
-    ratio: window.devicePixelRatio,
-  })`);
-}
-
 test("metal ticket stays operable on mobile and at native Chromium zoom", async ({
   page,
   baseURL,
@@ -135,73 +127,17 @@ test("metal ticket stays operable on mobile and at native Chromium zoom", async 
   await expect(button(page, "Confirm buy")).toBeVisible();
   expect(await widths(page)).toMatchObject({ viewport: 375, content: 375 });
 
-  // Native tab zoom is the Chromium setting behind the desktop Zoom menu.
-  // A local extension only changes this page's zoom; it has no content scripts.
-  const tmp = await mkdtemp(join(tmpdir(), "birja-metal-native-zoom-"));
-  const extension = join(tmp, "extension");
-  await mkdir(extension);
-  await writeFile(
-    join(extension, "manifest.json"),
-    JSON.stringify({
-      manifest_version: 3,
-      name: "Birja native zoom evidence",
-      version: "1.0",
-      permissions: ["tabs"],
-      background: { service_worker: "zoom.js" },
-    }),
-  );
-  await writeFile(
-    join(extension, "zoom.js"),
-    "chrome.runtime.onInstalled.addListener(() => {});\n",
-  );
-  try {
-    const context = await chromium.launchPersistentContext(join(tmp, "profile"), {
-      channel: "chromium",
-      headless: true,
-      viewport: null,
-      deviceScaleFactor: undefined,
-      ignoreDefaultArgs: ["--disable-extensions"],
-      args: [
-        "--window-size=1280,900",
-        `--disable-extensions-except=${extension}`,
-        `--load-extension=${extension}`,
-      ],
-    });
-    try {
-      await context.addCookies(await page.context().cookies());
-      const native = context.pages()[0];
-      await native.goto(`${baseURL}${ticket(first, "XAU")}`);
+  const { png, desktop, zoom, doubled, layout } = await atNativeZoom(
+    page,
+    `${baseURL}${ticket(first, "XAU")}`,
+    async (native) => {
       await expect(amount(native)).toBeVisible();
-      const desktop = await widths(native);
-      const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
-      const zoom = await worker.evaluate(async (url) => {
-        type BrowserTabs = {
-          query(filter: Record<string, never>): Promise<{ id: number; url: string }[]>;
-          setZoom(id: number, zoom: number): Promise<void>;
-          getZoom(id: number): Promise<number>;
-        };
-        const tabs = (globalThis as unknown as { chrome: { tabs: BrowserTabs } }).chrome.tabs;
-        const selected = (await tabs.query({})).find((candidate) => candidate.url === url);
-        if (!selected) throw new Error("Native Chromium tab was not found");
-        await tabs.setZoom(selected.id, 2);
-        return await tabs.getZoom(selected.id);
-      }, native.url());
-      expect(zoom).toBe(2);
-      await expect
-        .poll(async () => (await widths(native)).viewport)
-        .toBeLessThan(desktop.viewport * 0.6);
-      const doubled = await widths(native);
-      expect(desktop.content).toBeLessThanOrEqual(desktop.viewport);
-      expect(doubled.content).toBeLessThanOrEqual(doubled.viewport);
-      expect(doubled.ratio).toBe(desktop.ratio * 2);
+    },
+    async (native) => {
       await amount(native).fill("0.001");
       await amount(native).press("Enter");
       await expect(native.getByRole("heading", { name: "Trade preview" })).toBeVisible();
-      await expect(button(native, "Confirm buy")).toBeVisible();
       const finalLayout = await widths(native);
-      expect(finalLayout.content).toBeLessThanOrEqual(finalLayout.viewport);
-      const evidence = process.env.BIRJA_PHASE33_EVIDENCE;
-      expect(evidence).toMatch(/^\/tmp\/birja-phase09-browser-/);
       const controls = [
         chooser(native),
         amount(native),
@@ -217,29 +153,16 @@ test("metal ticket stays operable on mobile and at native Chromium zoom", async 
         expect(box!.x + box!.width).toBeLessThanOrEqual(finalLayout.viewport + 1);
       }
       await button(native, "Confirm buy").scrollIntoViewIfNeeded();
-      // Capture the physical viewport from Chromium. Playwright's full-page
-      // capture applies a CSS-size clip to this null-viewport, native-zoom tab.
-      const cdp = await context.newCDPSession(native);
-      const screenshot = await cdp.send("Page.captureScreenshot", {
-        format: "png",
-        fromSurface: true,
-        captureBeyondViewport: false,
-      });
-      await cdp.detach();
-      const png = Buffer.from(screenshot.data, "base64");
-      expect(png.readUInt32BE(16)).toBe(finalLayout.viewport * finalLayout.ratio);
-      await writeFile(join(evidence!, "metal-native-200.png"), png, { flag: "wx" });
-      await writeFile(
-        join(evidence!, "metal-native-zoom.json"),
-        JSON.stringify({ desktop, zoom, doubled, preview: finalLayout }),
-        { flag: "wx" },
-      );
-    } finally {
-      await context.close();
-    }
-  } finally {
-    await rm(tmp, { recursive: true });
-  }
+    },
+  );
+  const evidence = process.env.BIRJA_PHASE33_EVIDENCE;
+  expect(evidence).toMatch(/^\/tmp\/birja-phase09-browser-/);
+  await writeFile(join(evidence!, "metal-native-200.png"), png, { flag: "wx" });
+  await writeFile(
+    join(evidence!, "metal-native-zoom.json"),
+    JSON.stringify({ desktop, zoom, doubled, preview: layout }),
+    { flag: "wx" },
+  );
 });
 
 test("six metal fills reconcile to the restricted ledger and survive price replacement", async ({
@@ -399,11 +322,13 @@ test("six metal fills reconcile to the restricted ledger and survive price repla
     accepted: 0,
     attempts: 0,
   });
+  const alreadyPublished = sold.slots.some(({ utc_day }) => utc_day === "2026-12-11");
   expect(JSON.parse(compose(...command, "advanced"))).toEqual({
     role: "birja_scheduler",
-    accepted: 3,
-    attempts: 1,
+    accepted: alreadyPublished ? 0 : 3,
+    attempts: alreadyPublished ? 0 : 1,
   });
+  fixture("metal-clock", "advanced");
   const repricedResponse = watch(page, `${trade(first, "XAU")}/confirm`);
   const newPreview = watch(page, `${trade(first, "XAU")}/preview`);
   await button(page, "Confirm buy").press("Enter");
