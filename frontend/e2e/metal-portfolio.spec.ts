@@ -92,9 +92,11 @@ async function twoStep(
     .press("Space");
   await field.fill(qty);
   const preview = post(page, `${endpoint}/preview`);
+  await expect(button(page, "Preview trade")).toBeEnabled();
   await button(page, "Preview trade").press("Enter");
   expect((await preview).status()).toBe(200);
   const fill = post(page, `${endpoint}/confirm`);
+  await expect(button(page, `Confirm ${side}`)).toBeEnabled();
   await button(page, `Confirm ${side}`).press("Enter");
   const response = await fill;
   expect(response.status()).toBe(201);
@@ -123,7 +125,9 @@ async function fillOtherAssets(page: Page, id: string) {
   stockFixture("fresh");
   await page.goto(`/portfolios/${id}/trade/stocks/AAPL`);
   await page.getByLabel("Whole-share quantity").fill("1");
+  await expect(button(page, "Preview trade")).toBeEnabled();
   await button(page, "Preview trade").press("Enter");
+  await expect(button(page, "Confirm buy")).toBeEnabled();
   const stock = post(page, `${api}/${id}/stock-trades`);
   await button(page, "Confirm buy").press("Enter");
   expect((await stock).status()).toBe(201);
@@ -139,6 +143,7 @@ async function fillOtherAssets(page: Page, id: string) {
   await page.getByLabel("Amount", { exact: true }).fill("100");
   for (let attempt = 0; attempt < 3; attempt++) {
     const fill = post(page, `${api}/${id}/trades`);
+    await expect(button(page, "Confirm buy")).toBeEnabled();
     await button(page, "Confirm buy").press("Enter");
     const response = await fill;
     if (response.status() === 201) return;
@@ -173,10 +178,14 @@ async function horizontallyVisible(locator: Locator, page: Page) {
 
 async function filteredHistory(page: Page) {
   const filter = eventFilter(page);
+  const rows = page.locator("summary.history-event-summary");
+  await expect(rows).toHaveCount(4);
+  await expect(rows.filter({ hasText: "BTC" })).toBeVisible();
   await filter.focus();
   await expect(filter).toBeFocused();
   await filter.press("End");
   await expect(filter).toHaveValue("metal");
+  await expect(rows).toHaveCount(1);
   const row = along("Bought Gold", page);
   await row.press("Enter");
   await expect(row).toBeFocused();
@@ -259,8 +268,8 @@ test("owned metal valuation and daily observations reconcile with mixed History 
     valuation_complete: true,
   });
   expect(complete.holdings.map(({ symbol, current_value }) => [symbol, current_value])).toEqual([
-    ["XAU", "3.90"],
     ["XAG", "0.05"],
+    ["XAU", "3.90"],
     ["XPT", "1.45"],
   ]);
   const completeCapture = capture("complete");
@@ -354,7 +363,6 @@ test("owned metal valuation and daily observations reconcile with mixed History 
   await page.goto(`/portfolios/${sibling}/history`);
   await filteredHistory(page);
   expect(await widths(page)).toMatchObject({ viewport: 375, content: 375 });
-  await expect(along("Bought Bitcoin", page)).toHaveCount(0);
   const mobile = await page.screenshot();
   const { png, desktop, zoom, doubled, layout, result } = await atNativeZoom(
     page,
