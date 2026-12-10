@@ -154,13 +154,13 @@ async def test_empty_downgrade_restores_exact_prior_scheduler_grants(scratch_dat
         assert (await conn.execute(DAILY_ROWS)).all() == before
         assert await conn.scalar(text(ACL_SQL)) == ACL_0032_SHA256
         assert await require_migrator(conn) == "0032"
+    legacy_append = text(
+        OBSERVATION.text + " ON CONFLICT (portfolio_id,utc_day) DO NOTHING RETURNING portfolio_id"
+    )
     async with admin.begin() as conn:
         await conn.exec_driver_sql("SET LOCAL ROLE birja_scheduler")
         assert await require_schema(conn, consumer="portfolio_daily") == "0032"
         capture = observation(world.owner, world.sibling, total=Decimal("4321.09"))
-        legacy_append = text(
-            OBSERVATION.text + " ON CONFLICT (portfolio_id,utc_day) DO NOTHING RETURNING portfolio_id"
-        )
         assert await conn.scalar(legacy_append, capture) == world.sibling
 
 
