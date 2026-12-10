@@ -82,19 +82,27 @@ async def test_scheduler_records_exact_owned_values_and_preserves_first_capture(
     assert [row.quantity for row in saved] == [Decimal("0.001")] * 3
     assert [row.cost_basis for row in saved] == [Decimal("3.83"), Decimal("0.05"), Decimal("1.39")]
     assert [row.current_value for row in saved] == [
-        Decimal("3.90"), None if missing_silver else Decimal("0.05"), Decimal("1.45")
+        Decimal("3.90"),
+        None if missing_silver else Decimal("0.05"),
+        Decimal("1.45"),
     ]
     assert [row.unrealized_pl for row in saved] == [
-        Decimal("0.07"), None if missing_silver else Decimal("0.00"), Decimal("0.06")
+        Decimal("0.07"),
+        None if missing_silver else Decimal("0.00"),
+        Decimal("0.06"),
     ]
     assert [row.unrealized_pl_percent for row in saved] == [
-        Decimal("1.83"), None if missing_silver else Decimal("2.50"), Decimal("4.32")
+        Decimal("1.83"),
+        None if missing_silver else Decimal("2.50"),
+        Decimal("4.32"),
     ]
     assert [row.allocation_percent for row in saved] == (
         [None] * 3 if missing_silver else [Decimal("0.04"), Decimal("0.00"), Decimal("0.01")]
     )
     assert [row.unavailable_reason for row in saved] == [
-        None, "price_missing" if missing_silver else None, None
+        None,
+        "price_missing" if missing_silver else None,
+        None,
     ]
     assert saved[0].observation_id > 0 and saved[0].valuation_review_revision == 1
     sibling = await captured(migrator, world.sibling)

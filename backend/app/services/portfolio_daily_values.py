@@ -2,11 +2,13 @@
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 
 from fastapi import HTTPException
-from sqlalchemy import and_, select
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import and_, bindparam, select, text
+from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,6 +24,13 @@ from app.schemas.portfolio_daily_values import (
 from app.services.portfolio import load_daily_portfolio_snapshot
 from app.services.portfolios import fence_owned_active_portfolios
 
+_APPEND_DAILY_VALUE = text("""
+    SELECT public.append_portfolio_daily_value(
+        :owner_id, :portfolio_id, :utc_day, :captured_at, :starting_cash,
+        :total_value, :valuation_complete, :metals
+    )
+""").bindparams(bindparam("metals", type_=JSONB))
+
 
 def utc_now() -> datetime:
     return datetime.now(UTC)
@@ -30,6 +39,12 @@ def utc_now() -> datetime:
 def capture_window_day(at: datetime) -> date | None:
     at = at.astimezone(UTC)
     return at.date() if at.hour >= 22 else None
+
+
+def _daily_parameter(value: Decimal | int | str | None) -> str | None:
+    if isinstance(value, Decimal):
+        return format(value, "f")
+    return str(value) if value is not None else None
 
 
 async def capture_portfolio_daily_value(
@@ -56,8 +71,39 @@ async def capture_portfolio_daily_value(
             )
         )
     ).scalar_one()
-    if capture_window_day(clock()) != expected_day:
+    append_at = clock()
+    if capture_window_day(append_at) != expected_day:
         return False
+    if snapshot.metal_aware:
+        # A mark can expire while the final read waits. Leave this day open so
+        # the scheduler can retry with a new, possibly incomplete statement.
+        if any(
+            holding.metal_mark is not None
+            and holding.metal_mark.valid_until is not None
+            and holding.metal_mark.valid_until <= append_at
+            for holding in snapshot.holdings
+        ):
+            return False
+        metals = [
+            {field: _daily_parameter(value) for field, value in asdict(holding).items()}
+            for holding in snapshot.metal_holdings
+        ]
+        return (
+            await db.scalar(
+                _APPEND_DAILY_VALUE,
+                {
+                    "owner_id": owner_id,
+                    "portfolio_id": portfolio_id,
+                    "utc_day": expected_day,
+                    "captured_at": snapshot.valued_at.astimezone(UTC),
+                    "starting_cash": starting_cash,
+                    "total_value": snapshot.total_value,
+                    "valuation_complete": snapshot.valuation_complete,
+                    "metals": metals,
+                },
+            )
+            is True
+        )
     return (
         await db.scalar(
             insert(PortfolioDailyValue)
