@@ -117,3 +117,16 @@ schema `0031`. Retain this artifact for the protected host handoff.
 Plans 31-08 and 31-09 track host qualification, cutover and the real-source
 acceptance cases. The release back-merge carries this verified record to
 `develop` through the same required PR checks.
+
+### Back-merge verified
+
+The owner approved back-merge head
+`ff83356d0a78977a298ca3aee7783a8c3a8f33b3` into `develop` after the six
+required jobs passed. The first run stopped in Docker runner setup before
+the recovery tests. A targeted retry on the same head completed recovery
+and ci-pass. All six effective checks were verified against
+[run 48051642447, attempt 2](https://github.com/YokAI-open/Birja/actions/runs/48051642447/attempts/2).
+GitHub merged [PR #69](https://github.com/YokAI-open/Birja/pull/69) on December 8, 2026
+at `398ff523c36425251d2028ec254b254c1deb41cb`. The exact tree and both
+intended parents matched the reviewed PR, and the published main commit
+is an ancestor of the synchronized develop tip.

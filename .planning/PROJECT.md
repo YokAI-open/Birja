@@ -100,8 +100,10 @@ Making a trade at a real, recent market price and then seeing what it's worth no
 
 ### Active
 
-- [ ] Receive eligible coupons and principal and reconcile them in private History.
-- [ ] Verify a production buy and sell for each supported bond category.
+- [ ] Find gold, silver and platinum in Markets with verified USD prices and their timestamps.
+- [ ] Buy and sell fractional troy ounces in an existing private USD portfolio.
+- [ ] Reconcile metal holdings, valuation and trade receipts in Portfolio and History.
+- [ ] Verify quotes, trading, renewal and recovery on the serving production release.
 
 ### Carried Work Across Milestones
 
@@ -117,9 +119,12 @@ v1.6 deployed stock dividend posting in software v0.11.0. The live source
 qualification and first actual credit remain open in Phases 26 and 27.
 [Dividend handoff](milestones/v1.6-OPEN-HANDOFF.md)
 
+v1.7 shipped as v0.12.0. Phase 31 Plan 09 still tracks the serving bond
+round trips, reconciliation and renewal evidence. [Bond handoff](milestones/v1.7-OPEN-HANDOFF.md)
+
 ### Out of Scope
 
-- Gold, other metals and FX remain deferred. v1.7 adds selected U.S. fixed-coupon bonds.
+- Other metals and FX remain deferred. v1.8 covers gold, silver and platinum.
 - Limit/stop orders: v2+. They need a background matcher. Market orders cover the core loop.
 - Short selling, leverage, margin: not planned. Too complex for a learning tool aimed at beginners.
 - Leaderboard and social features: deferred. Portfolios remain private to their owner.
@@ -397,7 +402,7 @@ coverage were stale, and payment and entitlement counts were zero.
 The first scheduled renewal had exited with an error. Requalification and
 ongoing renewal are therefore part of this milestone.
 
-## Current Milestone: v1.7 U.S. Bond Trading
+## Previous Milestone: v1.7 U.S. Bond Trading
 
 **Goal** — Buy and sell selected U.S. Treasury and corporate bonds in
 Birja, then see their value, coupons and redemption in the same private
@@ -428,6 +433,21 @@ History on the isolated 0031 candidate. Phase 31 owns encrypted recovery,
 release CI and production acceptance.
 [Phase 28 qualification](phases/28-qualify-bond-sources-and-prices/28-QUALIFICATION.md) ·
 [Phase 30 verification](phases/30-settle-coupons-and-redemption/30-VERIFICATION.md)
+
+## Current Milestone: v1.8 Precious Metals Trading
+
+**Goal** — Buy and sell virtual gold, silver and platinum in an existing
+USD strategy portfolio and reconcile holdings and fills after a release.
+
+- List gold (XAU), silver (XAG) and platinum (XPT) in Markets and quote
+  them in USD per troy ounce.
+- Use a free source with verified usage terms. Prefer intraday prices with
+  delay around 15 minutes or less. The owner accepts explicitly identified
+  daily prices for simulated orders if suitable intraday coverage is unavailable.
+- Allow fractional troy-ounce buy and sell orders from the currently selected
+  portfolio. Show positions and trades in the existing Portfolio and History.
+- Verify collection, deployment configuration and a simulated buy and sell
+  for each metal on the serving release. Begin at Phase 32.
 
 ## Constraints
 
@@ -482,4 +502,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-07 after Phase 30 verification.*
+*Last updated: 2026-12-10 when starting v1.8.*

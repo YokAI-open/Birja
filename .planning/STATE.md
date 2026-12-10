@@ -1,17 +1,16 @@
 ---
 gsd_state_version: 1.0
-milestone: v1.7
-milestone_name: U.S. Bond Trading
-status: executing
-stopped_at: Phase 31 plans 01–06 passed locally. Birja 0.12.0 is published and the exact main recovery artifact is verified. Plan 07 is preparing the release back-merge.
-last_updated: "2026-12-08T11:36:51Z"
-last_activity: 2026-12-08 -- Published Birja 0.12.0 after six main checks and independent archive verification
+milestone: v1.8
+milestone_name: Precious Metals Trading
+status: planning
+last_updated: "2026-12-10T12:37:55.481Z"
+last_activity: 2026-12-10
 progress:
-  total_phases: 4
-  completed_phases: 3
-  total_plans: 29
-  completed_plans: 26
-  percent: 90
+  total_phases: 0
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
+  percent: 0
 ---
 
 # Project State
@@ -21,18 +20,15 @@ progress:
 Core value: Make a trade at a real, recent price and see its value and
 return to the cent. [Project](PROJECT.md)
 
-Current focus: Execute Phase 31 encrypted recovery through schema 0031,
-validate the exact release and confirm both bond categories on the serving site.
-[Project](PROJECT.md#current-milestone-v17-us-bond-trading)
+Current focus is v1.8 Precious Metals Trading.
+[Project](PROJECT.md#current-milestone-v18-precious-metals-trading)
 
 ## Current Position
 
-Phase: 31 (Verify recovery and production trading) — EXECUTING
-Plan: 7 of 9 (6 plans verified locally)
-Status: Preparing Birja 0.12.0 back-merge
-Last activity: 2026-12-08 -- Published Birja 0.12.0 after six main checks and independent archive verification
-
-Progress: 3 of 4 phases complete.
+Phase: Not started (defining requirements)
+Plan: —
+Status: Defining requirements
+Last activity: 2026-12-10 — Milestone v1.8 started
 
 ## Bond source qualification
 
@@ -110,6 +106,9 @@ December 5. That test used the previous release. [Renewal recheck](phases/26-res
 
 ## Carried Context
 
+- Phase 31 Plan 09 remains open for bond production acceptance and renewal.
+  [Bond handoff](milestones/v1.7-OPEN-HANDOFF.md)
+
 - The existing ownership and dividend accounting paths have isolated proof.
   [Phase 8 verification](phases/08-corporate-action-safe-ownership/08-VERIFICATION.md) ·
   [Phase 10 verification](phases/10-dividend-cash-and-event-history/10-VERIFICATION.md)
@@ -132,6 +131,6 @@ December 5. That test used the previous release. [Renewal recheck](phases/26-res
 
 ## Session
 
-Last Date: 2026-12-08
-Stopped at: Phase 31 plans 01–06 passed locally. Birja 0.12.0 is published and the exact main recovery artifact is verified. Plan 07 is preparing the release back-merge.
-Resume file: phases/31-verify-recovery-and-production-trading/31-07-PLAN.md
+Last Date: 2026-12-10
+Stopped at: Confirmed v1.8 scope and began research.
+Resume file: PROJECT.md
