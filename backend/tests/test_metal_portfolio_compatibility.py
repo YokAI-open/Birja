@@ -72,6 +72,11 @@ async def test_unpriced_owned_metal_keeps_statement_and_daily_capture_incomplete
         assert gold.quantity == Decimal("0.001") and gold.cost_basis == Decimal("3.83")
         assert gold.mid is gold.as_of is gold.current_value is gold.allocation_percent is None
         assert gold.status == "unpriced"
+        for statement in (snapshot, index):
+            wire = statement.model_dump(mode="json")
+            assert "metal_mark" not in wire["holdings"][1]
+            assert "metals" not in wire["class_values"]
+            assert "metals" not in wire["class_allocation_percent"]
         with pytest.raises(HTTPException) as unavailable:
             await portfolio(OwnedActivePortfolio(world.first, world.foreign_owner), db, settings)
         assert unavailable.value.status_code == 404

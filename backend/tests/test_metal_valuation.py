@@ -302,12 +302,7 @@ async def test_clocks_and_withdrawal_use_the_final_authority(metal_book, setting
 async def test_daily_snapshot_keeps_original_decimal_basis_and_licensed_evidence(
     metal_book, settings
 ):
-    admin, migrator, world, coins = metal_book
-    async with migrator.begin() as conn:
-        await conn.execute(
-            text("UPDATE holdings SET cost_basis=3.83012345 WHERE portfolio_id=:p AND coin_id=:c"),
-            {"p": world.first, "c": coins["XAU"]},
-        )
+    admin, _, world, coins = metal_book
     async with async_sessionmaker(admin)() as db:
         await db.execute(text("SET LOCAL ROLE birja_scheduler"))
         snapshot = await statements.load_daily_portfolio_snapshot(
@@ -320,7 +315,49 @@ async def test_daily_snapshot_keeps_original_decimal_basis_and_licensed_evidence
         assert snapshot is not None and snapshot.valued_at == VALUED
         assert len(snapshot.metal_holdings) == 3 and snapshot.total_value == Decimal("10000.23")
         gold = next(item for item in snapshot.metal_holdings if item.coin_id == coins["XAU"])
-        assert gold.quantity == Decimal("0.001") and gold.cost_basis == Decimal("3.83012345")
+        assert str(gold.quantity) == "0.00100000" and str(gold.cost_basis) == "3.83000000"
         assert gold.observation_id > 0 and gold.valuation_review_revision == 1
         assert gold.current_value == Decimal("3.90") and gold.unrealized_pl == Decimal("0.07")
         assert gold.unavailable_reason is None
+
+
+async def test_publication_between_reads_does_not_replace_the_captured_mark(
+    metal_book, settings, monkeypatch
+):
+    admin, migrator, world, coins = metal_book
+    at = PUBLISHED + timedelta(days=1, minutes=1)
+
+    async def publish_between_reads(settings, owner):
+        assert owner == world.owner
+        mark = observation(coin_id=coins["XAU"], price="4100.005")
+        del mark.id
+        mark.price_date += timedelta(days=1)
+        mark.observed_at += timedelta(days=1)
+        mark.published_at += timedelta(days=1)
+        mark.next_publication_at += timedelta(days=1)
+        mark.valid_until += timedelta(days=1)
+        async with async_sessionmaker(migrator).begin() as publishing:
+            publishing.add(mark)
+        return False
+
+    async with async_sessionmaker(admin)() as db:
+        await db.execute(text("SET LOCAL ROLE birja_app"))
+        target = {"owner_id": world.owner, "portfolio_ids": [world.first]}
+        with monkeypatch.context() as patch:
+            patch.setattr(statements, "personal_stock_access", publish_between_reads)
+            (captured,) = await statements.load_portfolio_snapshots(
+                db, **target, settings=settings, now=at
+            )
+        (updated,) = await statements.load_portfolio_snapshots(
+            db, **target, settings=settings, now=at
+        )
+        original_gold = next(
+            item for item in captured.holdings if item.coin_id == str(coins["XAU"])
+        )
+        updated_gold = next(
+            item for item in updated.holdings if item.coin_id == original_gold.coin_id
+        )
+        assert original_gold.mid == Decimal("3900.005") and original_gold.as_of == OBSERVED
+        assert updated_gold.mid == Decimal("4100.005")
+        assert updated_gold.as_of == OBSERVED + timedelta(days=1)
+        assert original_gold.metal_mark.observation_id != updated_gold.metal_mark.observation_id

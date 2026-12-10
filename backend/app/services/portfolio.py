@@ -11,12 +11,15 @@ from typing import TYPE_CHECKING, Any, Literal
 from fastapi import HTTPException
 from sqlalchemy import BigInteger, Text, and_, case, cast, func, select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 from sqlalchemy.sql.selectable import CTE, Select
 
 from app.core.config import MarketValuationSettings, Settings
+from app.db.metal_bootstrap import METAL_ROSTER, lock_metal_symbol
 from app.db.schema_contract import SUPPORTED
 from app.models.bond import BondInputVersion, BondIssue
 from app.models.bond_payment import BondContractHead, BondContractReview
+from app.models.metal import MetalObservation, MetalSourceReview
 from app.models.price import Coin, Price
 from app.models.stock import StockInstrument, StockQuote
 from app.models.stock_execution import StockFillFacts
@@ -25,6 +28,7 @@ from app.models.user import Account
 from app.services.access_list import personal_stock_access
 from app.services.bond_authority import NEW_YORK
 from app.services.bond_markets import bond_market_state, contract_refusal
+from app.services.metal_valuation import MetalCaptureDetail, MetalHoldingMark, value_metal_holding
 from app.services.portfolio_math import (
     PendingBondCash,
     PortfolioValue,
@@ -71,6 +75,7 @@ class HoldingValue(PositionValue):
     catalog_id: str | None = None
     listing_exchange: Literal["NYSE", "NASDAQ"] | None = None
     bond_mark: BondMark | None = None
+    metal_mark: MetalHoldingMark | None = None
 
 
 @dataclass(frozen=True)
@@ -84,6 +89,8 @@ class PortfolioSnapshot(PortfolioValue):
     fresh_seconds: int
     stale_seconds: int
     bond_aware: bool
+    metal_aware: bool = False
+    metal_holdings: tuple[MetalCaptureDetail, ...] = ()
 
 
 async def get_portfolio(
@@ -189,6 +196,12 @@ async def _load_portfolio_snapshots(
     if len(versions) != 1 or versions[0] not in SUPPORTED["portfolio"]:
         raise HTTPException(503, detail={"code": "service_unavailable"})
     bond_aware = versions[0] in SUPPORTED["bond_payment"]
+    metal_aware = versions[0] in SUPPORTED["metal_daily"]
+    if metal_aware and daily_root_locked:
+        # Keep the selected observations eligible for append across publication.
+        # The daily caller already holds the account root before these locks.
+        for symbol in METAL_ROSTER:
+            await lock_metal_symbol(db, symbol)
     root_query = select(Account.id).where(
         Account.user_id == owner_id,
         Account.closed_at.is_(None),
@@ -276,6 +289,8 @@ async def _load_portfolio_snapshots(
     )
     if bond_aware:
         financial = _include_bond_facts(financial, roots)
+    if metal_aware:
+        financial = _include_metal_facts(financial, captured_at)
     result = await db.execute(financial)
     rows = result.all()
     grouped: dict[int, list[Any]] = {}
@@ -336,6 +351,20 @@ async def _load_portfolio_snapshots(
             .scalar_subquery()
             .label("bond_authority"),
         )
+    if metal_aware and any(row.asset_class == "metal" for row in rows):
+        review = aliased(
+            MetalSourceReview,
+            select(MetalSourceReview)
+            .order_by(MetalSourceReview.revision.desc())
+            .limit(1)
+            .subquery(),
+            name="metal_current_review",
+        )
+        current_query = (
+            current_query.add_columns(review)
+            .outerjoin(review, true())
+            .execution_options(populate_existing=True)
+        )
     current_raw = (await db.execute(current_query)).one()
     valued_at = clock()  # One advancing time after BOTH awaits.
     if set(current_raw.active_ids or []) != set(grouped):
@@ -371,11 +400,38 @@ async def _load_portfolio_snapshots(
             current_raw,
             catalog,
             settings,
+            captured_at,
             valued_at,
             durable_only=daily_root_locked,
             bond_aware=bond_aware,
+            metal_aware=metal_aware,
         )
         for book in grouped.values()
+    )
+
+
+def _include_metal_facts(statement: Select[Any], captured_at: datetime) -> Select[Any]:
+    observation = aliased(
+        MetalObservation,
+        select(MetalObservation)
+        .where(
+            Coin.asset_class == "metal",
+            Coin.symbol.in_(tuple(METAL_ROSTER)),
+            MetalObservation.coin_id == Coin.id,
+            MetalObservation.published_at <= captured_at,
+        )
+        .order_by(MetalObservation.price_date.desc())
+        .limit(1)
+        .correlate(Coin)
+        .lateral(),
+        name="metal_observation",
+    )
+    original = aliased(MetalSourceReview, name="metal_original_review")
+    return (
+        statement.add_columns(observation, original)
+        .outerjoin(observation, true())
+        .outerjoin(original, original.revision == observation.review_revision)
+        .execution_options(populate_existing=True)
     )
 
 
@@ -567,14 +623,18 @@ def _assemble_snapshot(
     current_raw: Any,
     catalog: dict[int, CatalogHoldingValuation],
     settings: MarketValuationSettings,
+    captured_at: datetime,
     valued_at: datetime,
     *,
     durable_only: bool,
     bond_aware: bool,
+    metal_aware: bool,
 ) -> PortfolioSnapshot:
     positions = []
     marks = {}
     bond_marks = {}
+    metal_marks: dict[int, MetalHoldingMark] = {}
+    metal_bases: dict[int, Decimal] = {}
     pending: tuple[PendingBondCash, ...] = ()
     unresolved: set[str] = set()
     unvalued_bond_count = sum(row.asset_class == "bond" for row in rows) if not bond_aware else 0
@@ -619,6 +679,20 @@ def _assemble_snapshot(
                 bond_marks[row.coin_id] = current_bond_mark
             continue
         if row.asset_class == "metal":
+            valuation = None
+            if metal_aware:
+                valuation = value_metal_holding(
+                    coin_id=row.coin_id,
+                    symbol=row.symbol,
+                    is_active=row.is_active,
+                    observation=row.metal_observation,
+                    original_review=row.metal_original_review,
+                    current_review=current_raw.metal_current_review,
+                    captured_at=captured_at,
+                    valued_at=valued_at,
+                )
+                metal_marks[row.coin_id] = valuation.mark
+                metal_bases[row.coin_id] = row.cost_basis
             positions.append(
                 PositionInput(
                     row.symbol,
@@ -626,8 +700,8 @@ def _assemble_snapshot(
                     row.is_active,
                     row.quantity,
                     row.cost_basis,
-                    None,
-                    None,
+                    valuation.mid if valuation is not None else None,
+                    valuation.as_of if valuation is not None else None,
                     asset_class="metal",
                     coin_id=str(row.coin_id),
                 )
@@ -666,16 +740,43 @@ def _assemble_snapshot(
         pending_bond_cash=pending,
     )
     holdings = []
+    metal_holdings = []
     for p in value.holdings:
+        coin_id = int(p.coin_id)
         age = age_seconds(p.as_of, valued_at) if p.as_of is not None else None
-        status: PortfolioPriceStatus = (
-            freshness(age, settings.price_fresh_seconds, settings.price_stale_seconds)
-            if age is not None
-            else "unpriced"
-        )
-        mark = marks.get(int(p.coin_id))
-        candidate = catalog.get(int(p.coin_id))
-        bond_mark = bond_marks.get(int(p.coin_id))
+        metal_mark = metal_marks.get(coin_id)
+        status: PortfolioPriceStatus = "unpriced"
+        if age is not None:
+            status = (
+                "fresh"
+                if metal_mark is not None
+                else freshness(age, settings.price_fresh_seconds, settings.price_stale_seconds)
+            )
+        if metal_mark is not None:
+            metal_holdings.append(
+                MetalCaptureDetail(
+                    coin_id=coin_id,
+                    quantity=p.quantity,
+                    cost_basis=metal_bases[coin_id],
+                    current_value=p.current_value,
+                    unrealized_pl=p.unrealized_pl,
+                    unrealized_pl_percent=p.unrealized_pl_percent,
+                    allocation_percent=p.allocation_percent,
+                    observation_id=(
+                        int(metal_mark.observation_id)
+                        if metal_mark.observation_id is not None
+                        else None
+                    ),
+                    valuation_review_revision=(
+                        int(metal_mark.review_revision)
+                        if metal_mark.state == "valued" and metal_mark.review_revision is not None
+                        else None
+                    ),
+                    unavailable_reason=metal_mark.reason,
+                )
+            )
+        mark = marks.get(coin_id)
+        candidate = catalog.get(coin_id)
         holdings.append(
             HoldingValue(
                 **asdict(p),
@@ -684,7 +785,8 @@ def _assemble_snapshot(
                 stock_mark=mark.mark if mark is not None else None,
                 catalog_id=candidate.catalog_id if candidate is not None else None,
                 listing_exchange=candidate.exchange if candidate is not None else None,
-                bond_mark=bond_mark,
+                bond_mark=bond_marks.get(coin_id),
+                metal_mark=metal_mark,
             )
         )
     return PortfolioSnapshot(
@@ -698,4 +800,6 @@ def _assemble_snapshot(
         fresh_seconds=settings.price_fresh_seconds,
         stale_seconds=settings.price_stale_seconds,
         bond_aware=bond_aware,
+        metal_aware=metal_aware,
+        metal_holdings=tuple(metal_holdings),
     )
