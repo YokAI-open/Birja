@@ -764,13 +764,16 @@ async def test_collection_claims_campaign_before_awaiting_transport(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     entered = asyncio.Event()
+    transport_calls = 0
 
     async def delayed(request: httpx.Request) -> httpx.Response:
+        nonlocal transport_calls
+        transport_calls += 1
         entered.set()
         await asyncio.sleep(10)
         return httpx.Response(200, json={})
 
-    route = respx.get(_STANDARD_RAW).mock(side_effect=delayed)
+    respx.get(_STANDARD_RAW).mock(side_effect=delayed)
     monkeypatch.setattr(qualification, "REQUEST_TIMEOUT", 0.1)
     monkeypatch.setattr(qualification, "MAX_ATTEMPTS", 1)
     review = _collection_review(tmp_path)
@@ -782,4 +785,68 @@ async def test_collection_claims_campaign_before_awaiting_transport(
     assert receipt["attempts"][0]["result"] == "request_timeout"
     with pytest.raises(qualification.EvidenceError, match="campaign_budget_exhausted"):
         await qualification.collect(review, tmp_path / "rounds", "second")
+    assert transport_calls == 1
+
+
+@respx.mock
+@pytest.mark.parametrize("problem", [None, "carry", "stale", "duplicate_date"])
+async def test_daily_csv_retains_only_current_independently_final_reference(
+    tmp_path: Path, problem: str | None
+) -> None:
+    url = "https://worldspotrate.com/api/data/metals-daily.csv"
+    now = datetime.now(UTC)
+    latest = now.date() - timedelta(days=2 if problem == "stale" else 1)
+    previous = latest - timedelta(days=1)
+    fields = [
+        f"{metal}_{metric}"
+        for metal in ("gold", "silver", "platinum")
+        for metric in ("open", "high", "low", "close")
+    ]
+    header = "date," + ",".join(fields)
+    prior = f"{previous}," + ",".join(("26", "33", "24", "30") * 3)
+    close = "30" if problem == "carry" else "35"
+    final = f"{latest}," + ",".join(("28", "37", "27", close) * 3)
+    rows = (header, final, prior, final) if problem == "duplicate_date" else (header, final, prior)
+    route = respx.get(url).mock(
+        return_value=httpx.Response(200, text="\n".join(rows), headers={"Content-Type": "text/csv"})
+    )
+    review = _collection_review(tmp_path)
+    value = json.loads(review.read_bytes())
+    grant = value["grants"][0]
+    grant["route"] = "worldspotrate_daily"
+    grant["scope_reference"] = "https://worldspotrate.com/data/"
+    grant["receipt_reviews"] = [
+        _usage(
+            QuoteIdentity(
+                symbol,
+                "worldspotrate",
+                url,
+                "keyless",
+                "utc_daily_composite_close",
+                "daily",
+                "daily_reference",
+            ),
+            now,
+        )
+        for symbol in ("XAU", "XAG", "XPT")
+    ]
+    _write_json(review, value)
+    receipt = await qualification.collect(review, tmp_path / "rounds", "first")
     assert route.call_count == 1
+    attempt = receipt["attempts"][0]
+    if problem == "duplicate_date":
+        assert attempt["result"] == "invalid_daily_rows"
+        return
+    facts = attempt["metals"]["XAU"]
+    if problem is not None:
+        assert facts == {
+            "refusal": "daily_carried_or_unverified"
+            if problem == "carry"
+            else "daily_date_unavailable"
+        }
+        return
+    assert facts["observation"]["price_date"] == latest.isoformat()
+    assert facts["observation"]["reference"] == "35"
+    assert facts["observation"]["published_at"] == facts["observation"]["retrieved_at"]
+    assert facts["policy"]["publication_zone"] == "UTC"
+    assert facts["policy"]["grace_seconds"] == 14400
