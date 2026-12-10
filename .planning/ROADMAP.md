@@ -80,16 +80,16 @@ scheduler because the source's full-history CSV grows daily.
 4. Confirmation rechecks the quote identity, age, eligibility, side, quantity and portfolio after acquiring the ledger lock. Material changes require a fresh preview and separate confirmation. Valid fills update shared cash, quantity and basis once. Invalid, zero-cent, unaffordable, oversized or unauthorized orders leave the ledger unchanged.
 5. Repeating an authorized order returns the original receipt. Changing the payload or portfolio invalidates its key. The receipt gives exact ounces, USD per ounce, source and basis, observation time, settled USD, resulting cash and ounces. Retained fill facts reproduce it after the price source changes.
 
-**Plans**: 0 of 7 complete
+**Plans**: 3 of 7 complete
 
 **Wave 1**
 
-- [ ] [33-01-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-01-PLAN.md) — Add schema `0032`, restricted roles and idempotent enrollment.
+- [x] [33-01-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-01-PLAN.md) — Add schema `0032`, restricted roles and idempotent enrollment.
 
 **Wave 2** *(after Wave 1)*
 
-- [ ] [33-02-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-02-PLAN.md) — Collect, admit and serve qualified daily prices.
-- [ ] [33-04-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-04-PLAN.md) — Preserve earlier asset behavior and keep unpriced metal holdings visible in portfolio completeness.
+- [x] [33-02-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-02-PLAN.md) — Collect, admit and serve qualified daily prices.
+- [x] [33-04-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-04-PLAN.md) — Preserve earlier asset behavior and keep unpriced metal holdings visible in portfolio completeness.
 
 **Wave 3** *(after Wave 2)*
 
@@ -156,7 +156,7 @@ scheduler because the source's full-history CSV grows daily.
 | Phase | Plans Complete | Status | Completed |
 | --- | --- | --- | --- |
 | 32. Qualify precious-metal sources and prices | 2/2 | Complete    | 2026-12-10 |
-| 33. Trade precious metals in existing portfolios | 0/7 | Planned | — |
+| 33. Trade precious metals in existing portfolios | 3/7 | In Progress|  |
 | 34. Reconcile metal holdings and History | 0/TBD | Not started | — |
 | 35. Verify recovery and production metal trading | 0/TBD | Not started | — |
 
