@@ -2,16 +2,16 @@
 gsd_state_version: 1.0
 milestone: v1.8
 milestone_name: Precious Metals Trading
-status: executing
-stopped_at: Phase 33 wave 4 verified. Ready to execute 33-06.
-last_updated: "2026-12-10T17:01:02.891Z"
-last_activity: 2026-12-10 -- Phase 33 waves 1 through 4 verified
+status: ready_to_plan
+stopped_at: Phase 33 complete (7/7). Ready to plan Phase 34.
+last_updated: 2026-12-10T19:43:20.185Z
+last_activity: 2026-12-10 -- Phase 33 exact built candidate verified
 progress:
   total_phases: 4
-  completed_phases: 1
+  completed_phases: 2
   total_plans: 9
-  completed_plans: 8
-  percent: 25
+  completed_plans: 9
+  percent: 50
 ---
 
 # Project State
@@ -21,16 +21,16 @@ progress:
 Core value: Make a trade at a real, recent price and see its value and
 return to the cent. [Project](PROJECT.md)
 
-Current focus is Phase 33 fractional metal trading in existing USD portfolios.
+Current focus is Phase 34 metal holdings, valuation and private History.
 [Project](PROJECT.md#current-milestone-v18-precious-metals-trading) ·
-[Roadmap](ROADMAP.md#phase-33-trade-precious-metals-in-existing-portfolios)
+[Roadmap](ROADMAP.md#phase-34-reconcile-metal-holdings-and-history)
 
 ## Current Position
 
-Phase: 33 of 35 (Trade precious metals in existing portfolios)
-Plan: 6 of 7 complete. Start wave 5 with 33-06.
-Status: Executing
-Last activity: 2026-12-10 -- Phase 33 waves 1 through 4 verified
+Phase: 34 of 35 (Reconcile metal holdings and History)
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-12-10 — Phase 33 exact built candidate verified
 
 ## Precious-metal source qualification
 
@@ -40,6 +40,17 @@ of XAU, XAG and XPT. Both fixed-clock offline replays, expiry checks and
 fractional fills, including transport headroom for the growing source file.
 [Qualification](phases/32-qualify-precious-metal-sources-and-prices/32-QUALIFICATION.md) ·
 [Verification](phases/32-qualify-precious-metal-sources-and-prices/32-VERIFICATION.md)
+
+## Precious-metal trading candidate
+
+Phase 33 verified all eight requirements on schema `0032`. The compiled
+candidate completed six browser trades for XAU, XAG and XPT with exact
+cash, positions and immutable receipt recovery. The full default Chromium
+run passed 118 cases and recorded one production-only CSP skip. Phase 34
+covers priced holdings, allocation, returns and History. Phase 35 qualifies
+current-source recovery and production activation.
+[Candidate](phases/33-trade-precious-metals-in-existing-portfolios/33-CANDIDATE.md) ·
+[Verification](phases/33-trade-precious-metals-in-existing-portfolios/33-VERIFICATION.md)
 
 ## Bond source qualification
 
@@ -148,5 +159,5 @@ December 5. That test used the previous release. [Renewal recheck](phases/26-res
 ## Session
 
 Last Date: 2026-12-10
-Stopped at: Phase 33 wave 4 verified. Ready to execute 33-06.
-Resume file: phases/33-trade-precious-metals-in-existing-portfolios/33-06-PLAN.md
+Stopped at: Phase 33 complete (7/7). Ready to plan Phase 34.
+Resume file: ROADMAP.md#phase-34-reconcile-metal-holdings-and-history

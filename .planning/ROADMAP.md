@@ -24,7 +24,7 @@ for each metal and pass independent recovery. [Requirements](REQUIREMENTS.md) ·
 ## Phases
 
 - [x] **Phase 32: Qualify precious-metal sources and prices** - Verify affordable, permitted price inputs and define executable price rules for XAU, XAG and XPT. (completed 2026-12-10)
-- [ ] **Phase 33: Trade precious metals in existing portfolios** - Find all three metals and complete fractional buys and sells against shared USD cash.
+- [x] **Phase 33: Trade precious metals in existing portfolios** - Find all three metals and complete fractional buys and sells against shared USD cash. (completed 2026-12-10)
 - [ ] **Phase 34: Reconcile metal holdings and History** - Reconcile positions, valuation, returns and trades in the owning portfolio.
 - [ ] **Phase 35: Verify recovery and production metal trading** - Prove exact upgrade and recovery in release CI and reconcile each metal on the serving release.
 
@@ -80,7 +80,7 @@ scheduler because the source's full-history CSV grows daily.
 4. Confirmation rechecks the quote identity, age, eligibility, side, quantity and portfolio after acquiring the ledger lock. Material changes require a fresh preview and separate confirmation. Valid fills update shared cash, quantity and basis once. Invalid, zero-cent, unaffordable, oversized or unauthorized orders leave the ledger unchanged.
 5. Repeating an authorized order returns the original receipt. Changing the payload or portfolio invalidates its key. The receipt gives exact ounces, USD per ounce, source and basis, observation time, settled USD, resulting cash and ounces. Retained fill facts reproduce it after the price source changes.
 
-**Plans**: 6 of 7 complete
+**Plans**: 7 of 7 complete
 
 **Wave 1**
 
@@ -102,7 +102,7 @@ scheduler because the source's full-history CSV grows daily.
 
 **Wave 5** *(after Waves 3 and 4)*
 
-- [ ] [33-06-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-06-PLAN.md) — Run all six trade cases in the compiled application and wire the scenarios into existing browser CI.
+- [x] [33-06-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-06-PLAN.md) — Run all six trade cases in the compiled application and wire the scenarios into existing browser CI.
 
 **Cross-cutting constraints**
 
@@ -112,7 +112,8 @@ scheduler because the source's full-history CSV grows daily.
 
 [Research](phases/33-trade-precious-metals-in-existing-portfolios/33-RESEARCH.md) ·
 [UI contract](phases/33-trade-precious-metals-in-existing-portfolios/33-UI-SPEC.md) ·
-[Validation](phases/33-trade-precious-metals-in-existing-portfolios/33-VALIDATION.md)
+[Validation](phases/33-trade-precious-metals-in-existing-portfolios/33-VALIDATION.md) ·
+[Verification](phases/33-trade-precious-metals-in-existing-portfolios/33-VERIFICATION.md)
 
 **UI hint**: yes
 
@@ -156,7 +157,7 @@ scheduler because the source's full-history CSV grows daily.
 | Phase | Plans Complete | Status | Completed |
 | --- | --- | --- | --- |
 | 32. Qualify precious-metal sources and prices | 2/2 | Complete    | 2026-12-10 |
-| 33. Trade precious metals in existing portfolios | 6/7 | In Progress|  |
+| 33. Trade precious metals in existing portfolios | 7/7 | Complete    | 2026-12-10 |
 | 34. Reconcile metal holdings and History | 0/TBD | Not started | — |
 | 35. Verify recovery and production metal trading | 0/TBD | Not started | — |
 

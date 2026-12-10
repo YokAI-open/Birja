@@ -1,9 +1,9 @@
 ---
 phase: 33
 slug: trade-precious-metals-in-existing-portfolios
-status: draft
-nyquist_compliant: false
-wave_0_complete: false
+status: complete
+nyquist_compliant: true
+wave_0_complete: true
 created: 2026-12-10
 ---
 
@@ -30,7 +30,7 @@ The tests exercise the production entry points with an isolated PostgreSQL and R
 
 ## Per-Task Verification Map
 
-All tasks are pending implementation. Each row points to the exact command under `<verify>` in its plan. The test names identify expected coverage and the suites to run when sampling a wave.
+All 17 tasks have executed verification. Each row points to the command under `<verify>` in its plan. The summaries and candidate receipt report the measured results and targeted reruns.
 
 | Task | Wave | Requirements | Threat refs | Behavior and focused proof |
 |------|------|--------------|-------------|---------------------------|
@@ -56,23 +56,31 @@ Use the Phase 32 captured prices and the fixed eligible clock for an independent
 
 ## Wave 0 Requirements
 
-- [ ] Real PostgreSQL migration, integrity, exact ACL and predecessor fixtures.
-- [ ] Bounded provider and scheduler reservation fixtures, including restart and UTC boundary cases.
-- [ ] Exact math, mutable-state recheck, API/replay ownership and shared cash contention fixtures.
-- [ ] Successor compatibility and honest incomplete valuation tests.
-- [ ] Metals Markets/ticket component tests and integrated browser suite.
+- [x] Real PostgreSQL migration, integrity, exact ACL and predecessor fixtures.
+- [x] Bounded provider and scheduler reservation fixtures, including restart and UTC boundary cases.
+- [x] Exact math, mutable-state recheck, API/replay ownership and shared cash contention fixtures.
+- [x] Successor compatibility and honest incomplete valuation tests.
+- [x] Metals Markets/ticket component tests and integrated browser suite.
 
 ## Manual-Only Verifications
 
 | Behavior | Requirement | Why manual | Test instructions |
 |----------|-------------|------------|-------------------|
-| Actual desktop browser zoom at 200% | METAL-03, METAL-05, METAL-10 | Responsive viewport simulation cannot verify native zoom | Open compiled Markets and trade/receipt states, use the browser Zoom menu, and verify readable prices and stable, reachable interactive controls without horizontal page scroll. Store a sanitized record. |
+| Native desktop browser zoom at 200% | METAL-03, METAL-05, METAL-10 | Viewport simulation alone cannot verify native zoom | Chromium applied its native tab zoom at factor 2. At 1280 physical pixels the layout viewport and content width were both 640px. Keyboard interaction and control bounds passed. The verifier inspected the retained screenshot. |
 
 ## Validation Sign-Off
 
-- [x] All 17 plan tasks name an executable check or an explicit test dependency.
-- [ ] Verify task, wave and integrated sampling at execution time.
-- [ ] Reconcile Wave 0 additions with the actual retained fixture files.
-- [ ] Record results and update compliance after execution.
+- [x] All 17 tasks have automated verification and applicable regressions.
+- [x] Executed sample checks cover task boundaries, waves and the integrated candidate.
+- [x] Migration, scheduler, exact order, accounting and browser tests were added and measured.
+- [x] Six real local fills reconciled with PostgreSQL, including response-loss recovery.
+- [x] Scoped backend replays resolved the original suite failures and combined coverage passed.
+- [x] Native Chromium zoom and narrow-screen keyboard controls were checked.
 
-**Plan verification** passed on 2026-12-10. Runtime results and Nyquist compliance remain pending execution.
+The 4,800 backend inventory cases were measured in six isolated groups with a
+34-case targeted replay. Combined coverage reached 92.76% overall and 100% on
+the entire critical allowlist. The frontend passed 1,524 tests. The required
+browser selector exercises metal trading on the compiled candidate. The
+current-source recovery and rollout checks remain Phase 35 deliverables.
+
+[Candidate evidence](33-CANDIDATE.md) · [Independent verification](33-VERIFICATION.md)

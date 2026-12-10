@@ -78,7 +78,7 @@ and trade controls when the latest response withdraws permission.
   disposable stack. The final targeted replay passed all 34 selected tests.
   The initial receipts already cover all 33 authentication-session and 36
   portfolio-management cases, including their clock- or input-dependent IDs.
-- Combined backend branch-aware coverage passed at 93% overall, above the
+- Combined backend branch-aware coverage passed at 92.76% overall, above the
   configured 80% floor. The full critical allowlist passed at 100%, with
   8,514 lines and 2,772 branches. Ruff reported 422 files formatted and mypy
   checked 183 source modules. The targeted 34-case sample alone did not meet
@@ -103,3 +103,21 @@ and trade controls when the latest response withdraws permission.
 The combined coverage data and selective backend receipt are retained under
 `/tmp/birja-phase33-final-evidence.EsVn4A`. The corrected combined report
 SHA-256 is `c546bb7a2f0f17c57718da2103528ae2a0e74119638834fc1c9b789911967df2`.
+
+### Final unfiltered Chromium replay
+
+`python3 deploy/tests/run-stock-browser.py` passed on
+`05df1ca318834c0a4b3cb0244eb0cf9c2d48fb94`. It selected all 17 specs with no
+filter and executed 119 cases. The result was 118 passed and one expected
+production-only CSP skip in 18.9 minutes. Teardown succeeded and the owned
+containers, network and volumes were empty afterward. Every one of the 450
+manifest source hashes matched. The exact final sanitized files are in
+`/tmp/birja-phase33-final-evidence.EsVn4A`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `browser-all.log` | `16de482b9a84baa5ef4a29e86517d7942e100a9156415c40abab8baf556db843` |
+| `metal-candidate.json` | `b2306e31c29ef66d3493f80d40b4bf1d5b6accbc1101571a7a98b67a4402dc6f` |
+| `metal-settlement.json` | `956fdbe5432b7ae98f387b94f6bc480ad7b2b9dbb38ccd2dfddea9232d1c1d03` |
+| `metal-native-zoom.json` | `e8c158ef48a054f80d3961da61e23633874874cb56ef33c5768ffdd8b5d13a2e` |
+| `metal-native-200.png` | `a6f9ea17672f50b60d257164556ef7e5b1afe050bef12c509431078c7a90df65` |

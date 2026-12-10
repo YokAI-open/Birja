@@ -15,34 +15,34 @@ USD portfolios. [Project](PROJECT.md#current-milestone-v18-precious-metals-tradi
   If a suitable free source is unavailable, an independent dated daily
   observation may qualify against its own publication schedule and age limit.
   An expired intraday price cannot qualify as a daily observation.
-- [ ] **METAL-03** — Users can select all three metals in Markets and see the
+- [x] **METAL-03** — Users can select all three metals in Markets and see the
   latest permitted price, price basis, observation time and availability.
   A delayed or daily price is identified in context, with attribution where
   required. An affected metal explains why an order cannot be placed.
-- [ ] **METAL-04** — The existing scheduler refreshes all three metals under
+- [x] **METAL-04** — The existing scheduler refreshes all three metals under
   one bounded budget with retry limits. It reports whether source observations
   are advancing and whether a source or review is nearing expiry. A compatible
   release or restart preserves eligible collection configuration and state.
 
 ## Trades and receipts
 
-- [ ] **METAL-05** — The selected active portfolio can preview a buy or sell
+- [x] **METAL-05** — The selected active portfolio can preview a buy or sell
   of a valid fractional troy-ounce amount. The preview shows exact quantity,
   unit price, price mode, signed USD amount and available cash or position.
-- [ ] **METAL-06** — A confirmed buy uses the eligible ask and a sell the bid
+- [x] **METAL-06** — A confirmed buy uses the eligible ask and a sell the bid
   for a qualified two-sided quote. An approved single-price mode uses the
   same reference for either side. Added commission and spread are zero, and
   virtual sale proceeds are available immediately in the same portfolio.
-- [ ] **METAL-07** — Confirmation checks quote identity, age, eligibility,
+- [x] **METAL-07** — Confirmation checks quote identity, age, eligibility,
   side, quantity and portfolio after acquiring the necessary ledger lock.
   Changes require a fresh preview and a separate confirmation.
-- [ ] **METAL-08** — Metal orders share the existing USD cash limit with
+- [x] **METAL-08** — Metal orders share the existing USD cash limit with
   other assets. A valid fill updates cash, position and basis once in one
   transaction. Invalid quantity, a zero-cent result, insufficient cash or
   ounces, and inactive or wrong-owner portfolios leave the ledger unchanged.
-- [ ] **METAL-09** — Repeating the same authorized order returns the original
+- [x] **METAL-09** — Repeating the same authorized order returns the original
   immutable receipt. A changed order or portfolio cannot reuse its key.
-- [ ] **METAL-10** — The receipt gives the metal, exact ounces, USD per ounce,
+- [x] **METAL-10** — The receipt gives the metal, exact ounces, USD per ounce,
   source and basis, observation time, settled USD, resulting cash and ounces.
   It can be reproduced from the retained fill facts after the source changes.
 
@@ -103,14 +103,14 @@ instruments, leverage, short sales, taxes and paid data subscriptions.
 | --- | --- | --- |
 | METAL-01 | Phase 32 | Complete |
 | METAL-02 | Phase 32 | Complete |
-| METAL-03 | Phase 33 | Pending |
-| METAL-04 | Phase 33 | Pending |
-| METAL-05 | Phase 33 | Pending |
-| METAL-06 | Phase 33 | Pending |
-| METAL-07 | Phase 33 | Pending |
-| METAL-08 | Phase 33 | Pending |
-| METAL-09 | Phase 33 | Pending |
-| METAL-10 | Phase 33 | Pending |
+| METAL-03 | Phase 33 | Complete |
+| METAL-04 | Phase 33 | Complete |
+| METAL-05 | Phase 33 | Complete |
+| METAL-06 | Phase 33 | Complete |
+| METAL-07 | Phase 33 | Complete |
+| METAL-08 | Phase 33 | Complete |
+| METAL-09 | Phase 33 | Complete |
+| METAL-10 | Phase 33 | Complete |
 | METAL-11 | Phase 34 | Pending |
 | METAL-12 | Phase 34 | Pending |
 | METAL-13 | Phase 34 | Pending |

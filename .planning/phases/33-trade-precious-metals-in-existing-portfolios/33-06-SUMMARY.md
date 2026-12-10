@@ -37,6 +37,9 @@ PostgreSQL queries independently reconcile each resulting fill and holding.
 
 ## Checks
 
+- The final unfiltered Chromium run against the exact committed candidate
+  recorded 118 passes and one expected production-only CSP skip. All 450
+  captured source hashes matched and the owned test stack cleaned up.
 - Buying and selling `0.001` troy ounce of each metal produced six distinct
   fills with $9,994.73 after the buys and $10,000.00 after the sells. The
   unrelated strategy kept $10,000.00. Lost response recovery and replay
@@ -46,7 +49,7 @@ PostgreSQL queries independently reconcile each resulting fill and holding.
   refused stale confirmations. Native Chromium tab zoom at 200% and the
   375px layout allowed users to reach and read the measured controls.
 - Backend execution covered 4,800 registered tests with an independent
-  34-case corrective rerun. Combined coverage reached 93% overall and
+  34-case corrective rerun. Combined coverage reached 92.76% overall and
   100% across the complete critical allowlist. Frontend execution passed
   1,524 tests with 91.22% branch coverage. Static checks and build passed.
 - The real `0032` bootstrap passed both from a clean database and from a
