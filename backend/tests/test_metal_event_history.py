@@ -221,6 +221,14 @@ async def test_retained_metal_history_integrates_with_older_owned_pages(
             assert str((await metal_db.marks())["XAU"].id) != row["mark"]["quote_id"]
             assert await _page(client, path, limit=1, asset="metal") == first
             assert await _retained(owner_store, root) == before
+            current = await _place(reader, sibling, settings)
+            sibling_events = (await _page(client, sibling_path, asset="metal"))["items"]
+            assert [item["id"] for item in sibling_events] == [
+                f"metal_trade:{current.trade_id}",
+                f"metal_trade:{sibling_fill.trade_id}",
+            ]
+            assert sibling_events[0]["mark"] == current.mark.model_dump(mode="json")
+            assert sibling_events[0]["cash_delta"] == "-3.80"
 
             fence = event_history.validate_portfolio_read
 
