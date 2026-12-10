@@ -1095,6 +1095,7 @@ it("shows owned daily gold value, allocation and credit, then switches to a cash
     "https://worldspotrate.com/data/",
   );
   expect(screen.getByRole("link", { name: "CC BY 4.0" })).toBeVisible();
+  expect(screen.getByText("Values include daily metal prices.")).toHaveAttribute("role", "status");
   expect(screen.queryByText("Some prices are out of date.", { exact: false })).toBeNull();
   await user.click(within(gold).getByText("Cost and price", { exact: false }));
   expect(within(gold).getByText("Price per troy ounce")).toBeVisible();

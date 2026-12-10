@@ -3,12 +3,13 @@ import { Link } from "react-router";
 import { ArrowDown, ArrowUp, ChevronDown } from "lucide-react";
 import { stockFixed } from "@/api/stockTrades";
 import { bondTradeRoute, formatBondDate, formatBondFace } from "@/api/bonds";
+import { formatMetalDate, isMetalSymbol, metalTradeRoute } from "@/api/metals";
 import type { PendingBondCash, PortfolioBondMark, PortfolioHolding } from "@/api/portfolio";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatAge, freshnessStatus, statusLabel } from "@/lib/age";
 import { fullLocalTimestamp, outcome, signedPercent, signedUsd } from "@/lib/financialDisplay";
-import { formatQuantity, formatUnitPrice, formatUsd } from "@/lib/money";
+import { formatQuantity, formatStockPrice, formatUnitPrice, formatUsd } from "@/lib/money";
 import type { PortfolioTarget } from "@/hooks/usePortfolioTarget";
 
 export function PortfolioOutcome({ value, dollars = false }: { value: string; dollars?: boolean }) {
@@ -95,7 +96,24 @@ function Return({ holding }: { holding: PortfolioHolding }) {
 }
 
 function Trade({ holding, target }: { holding: PortfolioHolding; target: PortfolioTarget }) {
-  if (holding.asset_class === "metal") return null;
+  if (holding.asset_class === "metal") {
+    if (
+      !holding.is_active ||
+      holding.metal_mark?.state !== "valued" ||
+      !isMetalSymbol(holding.symbol)
+    )
+      return null;
+    return (
+      <Button asChild variant="secondary" className="min-h-11 min-w-11 px-4">
+        <Link
+          aria-label={`Trade ${holding.name}`}
+          to={metalTradeRoute(target.portfolioId, holding.symbol)}
+        >
+          Trade
+        </Link>
+      </Button>
+    );
+  }
   if (holding.asset_class === "bond") {
     if (!holding.is_active || !holding.issue_key) return null;
     return (
@@ -150,6 +168,26 @@ function HoldingStatus({
   freshSeconds: number;
   staleSeconds: number;
 }) {
+  if (holding.asset_class === "metal") {
+    const mark = holding.metal_mark;
+    if (mark?.state === "valued")
+      return (
+        <p className="text-sm text-muted-foreground">
+          Daily reference ·{" "}
+          <time dateTime={mark.price_date}>{formatMetalDate(mark.price_date)}</time>
+        </p>
+      );
+    const message = {
+      price_missing: "Waiting for a new daily price.",
+      price_expired: "Daily price expired.",
+      review_unavailable: "Valuation is paused while we verify the price source.",
+    };
+    return (
+      <p className="text-sm text-muted-foreground">
+        {mark ? message[mark.reason] : "Valuation unavailable"}
+      </p>
+    );
+  }
   if (holding.asset_class === "bond") {
     if (holding.bond_mark?.state !== "unavailable") return null;
     const reason = holding.bond_mark.reason;
@@ -370,6 +408,7 @@ export function PortfolioHoldings({
           {results.map((h) => {
             const isBond = h.asset_class === "bond";
             const isMetal = h.asset_class === "metal";
+            const showValue = !isMetal || h.metal_mark?.state === "valued";
             const name = isBond || isMetal ? h.name : h.symbol;
             const payments = h.issue_key ? paymentsByIssue.get(h.issue_key) : undefined;
             return (
@@ -403,38 +442,40 @@ export function PortfolioHoldings({
                     </p>
                   </div>
                 </div>
-                {isMetal ? (
-                  <p className="text-sm text-muted-foreground">Valuation unavailable</p>
-                ) : (
-                  <>
-                    <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-                      <p className="text-2xl leading-tight font-semibold tracking-tight wrap-anywhere tabular-nums">
-                        <span className="sr-only">Current value: </span>
-                        <span>
-                          {h.current_value === null ? "Unavailable" : formatUsd(h.current_value)}
-                        </span>
+                {showValue && (
+                  <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                    <p className="text-2xl leading-tight font-semibold tracking-tight wrap-anywhere tabular-nums">
+                      <span className="sr-only">Current value: </span>
+                      <span>
+                        {h.current_value === null ? "Unavailable" : formatUsd(h.current_value)}
+                      </span>
+                    </p>
+                    {(!isBond || h.unrealized_pl !== null) && (
+                      <p className="text-sm wrap-anywhere tabular-nums">
+                        <span className="sr-only">Gain/loss: </span>
+                        <Return holding={h} />
                       </p>
-                      {(!isBond || h.unrealized_pl !== null) && (
-                        <p className="text-sm wrap-anywhere tabular-nums">
-                          <span className="sr-only">Gain/loss: </span>
-                          <Return holding={h} />
-                        </p>
-                      )}
-                    </div>
-                    <HoldingStatus
-                      holding={h}
-                      elapsed={elapsed}
-                      freshSeconds={freshSeconds}
-                      staleSeconds={staleSeconds}
-                    />
-                  </>
+                    )}
+                  </div>
                 )}
+                <HoldingStatus
+                  holding={h}
+                  elapsed={elapsed}
+                  freshSeconds={freshSeconds}
+                  staleSeconds={staleSeconds}
+                />
                 <div className="mt-auto flex flex-wrap items-end justify-between gap-3 border-t border-border pt-3">
                   <p className="min-w-0 text-sm wrap-anywhere text-muted-foreground tabular-nums">
                     {isBond ? (
                       `${formatBondFace(h.quantity)} face · Cost ${formatUsd(h.cost_basis)}`
                     ) : isMetal ? (
-                      `${formatQuantity(h.quantity)} troy oz · Cost ${formatUsd(h.cost_basis)}`
+                      <>
+                        <span className="sr-only">
+                          Quantity: {formatQuantity(h.quantity)} troy ounces
+                        </span>
+                        <span aria-hidden="true">{formatQuantity(h.quantity)} troy oz</span>
+                        {" · Cost " + formatUsd(h.cost_basis)}
+                      </>
                     ) : (
                       <>
                         <span className="sr-only">Quantity: </span>
@@ -447,7 +488,7 @@ export function PortfolioHoldings({
                   <Trade holding={h} target={target} />
                 </div>
                 {!!payments?.length && <BondPayments pending={payments} issueName={h.name} />}
-                {!isMetal && (!isBond || h.bond_mark?.state === "modeled") && (
+                {showValue && (!isBond || h.bond_mark?.state === "modeled") && (
                   <details className="group">
                     <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 text-sm text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
                       <ChevronDown aria-hidden="true" className="size-4 group-open:rotate-180" />
@@ -471,9 +512,18 @@ export function PortfolioHoldings({
                             <dd>{formatUsd(h.cost_basis)}</dd>
                           </div>
                           <div>
-                            <dt className="text-muted-foreground">Price used</dt>
-                            <dd>{h.mid === null ? "Unavailable" : formatUnitPrice(h.mid)}</dd>
-                            {h.mid !== null &&
+                            <dt className="text-muted-foreground">
+                              {isMetal ? "Price per troy ounce" : "Price used"}
+                            </dt>
+                            <dd>
+                              {h.mid === null
+                                ? "Unavailable"
+                                : isMetal
+                                  ? formatStockPrice(h.mid)
+                                  : formatUnitPrice(h.mid)}
+                            </dd>
+                            {!isMetal &&
+                              h.mid !== null &&
                               h.as_of &&
                               h.stock_mark?.mark_mode !== "closed" &&
                               h.stock_mark?.mark_mode !== "halted" && (
