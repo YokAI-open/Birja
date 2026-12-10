@@ -131,7 +131,7 @@ scheduler because the source's full-history CSV grows daily.
 2. The owner can filter metal fills in private History and see metal, side, quantity, execution time and settled USD. Existing asset history remains readable and retains its pagination after upgrade.
 3. Metal positions, cash and History remain scoped to the owning strategy. A portfolio with metal holdings can be deleted under the existing closure rules and its retained records remain frozen.
 
-**Plans**: 7 of 9 complete
+**Plans**: 8 of 9 complete
 
 **Wave 1**
 
@@ -154,7 +154,7 @@ scheduler because the source's full-history CSV grows daily.
 
 **Wave 5** *(after Plan 34-03)*
 
-- [ ] [34-05-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-05-PLAN.md) — Show exact metal value and allocation in Portfolio and expire cached marks on time.
+- [x] [34-05-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-05-PLAN.md) — Show exact metal value and allocation in Portfolio and expire cached marks on time.
 
 **Wave 6** *(after Plans 34-05, 34-08 and 34-09)*
 
@@ -195,7 +195,7 @@ scheduler because the source's full-history CSV grows daily.
 | --- | --- | --- | --- |
 | 32. Qualify precious-metal sources and prices | 2/2 | Complete    | 2026-12-10 |
 | 33. Trade precious metals in existing portfolios | 7/7 | Complete    | 2026-12-10 |
-| 34. Reconcile metal holdings and History | 7/9 | In Progress|  |
+| 34. Reconcile metal holdings and History | 8/9 | In Progress|  |
 | 35. Verify recovery and production metal trading | 0/TBD | Not started | — |
 
 All 17 v1.8 requirements map once. Phases 33 and 34 use `frontend-design` for
