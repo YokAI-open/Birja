@@ -948,6 +948,51 @@ it("preserves stored starting cash, realised cash and a truthful empty state", a
   expect(screen.getByText("No holdings yet")).toBeVisible();
   expect(screen.getByRole("link", { name: "Explore Markets" })).toHaveAttribute("href", "/");
 });
+it("shows an unpriced metal position with exact ounces and cost without an unrelated trade link", async () => {
+  const p = cashPortfolio();
+  show({
+    ...p,
+    cash: "9996.17",
+    known_value: "9996.17",
+    valuation_complete: false,
+    unvalued_holding_count: 1,
+    total_value: null,
+    total_pl: null,
+    total_pl_percent: null,
+    cash_allocation_percent: null,
+    class_values: { ...p.class_values, cash: "9996.17", bonds: "0.00" },
+    class_allocation_percent: { cash: null, stocks: null, crypto: null, bonds: null },
+    pending_bond_cash: [],
+    holdings: [
+      {
+        ...stockHolding(),
+        asset_class: "metal",
+        symbol: "XAU",
+        name: "Gold",
+        quantity: "0.00100000",
+        cost_basis: "3.83",
+        average_cost: "3830.00000000",
+        stock_mark: null,
+        provider_asset_id: null,
+        mid: null,
+        current_value: null,
+        unrealized_pl: null,
+        unrealized_pl_percent: null,
+        allocation_percent: null,
+        as_of: null,
+        age_seconds: null,
+        status: "unpriced",
+      },
+    ],
+  });
+  expect(await screen.findByRole("region", { name: "Cash" })).toHaveTextContent("$9,996.17");
+  const holding = within(screen.getByRole("list", { name: "Holdings" })).getByRole("listitem");
+  expect(within(holding).getByRole("heading", { name: "Gold" })).toBeVisible();
+  expect(holding).toHaveTextContent("XAU · Metal");
+  expect(holding).toHaveTextContent("Valuation unavailable");
+  expect(holding).toHaveTextContent("0.001 troy oz · Cost $3.83");
+  expect(within(holding).queryByRole("link")).toBeNull();
+});
 it("hides unvalidated financial projections after refresh failure and preserves retry focus", async () => {
   const p = cashPortfolio();
   vi.stubGlobal(

@@ -95,6 +95,7 @@ function Return({ holding }: { holding: PortfolioHolding }) {
 }
 
 function Trade({ holding, target }: { holding: PortfolioHolding; target: PortfolioTarget }) {
+  if (holding.asset_class === "metal") return null;
   if (holding.asset_class === "bond") {
     if (!holding.is_active || !holding.issue_key) return null;
     return (
@@ -336,6 +337,9 @@ export function PortfolioHoldings({
               {(paymentsByIssue.size > 0 || filter === "bond") && (
                 <option value="bond">Bonds</option>
               )}
+              {(holdings.some((h) => h.asset_class === "metal") || filter === "metal") && (
+                <option value="metal">Metals</option>
+              )}
             </select>
             <select
               aria-label="Sort holdings"
@@ -365,7 +369,8 @@ export function PortfolioHoldings({
         <ul aria-label="Holdings" className="portfolio-holding-grid">
           {results.map((h) => {
             const isBond = h.asset_class === "bond";
-            const name = isBond ? h.name : h.symbol;
+            const isMetal = h.asset_class === "metal";
+            const name = isBond || isMetal ? h.name : h.symbol;
             const payments = h.issue_key ? paymentsByIssue.get(h.issue_key) : undefined;
             return (
               <li
@@ -384,38 +389,52 @@ export function PortfolioHoldings({
                     <p className="text-sm wrap-anywhere text-muted-foreground">
                       {!isBond && h.symbol !== h.name && (
                         <>
-                          <span>{h.name}</span>
+                          <span>{isMetal ? h.symbol : h.name}</span>
                           {" · "}
                         </>
                       )}
-                      {isBond ? "Bond" : h.asset_class === "stock" ? "Stock" : "Crypto"}
+                      {isBond
+                        ? "Bond"
+                        : isMetal
+                          ? "Metal"
+                          : h.asset_class === "stock"
+                            ? "Stock"
+                            : "Crypto"}
                     </p>
                   </div>
                 </div>
-                <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-                  <p className="text-2xl leading-tight font-semibold tracking-tight wrap-anywhere tabular-nums">
-                    <span className="sr-only">Current value: </span>
-                    <span>
-                      {h.current_value === null ? "Unavailable" : formatUsd(h.current_value)}
-                    </span>
-                  </p>
-                  {(!isBond || h.unrealized_pl !== null) && (
-                    <p className="text-sm wrap-anywhere tabular-nums">
-                      <span className="sr-only">Gain/loss: </span>
-                      <Return holding={h} />
-                    </p>
-                  )}
-                </div>
-                <HoldingStatus
-                  holding={h}
-                  elapsed={elapsed}
-                  freshSeconds={freshSeconds}
-                  staleSeconds={staleSeconds}
-                />
+                {isMetal ? (
+                  <p className="text-sm text-muted-foreground">Valuation unavailable</p>
+                ) : (
+                  <>
+                    <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                      <p className="text-2xl leading-tight font-semibold tracking-tight wrap-anywhere tabular-nums">
+                        <span className="sr-only">Current value: </span>
+                        <span>
+                          {h.current_value === null ? "Unavailable" : formatUsd(h.current_value)}
+                        </span>
+                      </p>
+                      {(!isBond || h.unrealized_pl !== null) && (
+                        <p className="text-sm wrap-anywhere tabular-nums">
+                          <span className="sr-only">Gain/loss: </span>
+                          <Return holding={h} />
+                        </p>
+                      )}
+                    </div>
+                    <HoldingStatus
+                      holding={h}
+                      elapsed={elapsed}
+                      freshSeconds={freshSeconds}
+                      staleSeconds={staleSeconds}
+                    />
+                  </>
+                )}
                 <div className="mt-auto flex flex-wrap items-end justify-between gap-3 border-t border-border pt-3">
                   <p className="min-w-0 text-sm wrap-anywhere text-muted-foreground tabular-nums">
                     {isBond ? (
                       `${formatBondFace(h.quantity)} face · Cost ${formatUsd(h.cost_basis)}`
+                    ) : isMetal ? (
+                      `${formatQuantity(h.quantity)} troy oz · Cost ${formatUsd(h.cost_basis)}`
                     ) : (
                       <>
                         <span className="sr-only">Quantity: </span>
@@ -428,7 +447,7 @@ export function PortfolioHoldings({
                   <Trade holding={h} target={target} />
                 </div>
                 {!!payments?.length && <BondPayments pending={payments} issueName={h.name} />}
-                {(!isBond || h.bond_mark?.state === "modeled") && (
+                {!isMetal && (!isBond || h.bond_mark?.state === "modeled") && (
                   <details className="group">
                     <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 text-sm text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
                       <ChevronDown aria-hidden="true" className="size-4 group-open:rotate-180" />

@@ -77,6 +77,52 @@ it("counts unvalued bonds alongside visible holdings and accepts zero or legacy 
     expect(isPortfolio({ ...unvalued, unvalued_bond_count: invalid })).toBe(false);
   }
 });
+it("accepts one exact unpriced metal holding without a fabricated price or stock identity", () => {
+  const p = cashPortfolio();
+  const metal = {
+    ...stockHolding(),
+    asset_class: "metal",
+    symbol: "XAU",
+    name: "Gold",
+    stock_mark: null,
+    provider_asset_id: null,
+    quantity: "0.00100000",
+    cost_basis: "3.83",
+    average_cost: "3830.00000000",
+    mid: null,
+    current_value: null,
+    unrealized_pl: null,
+    unrealized_pl_percent: null,
+    allocation_percent: null,
+    as_of: null,
+    age_seconds: null,
+    status: "unpriced",
+  };
+  const statement = {
+    ...p,
+    valuation_complete: false,
+    unvalued_holding_count: 1,
+    total_value: null,
+    total_pl: null,
+    total_pl_percent: null,
+    cash_allocation_percent: null,
+    class_values: { ...p.class_values, bonds: "0.00" },
+    class_allocation_percent: { cash: null, stocks: null, crypto: null, bonds: null },
+    pending_bond_cash: [],
+    holdings: [metal],
+  };
+  expect(isPortfolio(statement)).toBe(true);
+  expect(isPortfolio({ ...statement, unvalued_holding_count: 2 })).toBe(false);
+  for (const invalid of [
+    { mid: "3800.00" },
+    { symbol: "BTC" },
+    { provider_asset_id: "mistyped" },
+    { quantity: "0.00101000" },
+    { allocation_percent: "1.00" },
+  ]) {
+    expect(isPortfolio({ ...statement, holdings: [{ ...metal, ...invalid }] })).toBe(false);
+  }
+});
 it("accepts 0031 par, a modeled price at full precision, and a sold-out seller's coupon", () => {
   const due = bondPortfolio();
   expect(isPortfolio(due)).toBe(true);

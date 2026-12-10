@@ -179,8 +179,8 @@ async def _load_portfolio_snapshots(
         raise HTTPException(422, detail={"code": "invalid_input"})
     if portfolio_ids == []:
         return ()
-    # Compatibility admission is metadata only. Older approved schemas do not
-    # install the 0031 tables/functions, even for an account with no positions.
+    # Compatibility admission is metadata only. Older approved schemas can
+    # omit bond payment tables and functions even for a cash-only account.
     versions = (
         await (await db.connection()).scalars(
             text("SELECT version_num FROM public.alembic_version")
@@ -188,7 +188,7 @@ async def _load_portfolio_snapshots(
     ).all()
     if len(versions) != 1 or versions[0] not in SUPPORTED["portfolio"]:
         raise HTTPException(503, detail={"code": "service_unavailable"})
-    bond_aware = versions[0] == "0031"
+    bond_aware = versions[0] in SUPPORTED["bond_payment"]
     root_query = select(Account.id).where(
         Account.user_id == owner_id,
         Account.closed_at.is_(None),
@@ -617,6 +617,21 @@ def _assemble_snapshot(
                 )
                 positions.append(position)
                 bond_marks[row.coin_id] = current_bond_mark
+            continue
+        if row.asset_class == "metal":
+            positions.append(
+                PositionInput(
+                    row.symbol,
+                    row.name,
+                    row.is_active,
+                    row.quantity,
+                    row.cost_basis,
+                    None,
+                    None,
+                    asset_class="metal",
+                    coin_id=str(row.coin_id),
+                )
+            )
             continue
         stock = marks.get(row.coin_id)
         candidate = catalog.get(row.coin_id)
