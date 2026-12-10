@@ -478,7 +478,7 @@ async def test_real_resisted_group_does_not_starve_next_and_restarts_from_pendin
     restarted = await payments.run_bond_payment_cycle(book.scheduler, payments.BondPaymentCursor())
     assert restarted == payments.BondPaymentProgress("ok", attempted=1, posted=1)
     async with book.admin.begin() as conn:
-        await conn.execute(text("UPDATE public.alembic_version SET version_num='0032'"))
+        await conn.execute(text("UPDATE public.alembic_version SET version_num='0033'"))
     assert await payments.run_bond_payment_cycle(
         book.scheduler, payments.BondPaymentCursor()
     ) == payments.BondPaymentProgress("unavailable")

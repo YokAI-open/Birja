@@ -44,7 +44,7 @@ async def dividend_portfolio_case(engine, migrated, request):
         try:
             assert (
                 await conn.execute(text("SELECT version_num FROM alembic_version"))
-            ).scalar_one() == "0031"
+            ).scalar_one() == "0032"
             now = (await conn.execute(text("SELECT clock_timestamp()"))).scalar_one()
             owners = []
             for label in ("owner", "foreign"):

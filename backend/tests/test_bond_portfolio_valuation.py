@@ -150,7 +150,7 @@ async def test_retained_projection_omits_successor_fields_and_rejects_unknown_he
         assert old_shape["total_value"] is None and old_shape["known_value"] == "9775.88"
         assert old_shape["holdings"] == [] and "pending_bond_cash" not in old_shape
     async with migrator.begin() as conn:
-        await conn.execute(text("UPDATE public.alembic_version SET version_num='0032'"))
+        await conn.execute(text("UPDATE public.alembic_version SET version_num='0033'"))
     async with async_sessionmaker(admin).begin() as db:
         await db.execute(text("SET LOCAL ROLE birja_app"))
         with pytest.raises(HTTPException) as unavailable:
