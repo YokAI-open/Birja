@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search } from "lucide-react";
 import { MarketHistoryChange, MarketHistoryChart } from "@/components/MarketHistoryChart";
 import { MarketOpening } from "@/components/MarketOpening";
@@ -23,8 +23,10 @@ import {
   formatMetalPrice,
   METAL_SOURCE,
   metalDeadline,
+  metalDecimal,
   metalStateMessage,
   metalTradeRoute,
+  type MetalMarket,
   type MetalSymbol,
 } from "@/api/metals";
 import type { HistoryInstrument, HistoryRange } from "@/api/marketHistory";
@@ -400,6 +402,52 @@ function BondMarkets({
   );
 }
 
+type TimedMetalMarket = {
+  market: MetalMarket;
+  deadline: number | null;
+  expiredOnArrival: boolean;
+};
+
+function timedMetalMarket(market: MetalMarket, started: number): TimedMetalMarket {
+  const deadline = metalDeadline(market, started);
+  return { market, deadline, expiredOnArrival: deadline !== null && performance.now() >= deadline };
+}
+
+async function fetchTimedMetalRoster({ signal }: { signal: AbortSignal }) {
+  const started = performance.now();
+  return (await fetchMetals(signal)).map((market) => timedMetalMarket(market, started));
+}
+
+function latestMetalMarket(roster: TimedMetalMarket, detail?: TimedMetalMarket) {
+  if (!detail) return roster;
+  const difference = Date.parse(detail.market.as_of) - Date.parse(roster.market.as_of);
+  if (difference) return difference > 0 ? detail : roster;
+
+  // At equal server times, neither endpoint can grant permission the other withheld.
+  const rosterMark = roster.market.mark;
+  const detailMark = detail.market.mark;
+  if (!rosterMark) return roster;
+  if (!detailMark) return detail;
+  if (
+    rosterMark.quote_id !== detailMark.quote_id ||
+    metalDecimal(rosterMark.price) !== metalDecimal(detailMark.price)
+  ) {
+    return {
+      market: {
+        ...roster.market,
+        mark: null,
+        valid_until: null,
+        state: "review_unavailable" as const,
+      },
+      deadline: null,
+      expiredOnArrival: false,
+    };
+  }
+  if (roster.deadline === null) return roster;
+  if (detail.deadline === null) return detail;
+  return roster.deadline <= detail.deadline ? roster : detail;
+}
+
 function MetalMarkets({
   selection,
   onSelection,
@@ -418,52 +466,62 @@ function MetalMarkets({
   const heading = useRef<HTMLHeadingElement>(null);
   const list = useQuery({
     queryKey: ["metals", email, epoch, "list"],
-    queryFn: ({ signal }) => fetchMetals(signal),
+    queryFn: fetchTimedMetalRoster,
     enabled: email !== null,
     retry: false,
     gcTime: 0,
     refetchInterval: 30_000,
   });
-  const items = !list.isError ? list.data : undefined;
-  const selected = items?.find((item) => item.symbol === selection) ?? items?.[0];
-  const symbol = selected?.symbol;
-  const detail = useQuery({
-    queryKey: ["metals", email, epoch, "detail", symbol],
-    queryFn: async ({ signal }) => {
-      const started = performance.now();
-      const market = await fetchMetalMarket(symbol!, signal);
-      const deadline = metalDeadline(market, started);
-      return {
-        market,
-        deadline,
-        expiredOnArrival: deadline !== null && performance.now() >= deadline,
-      };
-    },
-    enabled: email !== null && symbol !== undefined,
-    retry: false,
-    gcTime: 0,
-    refetchInterval: 30_000,
+  const roster = list.data;
+  const visibleIndex =
+    roster && !list.isError
+      ? Math.max(
+          0,
+          roster.findIndex(({ market }) => market.symbol === selection),
+        )
+      : -1;
+  const details = useQueries({
+    // Keep permission from a visited row while rendering the roster. Only the
+    // selected row fetches or refreshes its detail endpoint.
+    queries: (roster ?? []).map(({ market: { symbol } }, index) => ({
+      queryKey: ["metals", email, epoch, "detail", symbol],
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
+        const started = performance.now();
+        return timedMetalMarket(await fetchMetalMarket(symbol, signal), started);
+      },
+      enabled: email !== null && index === visibleIndex,
+      retry: false,
+      gcTime: 0,
+      refetchInterval: 30_000,
+    })),
   });
-  const timed = !detail.isError ? detail.data : undefined;
+  const items = !list.isError
+    ? roster?.map((row, index) => latestMetalMarket(row, details[index]?.data))
+    : undefined;
+  const timed = items?.[visibleIndex];
+  const detail = details[visibleIndex];
   const market = timed?.market;
   const deadline = timed?.deadline ?? null;
   const cutoff = market?.valid_until ? `${market.symbol}/${market.valid_until}` : null;
   const expired = timed?.expiredOnArrival === true || (cutoff !== null && cutoff === expiredCutoff);
-  const { refetch: refetchDetail } = detail;
+  const refetchDetail = detail?.refetch;
+  const { refetch: refetchList } = list;
   useEffect(() => {
     if (deadline === null || cutoff === null || cutoff === expiredCutoff) return;
     const timer = window.setTimeout(
       () => {
         setExpiredCutoff(cutoff);
-        void refetchDetail({ cancelRefetch: false });
+        void refetchList({ cancelRefetch: false });
+        void refetchDetail?.({ cancelRefetch: false });
       },
       Math.max(0, Math.ceil(deadline - performance.now())),
     );
     return () => window.clearTimeout(timer);
-  }, [cutoff, deadline, expiredCutoff, refetchDetail]);
-  const executable = market?.mark != null && deadline !== null && !expired;
-  const reason = market && metalStateMessage(market.state, executable);
-  const hasVisiblePrice = Boolean(market?.mark || items?.some((item) => item.mark));
+  }, [cutoff, deadline, expiredCutoff, refetchDetail, refetchList]);
+  const eligible = market?.mark != null && deadline !== null && !expired;
+  const executable = eligible && detail?.data !== undefined && !detail.isError;
+  const reason = market && metalStateMessage(market.state, eligible);
+  const hasVisiblePrice = Boolean(items?.some(({ market }) => market.mark));
 
   function select(symbol: MetalSymbol) {
     onSelection(symbol);
@@ -498,9 +556,9 @@ function MetalMarkets({
             </div>
           ) : (
             <ul aria-label="Metals" className="market-list">
-              {items.map((item) => {
-                const active = selected?.symbol === item.symbol;
-                const mark = active && market ? market.mark : item.mark;
+              {items.map(({ market: item }) => {
+                const active = market?.symbol === item.symbol;
+                const { mark } = item;
                 return (
                   <li key={item.symbol}>
                     <button
@@ -528,7 +586,7 @@ function MetalMarkets({
             </ul>
           )}
         </section>
-        {selected && (
+        {market && (
           <section className="market-detail" aria-labelledby="market-metal">
             <button
               type="button"
@@ -543,23 +601,19 @@ function MetalMarkets({
               tabIndex={-1}
               className="scroll-mt-4 text-2xl leading-tight font-semibold tracking-tight"
             >
-              {selected.name}
+              {market.name}
             </h2>
-            {detail.isError ? (
+            {detail?.isError ? (
               <div className="mt-4 flex flex-wrap items-center gap-3">
                 <p role="status">Couldn’t load this metal.</p>
                 <button
                   type="button"
                   className="min-h-11 underline"
-                  onClick={() => void refetchDetail()}
+                  onClick={() => void refetchDetail?.()}
                 >
                   Try again
                 </button>
               </div>
-            ) : !market ? (
-              <p role="status" className="mt-4">
-                Loading metal details…
-              </p>
             ) : (
               <>
                 {market.mark && (
