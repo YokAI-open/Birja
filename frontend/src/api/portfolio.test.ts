@@ -172,6 +172,122 @@ it("accepts 0031 par, a modeled price at full precision, and a sold-out seller's
   expect(isPortfolio(sold)).toBe(true);
 });
 
+it("reads exact licensed metal facts, including a zero-cent value and zero basis", () => {
+  const portfolio = cashPortfolio();
+  portfolio.starting_cash = "10000.01";
+  portfolio.total_pl = "-0.00";
+  const mark = {
+    state: "valued",
+    reason: null,
+    price_date: "2026-11-10",
+    basis: "utc_daily_composite_close",
+    source: "worldspotrate",
+    attribution: "WorldSpotRate",
+    license_url: "https://creativecommons.org/licenses/by/4.0/",
+    valid_until: "2026-11-10T15:00:10.000001Z",
+    observation_id: "9223372036854775807",
+    review_revision: "9007199254740993",
+  };
+  const metal = {
+    ...stockHolding(),
+    asset_class: "metal",
+    symbol: "XAU",
+    name: "Gold",
+    provider_asset_id: null,
+    stock_mark: null,
+    metal_mark: mark,
+    quantity: "0.00100000",
+    cost_basis: "0.00",
+    average_cost: "0.00000000",
+    mid: "5.00000000",
+    current_value: "0.00",
+    unrealized_pl: "0.00",
+    unrealized_pl_percent: null,
+    allocation_percent: "0.00",
+    as_of: "2026-11-10T00:00:00Z",
+    age_seconds: 54010,
+  };
+  const complete = {
+    ...portfolio,
+    class_values: { ...portfolio.class_values, bonds: "0.00", metals: "0.00" },
+    class_allocation_percent: {
+      ...portfolio.class_allocation_percent,
+      bonds: "0.00",
+      metals: "0.00",
+    },
+    pending_bond_cash: [],
+    prices_as_of: metal.as_of,
+    holdings: [metal],
+  };
+  expect(isPortfolio(complete)).toBe(true);
+  for (const change of [
+    { valid_until: "2026-11-10T15:00:10+00:00" },
+    { valid_until: "2026-11-10T16:00:10+01:00" },
+    { price_date: "2026-11-09" },
+    { license_url: "https://example.com/license" },
+    { observation_id: "9223372036854775808" },
+    { review_revision: "09007199254740993" },
+    { attribution: "" },
+  ]) {
+    expect(
+      isPortfolio({
+        ...complete,
+        holdings: [{ ...complete.holdings[0], metal_mark: { ...mark, ...change } }],
+      }),
+    ).toBe(false);
+  }
+  for (const change of [
+    { metal_mark: undefined },
+    { quantity: "0.00099999" },
+    { mid: "0.00000000" },
+    { current_value: null },
+    { current_value: "0.01" },
+    { unrealized_pl_percent: "0.00" },
+  ]) {
+    expect(isPortfolio({ ...complete, holdings: [{ ...complete.holdings[0], ...change }] })).toBe(
+      false,
+    );
+  }
+  const unavailable = {
+    ...complete,
+    total_value: null,
+    total_pl: null,
+    total_pl_percent: null,
+    cash_allocation_percent: null,
+    valuation_complete: false,
+    unvalued_holding_count: 1,
+    class_values: { ...complete.class_values, metals: null },
+    class_allocation_percent: { cash: null, stocks: null, crypto: null, bonds: null, metals: null },
+    prices_as_of: null,
+    holdings: [
+      {
+        ...complete.holdings[0],
+        mid: null,
+        current_value: null,
+        unrealized_pl: null,
+        allocation_percent: null,
+        as_of: null,
+        age_seconds: null,
+        status: "unpriced",
+        metal_mark: {
+          state: "unavailable",
+          reason: "review_unavailable",
+          price_date: null,
+          basis: null,
+          source: null,
+          attribution: null,
+          license_url: null,
+          valid_until: null,
+          observation_id: null,
+          review_revision: mark.review_revision,
+        },
+      },
+    ],
+  };
+  expect(isPortfolio(unavailable)).toBe(true);
+  expect(isPortfolio({ ...unavailable, class_values: complete.class_values })).toBe(false);
+});
+
 it("keeps the cent carried by an exact bond model mark just above a half cent", () => {
   const portfolio = bondPortfolio();
   const priceTail = "0".repeat(56) + "1";
