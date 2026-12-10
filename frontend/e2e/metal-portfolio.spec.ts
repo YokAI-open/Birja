@@ -126,10 +126,10 @@ async function fillOtherAssets(page: Page, id: string) {
   await page.goto(`/portfolios/${id}/trade/stocks/AAPL`);
   await page.getByLabel("Whole-share quantity").fill("1");
   await expect(button(page, "Preview trade")).toBeEnabled();
-  await button(page, "Preview trade").press("Enter");
+  await button(page, "Preview trade").click();
   await expect(button(page, "Confirm buy")).toBeEnabled();
   const stock = post(page, `${api}/${id}/stock-trades`);
-  await button(page, "Confirm buy").press("Enter");
+  await button(page, "Confirm buy").click();
   expect((await stock).status()).toBe(201);
   await page.goto(`/portfolios/${id}/trade/bonds/${treasury}`);
   await twoStep(
@@ -144,7 +144,7 @@ async function fillOtherAssets(page: Page, id: string) {
   for (let attempt = 0; attempt < 3; attempt++) {
     const fill = post(page, `${api}/${id}/trades`);
     await expect(button(page, "Confirm buy")).toBeEnabled();
-    await button(page, "Confirm buy").press("Enter");
+    await button(page, "Confirm buy").click();
     const response = await fill;
     if (response.status() === 201) return;
     expect((await response.json()).detail.code).toBe("price_changed");
