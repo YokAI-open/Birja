@@ -5,19 +5,23 @@ from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from itertools import groupby
+from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import and_, bindparam, select, text
+from sqlalchemy import Result, and_, bindparam, select, text
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import MarketValuationSettings
-from app.db.schema_contract import SchemaAdmissionError, require_schema
-from app.models.portfolio_daily_value import PortfolioDailyValue
+from app.db.schema_contract import SUPPORTED, SchemaAdmissionError, require_schema
+from app.models.portfolio_daily_value import PortfolioDailyMetalValue, PortfolioDailyValue
+from app.models.price import Coin
 from app.models.user import Account
 from app.schemas.portfolio_daily_values import (
     PortfolioDailyHistory,
+    PortfolioDailyMetalHolding,
     PortfolioDailyPoint,
     PortfolioDailySeries,
 )
@@ -136,11 +140,12 @@ async def read_portfolio_daily_history(
         .limit(10)
         .cte("owned_daily_roots")
     )
-    points: dict[int, list[PortfolioDailyPoint]] = {}
+    portfolios: list[PortfolioDailySeries] = []
     try:
         async with asyncio.timeout(5):
-            await require_schema(await db.connection(), consumer="portfolio_daily")
-            rows = await db.execute(
+            revision = await require_schema(await db.connection(), consumer="portfolio_daily")
+            metal_aware = revision in SUPPORTED["metal_daily"]
+            visible = (
                 select(
                     roots.c.id,
                     daily.utc_day,
@@ -159,24 +164,64 @@ async def read_portfolio_daily_history(
                 )
                 .order_by(roots.c.id, daily.utc_day)
             )
-            for row in rows:
-                series = points.setdefault(row.id, [])
-                if row.utc_day is not None:
+            rows: Result[Any]
+            if metal_aware:
+                metal = PortfolioDailyMetalValue
+                rows = await db.execute(
+                    visible.add_columns(
+                        Coin.symbol,
+                        metal.quantity,
+                        metal.cost_basis,
+                        metal.current_value,
+                        metal.unrealized_pl,
+                        metal.unrealized_pl_percent,
+                        metal.allocation_percent,
+                        metal.unavailable_reason,
+                    )
+                    .outerjoin(metal, metal.daily_value_id == daily.id)
+                    .outerjoin(Coin, and_(Coin.id == metal.coin_id, Coin.asset_class == "metal"))
+                    .order_by(Coin.sort_order, Coin.id)
+                )
+            else:
+                rows = await db.execute(visible)
+            for root, root_rows in groupby(rows, key=lambda row: row.id):
+                series: list[PortfolioDailyPoint] = []
+                for day, point_rows in groupby(root_rows, key=lambda row: row.utc_day):
+                    if day is None:
+                        continue
+                    related = list(point_rows)
+                    point = related[0]
+                    holdings = [
+                        PortfolioDailyMetalHolding(
+                            symbol=row.symbol,
+                            quantity=row.quantity,
+                            cost_basis=row.cost_basis,
+                            current_value=row.current_value,
+                            unrealized_pl=row.unrealized_pl,
+                            unrealized_pl_percent=row.unrealized_pl_percent,
+                            allocation_percent=row.allocation_percent,
+                            unavailable_reason=row.unavailable_reason,
+                        )
+                        for row in related
+                        if metal_aware and row.symbol is not None
+                    ]
                     series.append(
                         PortfolioDailyPoint(
-                            utc_day=row.utc_day,
-                            captured_at=row.captured_at.astimezone(UTC),
-                            total_value=row.total_value,
-                            valuation_complete=row.valuation_complete,
+                            utc_day=day,
+                            captured_at=point.captured_at.astimezone(UTC),
+                            total_value=point.total_value,
+                            valuation_complete=point.valuation_complete,
+                            metal_holdings=holdings or None,
                         )
                     )
-            await fence_owned_active_portfolios(db, owner_id, list(points))
+                portfolios.append(PortfolioDailySeries(portfolio_id=root, points=series))
+            await fence_owned_active_portfolios(
+                db, owner_id, [portfolio.portfolio_id for portfolio in portfolios]
+            )
     except SchemaAdmissionError, SQLAlchemyError, TimeoutError:
         raise HTTPException(503, detail={"code": "service_unavailable"}) from None
     return PortfolioDailyHistory(
         start_day=start_day,
         end_day=end_day,
-        portfolios=[
-            PortfolioDailySeries(portfolio_id=key, points=items) for key, items in points.items()
-        ],
+        portfolios=portfolios,
     )
