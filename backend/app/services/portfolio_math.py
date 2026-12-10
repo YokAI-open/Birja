@@ -38,6 +38,7 @@ class ClassValues:
     stocks: Decimal | None
     crypto: Decimal | None
     bonds: Decimal | None
+    metals: Decimal | None
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,7 @@ class ClassAllocation:
     stocks: Decimal | None
     crypto: Decimal | None
     bonds: Decimal | None
+    metals: Decimal | None
 
 
 @dataclass(frozen=True)
@@ -154,7 +156,7 @@ def calculate_portfolio(
                 else None
             )
 
-        stocks, crypto = class_value("stock"), class_value("crypto")
+        stocks, crypto, metals = (class_value(asset) for asset in ("stock", "crypto", "metal"))
         bonds = None
         if not unvalued_bond_count:
             bonds = detached + sum(
@@ -184,9 +186,14 @@ def calculate_portfolio(
                 _round(stocks) if stocks is not None else None,
                 _round(crypto) if crypto is not None else None,
                 _round(bonds) if bonds is not None else None,
+                _round(metals) if metals is not None else None,
             ),
             class_allocation_percent=ClassAllocation(
-                allocation(cash), allocation(stocks), allocation(crypto), allocation(bonds)
+                allocation(cash),
+                allocation(stocks),
+                allocation(crypto),
+                allocation(bonds),
+                allocation(metals),
             ),
             pending_bond_cash=pending_bond_cash,
         )
