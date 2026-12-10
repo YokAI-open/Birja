@@ -6,7 +6,7 @@ status: planning
 last_updated: "2026-12-10T12:37:55.481Z"
 last_activity: 2026-12-10
 progress:
-  total_phases: 0
+  total_phases: 4
   completed_phases: 0
   total_plans: 0
   completed_plans: 0
@@ -20,15 +20,16 @@ progress:
 Core value: Make a trade at a real, recent price and see its value and
 return to the cent. [Project](PROJECT.md)
 
-Current focus is v1.8 Precious Metals Trading.
-[Project](PROJECT.md#current-milestone-v18-precious-metals-trading)
+Current focus is Phase 32 source and price qualification for v1.8.
+[Project](PROJECT.md#current-milestone-v18-precious-metals-trading) ·
+[Roadmap](ROADMAP.md#phase-32-qualify-precious-metal-sources-and-prices)
 
 ## Current Position
 
-Phase: Not started (defining requirements)
+Phase: 32 of 35 (Qualify precious-metal sources and prices)
 Plan: —
-Status: Defining requirements
-Last activity: 2026-12-10 — Milestone v1.8 started
+Status: Ready to plan
+Last activity: 2026-12-10 — Mapped the 17 approved v1.8 requirements to Phases 32–35
 
 ## Bond source qualification
 
@@ -72,11 +73,16 @@ Phases 26 and 27. [Handoff](milestones/v1.6-OPEN-HANDOFF.md)
 
 ### Decisions
 
+- The owner approved XAU, XAG and XPT simulated trading in existing USD
+  portfolios. Prefer qualified intraday prices with delay up to 15 minutes.
+  An independently qualified daily reference is acceptable when suitable
+  free intraday prices are unavailable. [Requirements](REQUIREMENTS.md)
+
 - The owner approved BOND-01 through BOND-20 for nominal USD Treasuries
   and reviewed U.S. corporate bonds. The simulator may use explicitly
   labelled model prices from verified market yields. Bond trades use
   the selected private portfolio, immediate virtual settlement and zero
-  fees or added spread. [Requirements](REQUIREMENTS.md)
+  fees or added spread. [Requirements](milestones/v1.7-REQUIREMENTS.md)
 
 - The owner approved DIV-06 through DIV-13 and the two-phase roadmap.
 - The configured production launch date uses `America/New_York`. A verified
@@ -132,5 +138,5 @@ December 5. That test used the previous release. [Renewal recheck](phases/26-res
 ## Session
 
 Last Date: 2026-12-10
-Stopped at: The owner approved the 17 v1.8 requirements on 2026-12-10.
-Resume file: REQUIREMENTS.md
+Stopped at: The 17 approved v1.8 requirements are mapped to Phases 32–35.
+Resume file: ROADMAP.md#phase-32-qualify-precious-metal-sources-and-prices

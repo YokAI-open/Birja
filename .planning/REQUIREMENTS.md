@@ -99,6 +99,26 @@ instruments, leverage, short sales, taxes and paid data subscriptions.
 
 ## Traceability
 
-To be mapped in the v1.8 roadmap.
+| Requirement | Phase | Status |
+| --- | --- | --- |
+| METAL-01 | Phase 32 | Pending |
+| METAL-02 | Phase 32 | Pending |
+| METAL-03 | Phase 33 | Pending |
+| METAL-04 | Phase 33 | Pending |
+| METAL-05 | Phase 33 | Pending |
+| METAL-06 | Phase 33 | Pending |
+| METAL-07 | Phase 33 | Pending |
+| METAL-08 | Phase 33 | Pending |
+| METAL-09 | Phase 33 | Pending |
+| METAL-10 | Phase 33 | Pending |
+| METAL-11 | Phase 34 | Pending |
+| METAL-12 | Phase 34 | Pending |
+| METAL-13 | Phase 34 | Pending |
+| METAL-14 | Phase 35 | Pending |
+| METAL-15 | Phase 35 | Pending |
+| METAL-16 | Phase 35 | Pending |
+| METAL-17 | Phase 35 | Pending |
+
+All 17 requirements map to one phase in the [v1.8 roadmap](ROADMAP.md).
 
 *Defined 2026-12-10.*
