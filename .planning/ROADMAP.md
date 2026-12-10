@@ -131,7 +131,44 @@ scheduler because the source's full-history CSV grows daily.
 2. The owner can filter metal fills in private History and see metal, side, quantity, execution time and settled USD. Existing asset history remains readable and retains its pagination after upgrade.
 3. Metal positions, cash and History remain scoped to the owning strategy. A portfolio with metal holdings can be deleted under the existing closure rules and its retained records remain frozen.
 
-**Plans**: TBD
+**Plans**: 0 of 9 complete
+
+**Wave 1**
+
+- [ ] [34-01-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-01-PLAN.md) — Add typed daily metal records and an atomic first-capture append.
+
+**Wave 2** *(after Wave 1)*
+
+- [ ] [34-07-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-07-PLAN.md) — Verify exact `0033` catalogue, restricted roles, startup and predecessor compatibility.
+
+**Wave 3** *(after Wave 2)*
+
+- [ ] [34-02-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-02-PLAN.md) — Reconcile current holdings and totals from permitted metal prices in owned portfolios.
+- [ ] [34-04-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-04-PLAN.md) — Add original metal fills to mixed private History with compatible pagination.
+- [ ] [34-08-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-08-PLAN.md) — Carry the exact successor through existing financial fixtures and startup diagnostics.
+
+**Wave 4** *(after the valuation and History plans in Wave 3)*
+
+- [ ] [34-03-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-03-PLAN.md) — Capture and read exact daily holdings and prove that closure freezes retained records.
+- [ ] [34-09-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-09-PLAN.md) — Add Metals to the existing History filters and disclosure.
+
+**Wave 5** *(after Plan 34-03)*
+
+- [ ] [34-05-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-05-PLAN.md) — Show exact metal value and allocation in Portfolio and expire cached marks on time.
+
+**Wave 6** *(after Plans 34-05, 34-08 and 34-09)*
+
+- [ ] [34-06-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-06-PLAN.md) — Reconcile the compiled successor in one affected browser and PostgreSQL campaign.
+
+**Cross-cutting constraints**
+
+- Use licensed daily prices before the effective exclusive deadline. Missing marks preserve exact known values and make dependent totals unavailable.
+- Keep owning portfolio scope across valuation, capture, pagination and closure. Preserve earlier aggregate points and cursor formats.
+- Phase 35 qualifies the exact serving successor, current-source hosted recovery and production operation.
+
+[Research](phases/34-reconcile-metal-holdings-and-history/34-RESEARCH.md) ·
+[UI contract](phases/34-reconcile-metal-holdings-and-history/34-UI-SPEC.md) ·
+[Validation](phases/34-reconcile-metal-holdings-and-history/34-VALIDATION.md)
 
 **UI hint**: yes
 
@@ -146,7 +183,7 @@ scheduler because the source's full-history CSV grows daily.
 **Success Criteria** (what must be TRUE):
 
 1. Required release CI proves all six buy and sell cases against the built application, including exact cash, stale and repriced refusal, cross-asset contention, original receipt replay and a compatible collector restart.
-2. A populated `0031` predecessor upgrades and restores exactly through the existing encrypted recovery process. The release qualifies the exact current source and a successor recovery profile in the required hosted ops job. The same verified encrypted archive reproduces metal holdings, balances, receipts and History. Retrying an original order makes no second ledger change. The historical `0031` profile remains bound to its retained source.
+2. The release proves both the populated `0031 → 0032 → 0033` path and the direct populated `0032 → 0033` path. The required hosted ops job qualifies exact current `0033` source with its own recovery profile. The same verified encrypted archive reproduces metal holdings, balances, daily records, receipts and History. Retrying an original order makes no second ledger change. The historical `0031` profile remains bound to its retained source.
 3. An automated preflight on the actual production target applies the same acceptance rules as release CI. It verifies effective release configuration, admitted source, a usable quote for each metal, the collector's ability to advance and the applicable trading window. A failed preflight prevents rollout.
 4. After deployment, a real-source simulated buy and sell for each metal reconcile to the serving receipt, cash, holdings and private History. A subsequent collection cycle and an independent restore pass before milestone completion.
 
@@ -158,7 +195,7 @@ scheduler because the source's full-history CSV grows daily.
 | --- | --- | --- | --- |
 | 32. Qualify precious-metal sources and prices | 2/2 | Complete    | 2026-12-10 |
 | 33. Trade precious metals in existing portfolios | 7/7 | Complete    | 2026-12-10 |
-| 34. Reconcile metal holdings and History | 0/TBD | Not started | — |
+| 34. Reconcile metal holdings and History | 0/9 | Planned | — |
 | 35. Verify recovery and production metal trading | 0/TBD | Not started | — |
 
 All 17 v1.8 requirements map once. Phases 33 and 34 use `frontend-design` for
