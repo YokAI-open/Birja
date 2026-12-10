@@ -119,7 +119,7 @@ class BrowserContracts(unittest.TestCase):
         expected = ('auth', 'csp', 'health', 'markets', 'trade', 'stocks',
                     'stock-trades', 'stock-catalog', 'stock-actions', 'dividends-history',
                     'portfolio-history', 'portfolio-ownership', 'portfolio-strategies',
-                    'portfolio-deletion', 'bond-trades', 'bond-payments', 'metal-trades')
+                    'portfolio-deletion', 'bond-trades', 'bond-payments', 'metal-trades', 'metal-portfolio')
         self.assertEqual(runner.browser_specs('all'),
                          ['e2e/' + name + '.spec.ts' for name in expected])
         with self.assertRaises(ValueError):
@@ -149,7 +149,7 @@ class BrowserContracts(unittest.TestCase):
         calls = self.command(suite='metals')
         browser = next(call for call in calls if call[0].endswith('/playwright'))
         self.assertEqual([arg for arg in browser if arg.endswith('.spec.ts')],
-                         ['e2e/metal-trades.spec.ts'])
+                         ['e2e/metal-trades.spec.ts', 'e2e/metal-portfolio.spec.ts'])
         enrolled = next(i for i, call in enumerate(calls) if 'metal-prepare' in call)
         initial = next(i for i, call in enumerate(calls) if '/e2e/metal-price-fixture.py' in call)
         self.assertLess(enrolled, initial)
