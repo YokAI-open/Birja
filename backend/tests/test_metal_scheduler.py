@@ -97,7 +97,8 @@ async def metal_db(engine: AsyncEngine, migrated: None) -> AsyncIterator[MetalDa
         async with engine.begin() as conn:
             await conn.execute(
                 text(
-                    "TRUNCATE metal_collection_slots, metal_fill_facts, "
+                    "TRUNCATE portfolio_daily_metal_values, metal_collection_slots, "
+                    "metal_fill_facts, "
                     "metal_observations, metal_source_reviews"
                 )
             )
