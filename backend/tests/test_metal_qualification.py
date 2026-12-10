@@ -217,6 +217,8 @@ def test_stale_reread_at_fractional_second_over_900_is_refused(
     [
         ({"observed_at": OBSERVED + timedelta(microseconds=1)}, "invalid_observation_clock"),
         ({"retrieved_at": OBSERVED + timedelta(microseconds=1)}, "invalid_observation_clock"),
+        ({"computed_at": OBSERVED + timedelta(microseconds=1)}, "invalid_observation_clock"),
+        ({"computed_at": OBSERVED - timedelta(microseconds=1)}, "invalid_observation_clock"),
         ({"observed_at": OBSERVED.replace(tzinfo=None)}, "invalid_observation_clock"),
         (
             {"observed_at": OBSERVED.astimezone(timezone(timedelta(hours=1)))},
@@ -360,12 +362,19 @@ def daily_policy() -> DailyPolicy:
     )
 
 
+@pytest.fixture
+def daily_review(review: UsageReview) -> UsageReview:
+    return replace(
+        review, identity=DAILY_IDENTITY, receipt_fields=REQUIRED_RECEIPT_FIELDS | {"price_date"}
+    )
+
+
 def test_qualify_daily_retains_the_original_friday_close_through_weekend(
-    daily_observation: MetalObservation, review: UsageReview, daily_policy: DailyPolicy
+    daily_observation: MetalObservation, daily_review: UsageReview, daily_policy: DailyPolicy
 ) -> None:
     result = qualify_observation(
         daily_observation,
-        replace(review, identity=DAILY_IDENTITY),
+        daily_review,
         daily_policy,
         as_of=WEEKEND,
         starting_cash=STARTING_CASH,
@@ -376,20 +385,19 @@ def test_qualify_daily_retains_the_original_friday_close_through_weekend(
 
 
 def test_qualify_daily_uses_earliest_time_for_date_only_observation(
-    daily_observation: MetalObservation, review: UsageReview, daily_policy: DailyPolicy
+    daily_observation: MetalObservation, daily_review: UsageReview, daily_policy: DailyPolicy
 ) -> None:
     earliest = datetime(2026, 12, 11, 5, tzinfo=UTC)
-    scope = replace(review, identity=DAILY_IDENTITY)
     observation = replace(daily_observation, observation_precision="date", observed_at=earliest)
     policy = replace(daily_policy, observation_precision="date")
     result = qualify_observation(
-        observation, scope, policy, as_of=WEEKEND, starting_cash=STARTING_CASH
+        observation, daily_review, policy, as_of=WEEKEND, starting_cash=STARTING_CASH
     )
     assert result.age == WEEKEND - earliest
     with pytest.raises(MetalRefused, match="invalid_daily_observation"):
         qualify_observation(
             replace(observation, observed_at=FRIDAY_CLOSE),
-            scope,
+            daily_review,
             policy,
             as_of=WEEKEND,
             starting_cash=STARTING_CASH,
@@ -397,13 +405,12 @@ def test_qualify_daily_uses_earliest_time_for_date_only_observation(
 
 
 def test_qualify_daily_honors_publication_grace_and_absolute_age(
-    daily_observation: MetalObservation, review: UsageReview, daily_policy: DailyPolicy
+    daily_observation: MetalObservation, daily_review: UsageReview, daily_policy: DailyPolicy
 ) -> None:
-    scope = replace(review, identity=DAILY_IDENTITY)
     grace_deadline = NEXT_PUBLICATION + timedelta(seconds=daily_policy.grace_seconds)
     qualify_observation(
         daily_observation,
-        scope,
+        daily_review,
         daily_policy,
         as_of=grace_deadline - timedelta(microseconds=1),
         starting_cash=STARTING_CASH,
@@ -411,7 +418,7 @@ def test_qualify_daily_honors_publication_grace_and_absolute_age(
     with pytest.raises(MetalRefused, match="missed_daily_publication"):
         qualify_observation(
             daily_observation,
-            scope,
+            daily_review,
             daily_policy,
             as_of=grace_deadline,
             starting_cash=STARTING_CASH,
@@ -420,7 +427,7 @@ def test_qualify_daily_honors_publication_grace_and_absolute_age(
     with pytest.raises(MetalRefused, match="daily_expired"):
         qualify_observation(
             daily_observation,
-            scope,
+            daily_review,
             short_policy,
             as_of=FRIDAY_CLOSE + timedelta(days=2),
             starting_cash=STARTING_CASH,
@@ -443,7 +450,7 @@ def test_qualify_daily_honors_publication_grace_and_absolute_age(
 )
 def test_qualify_daily_refuses_unproved_publication_and_reclassification(
     daily_observation: MetalObservation,
-    review: UsageReview,
+    daily_review: UsageReview,
     daily_policy: DailyPolicy,
     changes: dict[str, object],
     reason: str,
@@ -451,7 +458,7 @@ def test_qualify_daily_refuses_unproved_publication_and_reclassification(
     with pytest.raises(MetalRefused, match=reason):
         qualify_observation(
             replace(daily_observation, **changes),
-            replace(review, identity=DAILY_IDENTITY),
+            daily_review,
             daily_policy,
             as_of=WEEKEND,
             starting_cash=STARTING_CASH,
@@ -459,13 +466,26 @@ def test_qualify_daily_refuses_unproved_publication_and_reclassification(
 
 
 def test_qualify_daily_rejects_an_unresolved_schedule(
-    daily_observation: MetalObservation, review: UsageReview, daily_policy: DailyPolicy
+    daily_observation: MetalObservation, daily_review: UsageReview, daily_policy: DailyPolicy
 ) -> None:
     with pytest.raises(MetalRefused, match="invalid_daily_policy"):
         qualify_observation(
             daily_observation,
-            replace(review, identity=DAILY_IDENTITY),
+            daily_review,
             replace(daily_policy, publication_zone="Synthetic/Unknown"),
+            as_of=WEEKEND,
+            starting_cash=STARTING_CASH,
+        )
+
+
+def test_qualify_requires_retention_of_the_original_daily_date(
+    daily_observation: MetalObservation, daily_review: UsageReview, daily_policy: DailyPolicy
+) -> None:
+    with pytest.raises(MetalRefused, match="review_usage_incomplete"):
+        qualify_observation(
+            daily_observation,
+            replace(daily_review, receipt_fields=REQUIRED_RECEIPT_FIELDS),
+            daily_policy,
             as_of=WEEKEND,
             starting_cash=STARTING_CASH,
         )
