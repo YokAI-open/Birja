@@ -317,6 +317,7 @@ async def test_real_legacy14_entry_and_final_bootstrap_preserve_original_finance
         DEFAULT_ACL_0023_SQL,
     )
     from app.db.schema_contract import require_schema
+    from tests.test_migrations import run_test_migration
 
     child, root = await prepare_legacy14(portfolio_migration_db, private=private)
     try:
@@ -355,6 +356,20 @@ async def test_real_legacy14_entry_and_final_bootstrap_preserve_original_finance
             )
             assert await migration.require_migrator(conn) == target
         if target == "0033":
+            # Before the final roles are applied, an empty downgrade preserves
+            # the inherited legacy privileges and the original financial rows.
+            await asyncio.to_thread(run_test_migration, "0032", down=True)
+            async with child.connect() as conn:
+                assert await migration.require_migrator(conn) == "0032"
+                assert await conn.scalar(text(ACL_SQL)) == state["acl"]
+                assert await conn.scalar(text(DEFAULT_ACL_0023_SQL)) == state["defaults"]
+                assert not await conn.scalar(
+                    text("""
+                    SELECT has_any_column_privilege(
+                        'birja_scheduler','public.portfolio_daily_values','INSERT')
+                    """)
+                )
+            await migrate_to("head")
             async with portfolio_migration_db.begin() as conn:
                 raw = await conn.get_raw_connection()
                 await _authorize_portfolios(raw.driver_connection, target)
