@@ -23,7 +23,7 @@ PORTFOLIO_CLOCK_FILE = Path("/tmp/birja-e2e-metal-portfolio-clock")
 # the following day's eligible slot. The archived publisher capture is intact.
 INITIAL = datetime(2026, 12, 10, 0, 16, tzinfo=UTC)
 PENDING = datetime(2026, 12, 11, 0, 16, tzinfo=UTC)
-EXPIRED = datetime(2026, 12, 12, 4, tzinfo=UTC)
+EXPIRED = datetime(2026, 12, 14, 4, tzinfo=UTC)
 PORTFOLIO_COMPLETE = datetime(2026, 12, 12, 0, 16, tzinfo=UTC)
 PORTFOLIO_PARTIAL = datetime(2026, 12, 13, 0, 16, tzinfo=UTC)
 PORTFOLIO_CAPTURE = PORTFOLIO_COMPLETE.replace(hour=22, minute=30)
