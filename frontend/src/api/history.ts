@@ -23,7 +23,7 @@ export const historyActivities = [
   "coupon",
   "principal",
 ] as const;
-export const historyAssets = ["all", "stock", "crypto", "bond"] as const;
+export const historyAssets = ["all", "stock", "crypto", "bond", "metal"] as const;
 export type EventHistoryFilters = {
   activity: (typeof historyActivities)[number];
   asset: (typeof historyAssets)[number];
@@ -67,10 +67,17 @@ function isMixedHistoryBoundary(version: unknown, rank: unknown, filters: EventH
     return (
       version === (filtered ? 4 : 3) &&
       asset !== "bond" &&
+      asset !== "metal" &&
       activity !== "coupon" &&
       activity !== "principal"
     );
   }
+  if (rank === 8)
+    return (
+      version === 6 &&
+      (asset === "all" || asset === "metal") &&
+      (activity === "all" || activity === "buy" || activity === "sell")
+    );
   if (version !== 5 || (asset !== "all" && asset !== "bond")) return false;
   if (rank === 5) return activity === "all" || activity === "buy" || activity === "sell";
   if (rank === 6) return activity === "all" || activity === "coupon";
@@ -102,9 +109,13 @@ export function isPortfolioHistoryCursor(
         ? ["v", "portfolio_id", "created_at", "id"]
         : ["v", "portfolio_id", "recorded_at", "kind_rank", "source_id"];
     if (filtered) keys.push("activity", "asset");
+    const actualKeys = Object.keys(decoded);
+    const metalBoundary = kind === "mixed" && decoded.kind_rank === 8;
     if (
-      Object.keys(decoded).length !== keys.length ||
-      !keys.every((key) => Object.hasOwn(decoded, key))
+      actualKeys.length !== keys.length ||
+      !keys.every((key, index) =>
+        metalBoundary ? actualKeys[index] === key : Object.hasOwn(decoded, key),
+      )
     )
       return false;
     const stamp = kind === "trade" ? decoded.created_at : decoded.recorded_at;
