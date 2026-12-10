@@ -301,16 +301,22 @@ async def prepare_legacy14(engine, *, private=True):
     return child, root
 
 
+@pytest.mark.parametrize("target", ["0023", "0033"])
 @pytest.mark.parametrize("private", [False, True], ids=["builtin-default", "private-default"])
 async def test_real_legacy14_entry_and_final_bootstrap_preserve_original_finances(
-    portfolio_migration_db, private
+    portfolio_migration_db, private, target
 ):
+    from app.db.dev_bootstrap import _authorize_portfolios
     from app.db.portfolio_bootstrap import (
+        ACL_0023_FROM_0014_SHA256,
+        ACL_0033_SHA256,
         ACL_SQL,
         CATALOGUE_0023_SQL,
+        DEFAULT_ACL_0020_BUILTIN_SHA256,
+        DEFAULT_ACL_0023_SHA256,
         DEFAULT_ACL_0023_SQL,
-        PREFLIGHT_0023_SQL,
     )
+    from app.db.schema_contract import require_schema
 
     child, root = await prepare_legacy14(portfolio_migration_db, private=private)
     try:
@@ -326,7 +332,7 @@ async def test_real_legacy14_entry_and_final_bootstrap_preserve_original_finance
             }
             print("legacy14_entry=" + json.dumps(state, sort_keys=True))
             assert await migration.require_migrator(conn) == "0014"
-        await migrate_to("0023")
+        await migrate_to("head" if target == "0033" else target)
         async with child.connect() as conn:
             state = {
                 key: await conn.scalar(text(query))
@@ -343,7 +349,22 @@ async def test_real_legacy14_entry_and_final_bootstrap_preserve_original_finance
                     text("SELECT cash,starting_cash FROM accounts WHERE id=:p"), {"p": root}
                 )
             ).one() == (Decimal("321.12"), Decimal(8765))
-            await conn.execute(text(PREFLIGHT_0023_SQL))
+            assert state["acl"] == ACL_0023_FROM_0014_SHA256
+            assert state["defaults"] == (
+                DEFAULT_ACL_0023_SHA256 if private else DEFAULT_ACL_0020_BUILTIN_SHA256
+            )
+            assert await migration.require_migrator(conn) == target
+        if target == "0033":
+            async with portfolio_migration_db.begin() as conn:
+                raw = await conn.get_raw_connection()
+                await _authorize_portfolios(raw.driver_connection, target)
+                assert await require_schema(conn, consumer="metal_daily") == target
+                assert await conn.scalar(text(ACL_SQL)) == ACL_0033_SHA256
+                assert (
+                    await conn.execute(
+                        text("SELECT cash,starting_cash FROM accounts WHERE id=:p"), {"p": root}
+                    )
+                ).one() == (Decimal("321.12"), Decimal(8765))
     finally:
         await child.dispose()
 
