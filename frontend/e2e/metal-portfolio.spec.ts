@@ -3,9 +3,6 @@ import { execFileSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { EventHistoryPage } from "../src/api/eventHistory.js";
-import type { Portfolio } from "../src/api/portfolio.js";
-import type { PortfolioValueHistory } from "../src/api/portfolioValueHistory.js";
 import { portfolioId, signInNewUser } from "./helpers.js";
 import { atNativeZoom, widths } from "./native-zoom.js";
 import { stockFixture } from "./stock-trade-fixtures.js";
@@ -19,6 +16,26 @@ const holdingFilter = (page: Page) => page.getByRole("combobox", { name: "Filter
 const eventFilter = (page: Page) => page.getByRole("combobox", { name: "Filter assets" });
 const history = (id: string) => `${api}/${id}/event-history`;
 const along = (name: string, page: Page) => page.locator("summary").filter({ hasText: name });
+
+type EventHistoryPage = {
+  items: { id: string; asset_type: "stock" | "crypto" | "bond" | "metal" }[];
+  next_cursor: string | null;
+};
+type Portfolio = { holdings: { symbol: string; current_value: string | null }[] };
+type PortfolioValueHistory = {
+  portfolios: {
+    portfolio_id: string;
+    points: {
+      utc_day: string;
+      metal_holdings?: {
+        symbol: string;
+        current_value: string | null;
+        cost_basis: string;
+        quantity: string;
+      }[];
+    }[];
+  }[];
+};
 
 function fixture(service: "backend" | "scheduler", script: string, ...args: string[]) {
   expect(process.env.COMPOSE_PROJECT_NAME).toBe("birja-phase09-e2e-test");
