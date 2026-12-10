@@ -1,9 +1,11 @@
 from dataclasses import asdict
 from datetime import date
+from decimal import Decimal
 from typing import Literal, NotRequired, Self, TypedDict
 
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
+from app.db.metal_bootstrap import METAL_ROSTER
 from app.schemas.trades import Money
 from app.services.portfolio import PortfolioPriceStatus, PortfolioSnapshot
 from app.services.stock_valuation import StockMark
@@ -51,7 +53,7 @@ class HoldingOut(BaseModel):
     quantity: Money
     cost_basis: Money
     average_cost: Money | None
-    asset_class: Literal["crypto", "stock", "bond"]
+    asset_class: Literal["crypto", "stock", "bond", "metal"]
     coin_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
     provider_asset_id: str | None
     stock_mark: StockMark | None
@@ -84,6 +86,34 @@ class HoldingOut(BaseModel):
                 raise ValueError("Listing exchange requires a catalog identity")
         elif self.asset_class != "stock" or int(self.catalog_id) > 9223372036854775807:
             raise ValueError("Invalid catalog holding identity")
+        return self
+
+    @model_validator(mode="after")
+    def unpriced_metal_position(self) -> Self:
+        if self.asset_class == "metal" and (
+            self.symbol not in METAL_ROSTER
+            or self.quantity <= 0
+            or self.quantity % Decimal("0.001") != 0
+            or self.average_cost is None
+            or self.status != "unpriced"
+            or any(
+                field is not None
+                for field in (
+                    self.provider_asset_id,
+                    self.stock_mark,
+                    self.issue_key,
+                    self.bond_mark,
+                    self.mid,
+                    self.current_value,
+                    self.unrealized_pl,
+                    self.unrealized_pl_percent,
+                    self.allocation_percent,
+                    self.as_of,
+                    self.age_seconds,
+                )
+            )
+        ):
+            raise ValueError("Invalid unpriced metal holding")
         return self
 
 

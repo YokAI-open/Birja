@@ -16,7 +16,7 @@ class PositionInput:
     cost_basis: Decimal
     mid: Decimal | None
     as_of: datetime | None
-    asset_class: Literal["crypto", "stock", "bond"] = field(default="crypto", kw_only=True)
+    asset_class: Literal["crypto", "stock", "bond", "metal"] = field(default="crypto", kw_only=True)
     coin_id: str = field(default="0", kw_only=True)
     provider_asset_id: str | None = field(default=None, kw_only=True)
     units_safe: bool = field(default=True, kw_only=True)

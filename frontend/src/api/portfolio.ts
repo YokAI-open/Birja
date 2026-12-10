@@ -8,6 +8,7 @@ import {
   stockRecord,
   stockFixed,
   STOCK_REFUSALS,
+  STOCK_SCALE,
   type AuthorityIdentity,
   type StockRefusal,
 } from "./stockTrades";
@@ -48,7 +49,7 @@ export type PortfolioHolding = {
   symbol: string;
   name: string;
   is_active: boolean;
-  asset_class: "crypto" | "stock" | "bond";
+  asset_class: "crypto" | "stock" | "bond" | "metal";
   coin_id: string;
   catalog_id?: string;
   listing_exchange?: "NYSE" | "NASDAQ";
@@ -248,8 +249,10 @@ const HOLDING_KEYS =
 function isHolding(v: unknown, bondAware: boolean): v is PortfolioHolding {
   if (!stockRecord(v)) return false;
   const bond = bondAware && v.asset_class === "bond";
+  const metal = bondAware && v.asset_class === "metal";
   const catalog = Object.hasOwn(v, "catalog_id");
   const exchange = Object.hasOwn(v, "listing_exchange");
+  const quantity = stockFixed(v.quantity);
   const keys =
     HOLDING_KEYS +
     (bond ? " issue_key bond_mark" : "") +
@@ -260,9 +263,10 @@ function isHolding(v: unknown, bondAware: boolean): v is PortfolioHolding {
     !text(v.name) ||
     typeof v.is_active !== "boolean" ||
     !id(v.coin_id) ||
-    (!bond && v.asset_class !== "stock" && v.asset_class !== "crypto") ||
-    !unsigned(v.quantity) ||
-    stockFixed(v.quantity) === 0n ||
+    (!bond && !metal && v.asset_class !== "stock" && v.asset_class !== "crypto") ||
+    typeof v.quantity !== "string" ||
+    quantity === null ||
+    quantity === 0n ||
     !unsigned(v.cost_basis) ||
     !nullable(v.average_cost, unsigned) ||
     !nullable(v.mid, bond ? (mid) => quoteFixed(mid) !== null : unsigned) ||
@@ -304,6 +308,16 @@ function isHolding(v: unknown, bondAware: boolean): v is PortfolioHolding {
     if (mark.state === "principal_due") return !v.is_active && quoteFixed(v.mid) === QUOTE_SCALE;
     return quoteFixed(v.mid)! * 100n === quoteFixed(mark.dirty_per_100);
   }
+  if (metal)
+    return (
+      !catalog &&
+      unpriced &&
+      ["XAU", "XAG", "XPT"].includes(v.symbol) &&
+      quantity % (STOCK_SCALE / 1_000n) === 0n &&
+      v.provider_asset_id === null &&
+      v.stock_mark === null &&
+      v.average_cost !== null
+    );
   if (v.asset_class === "crypto")
     return (
       !catalog && v.provider_asset_id === null && v.stock_mark === null && v.average_cost !== null

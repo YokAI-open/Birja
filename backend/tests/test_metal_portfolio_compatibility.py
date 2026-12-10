@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
@@ -11,6 +12,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.api.v2.portfolios import overview, portfolio
 from app.db.metal_bootstrap import enroll_metal_roster
+from app.services.portfolio_closure import ClosureIntent, close_owned_portfolio
 from app.services.portfolio_daily_values import capture_portfolio_daily_value
 from app.services.portfolios import OwnedActivePortfolio
 from tests.portfolio_fixtures import seed_portfolio_world
@@ -110,3 +112,31 @@ async def test_unpriced_owned_metal_keeps_statement_and_daily_capture_incomplete
             {"p": world.first},
         )
         assert persisted.all() == [(False, None), (True, Decimal("1334.56"))]
+
+    position = {"p": world.first, "c": gold_id}
+    async with factory.begin() as db:
+        await db.execute(text("SET LOCAL ROLE birja_app"))
+        await db.execute(
+            text(
+                "UPDATE holdings SET quantity=0.001,cost_basis=3.83 "
+                "WHERE portfolio_id=:p AND coin_id=:c"
+            ),
+            position,
+        )
+    async with factory() as db:
+        await db.execute(text("SET LOCAL ROLE birja_app"))
+        closed = await close_owned_portfolio(
+            db, ClosureIntent(world.owner, world.first, uuid4(), "Strategy A")
+        )
+        assert closed.outcome == "closed"
+    async with factory() as db:
+        await db.execute(text("SET LOCAL ROLE birja_app"))
+        assert [item.id for item in await overview(owner, db, settings)] == [world.sibling]
+        assert (
+            await db.execute(
+                text(
+                    "SELECT quantity,cost_basis FROM holdings WHERE portfolio_id=:p AND coin_id=:c"
+                ),
+                position,
+            )
+        ).one() == (Decimal("0.001"), Decimal("3.83"))
