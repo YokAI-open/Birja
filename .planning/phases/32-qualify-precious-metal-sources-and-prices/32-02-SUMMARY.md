@@ -66,4 +66,10 @@ One free, licensed daily CSV qualified gold, silver and platinum for simulated p
 
 Phase 33 can use the qualified daily mode. The report defines the exact endpoint and basis, visible attribution, original price date, expiry and refresh schedule. Phase 35 must confirm the actual deployment works end to end for each of the three metals. Intraday coverage remains unqualified. The new network reads are limited to the public-price boundary already identified in the plan.
 
+## Code review follow-up
+
+Commit `984833f9` rechecks the grant immediately before each dispatch, suppresses further requests to a hostname after its first HTTP 429 within the round, counts real dispatches separately from durable reservations, and accepts all seven known routes in one capped campaign. WorldSpotRate replay requires date precision, the UTC calendar boundary, and evidence of publication at or after the following midnight. Other daily fixing rules are unchanged. The qualification report records the Phase 33 response-size and history-growth decision.
+
+Seven new regression cases covered the corrected behavior. The final locked run passed **219 tests** across metal qualification, bond qualification and stock trade math, including **98 metal tests**. Ruff formatting and lint passed for the three affected Python files, and mypy passed for the two affected modules. The historical collection packet remained byte-identical with SHA-256 `e84f4c438b2e5aa5fbb140ff8062d4bce06be929a135198c6c0efe108dc72e70`. Two replays under the same verified loopback-only namespace again exited zero with digest `e13a74348c80509229a7a82f654bfd6b556c463ae18fae4d0f9dfdc1ba73f869`. The expiry replay again exited 2 with digest `b8bfccf0c5f3a7f7d2b6be22874847f717c33be85b938a05f4a5412f0433a8a5`.
+
 ## Self-Check: PASSED
