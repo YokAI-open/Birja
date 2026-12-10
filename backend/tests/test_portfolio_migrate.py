@@ -4,6 +4,7 @@ Subprocess/engine construction are isolated here. Authentication and catalogue
 checks are separately exercised against PostgreSQL, never a fabricated ledger.
 """
 
+import asyncio
 import json
 import runpy
 from decimal import Decimal
@@ -17,6 +18,13 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.db import portfolio_migrate as migration
 from tests.portfolio_fixtures import migrate_to, portfolio_migration_db
 from tests.test_migrations import test_migration_url
+from tests.test_portfolio_daily_schema import (
+    OBSERVATION,
+    authorize_dev,
+    observation,
+    run_migration,
+)
+from tests.test_portfolio_daily_schema import scratch_database as scratch_database
 
 __all__ = ["portfolio_migration_db"]
 
@@ -529,6 +537,8 @@ def test_successor_source_authentication_pins_every_current_and_retained_asset()
         "alembic/sql/0031_bond_payments.sql",
         "alembic/versions/0032_metal_trading.py",
         "alembic/sql/0032_metal_trading.sql",
+        "alembic/versions/0033_portfolio_daily_metal_values.py",
+        "alembic/sql/0033_portfolio_daily_metal_values.sql",
         "alembic/versions/0029_stock_dividend_launch.py",
         "alembic/sql/0029_stock_dividend_launch.sql",
         "alembic/sql/0026_stock_catalog_finance.sql",
@@ -537,6 +547,59 @@ def test_successor_source_authentication_pins_every_current_and_retained_asset()
     }
     assert required <= migration.SOURCE.keys()
     migration.require_source()
+
+
+@pytest.mark.parametrize("source", [None, "0032"], ids=["fresh", "populated-0032"])
+async def test_current_migration_and_dev_grant_pairs_are_repeatable(scratch_database, source):
+    from app.db.portfolio_bootstrap import ACL_0033_SHA256, ACL_SQL
+    from app.db.schema_contract import require_schema
+    from tests.portfolio_fixtures import economic_snapshot, seed_portfolio_world
+
+    admin, migrator = scratch_database
+    if source:
+        await run_migration(migrator, source)
+        await authorize_dev(admin, source)
+        async with migrator.begin() as conn:
+            world = await seed_portfolio_world(conn)
+            await conn.execute(OBSERVATION, observation(world.owner, world.first))
+            prior = await economic_snapshot(conn)
+
+    real_spawn = asyncio.create_subprocess_exec
+
+    async def spawn(*args, env, **kwargs):
+        return await real_spawn(
+            *args,
+            env={**env, "DATABASE_URL": migrator.url.render_as_string(hide_password=False)},
+            **kwargs,
+        )
+
+    # Only route the Compose identities to this test-owned endpoint. The actual
+    # migrator authentication, advisory lock, Alembic child and DDL still run.
+    with (
+        patch.object(migration, "create_async_engine", return_value=migrator),
+        patch.object(migration, "database_connect_args", return_value={}),
+        patch.object(migration.asyncio, "create_subprocess_exec", side_effect=spawn),
+    ):
+        for _ in range(2):
+            await migration.migrate(SimpleNamespace(env="dev", database_url=URL))
+            await authorize_dev(admin, "0033")
+            async with admin.begin() as conn:
+                assert await require_schema(conn, consumer="metal_daily") == "0033"
+                assert await conn.scalar(text(ACL_SQL)) == ACL_0033_SHA256
+                if source:
+                    assert await economic_snapshot(conn) == prior
+                    assert (
+                        await conn.scalar(text("SELECT total_value FROM portfolio_daily_values"))
+                        == 0
+                    )
+                assert (
+                    await conn.scalar(text("SELECT count(*) FROM portfolio_daily_metal_values"))
+                    == 0
+                )
+                assert (
+                    await conn.scalar(text("SELECT count(*) FROM coins WHERE asset_class='metal'"))
+                    == 3
+                )
 
 
 async def test_successor_authenticated_migrator_accepts_complete_closure_revision(
@@ -700,12 +763,12 @@ async def test_child_finalization_and_failure_cleanup(outcome, capsys):
     identity = AsyncMock(
         side_effect=ValueError("identity")
         if outcome == "identity"
-        else ["0014", "0016" if outcome == "revision" else "0032"]
+        else ["0014", "0016" if outcome == "revision" else "0033"]
     )
     if outcome == "preflight":
 
         async def execute(statement):
-            if str(statement) == migration.PORTFOLIO_PREFLIGHT_SQL["0032"]:
+            if str(statement) == migration.PORTFOLIO_PREFLIGHT_SQL["0033"]:
                 raise ValueError("preflight")
 
         conn.execute.side_effect = execute
@@ -723,7 +786,7 @@ async def test_child_finalization_and_failure_cleanup(outcome, capsys):
             await migration.migrate(settings)
             assert (
                 capsys.readouterr().out
-                == "portfolio_migration_to_final=true source_revision=0014 final=0032\n"
+                == "portfolio_migration_to_final=true source_revision=0014 final=0033\n"
             )
             conn.rollback.assert_awaited_once()
             enroll.assert_awaited_once_with(conn)
@@ -743,7 +806,7 @@ async def test_child_finalization_and_failure_cleanup(outcome, capsys):
         assert statements[0] == "SELECT pg_advisory_lock(1026016017)"
         assert statements[-1] == "SELECT pg_advisory_unlock(1026016017)"
         assert conn.commit.await_count == (3 if outcome == "success" else 2)
-        assert spawn.call_args.args[-2:] == ("upgrade", "0032")
+        assert spawn.call_args.args[-2:] == ("upgrade", "0033")
         assert spawn.call_args.kwargs["cwd"] == migration.BACKEND_DIR
     assert child.kill.call_count == (outcome == "timeout")
     assert child.wait.await_count == (outcome == "timeout")
