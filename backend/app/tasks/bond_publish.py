@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.db.connection import database_connect_args
 from app.db.portfolio_migrate import require_migrator, require_source
-from app.db.schema_contract import SchemaAdmissionError, require_schema
+from app.db.schema_contract import SUPPORTED, SchemaAdmissionError, require_schema
 from app.models.bond import BondInputVersion, BondIssue
 from app.models.bond_payment import BondContractHead, BondContractReview, BondObligation
 from app.models.price import Coin
@@ -333,9 +333,10 @@ async def publish_bond_input(
     conn = await db.connection()
     await require_migrator(conn)
     revision = await require_schema(conn, consumer="bond")
+    contract_aware = revision in SUPPORTED["bond_payment"]
     registered = registered_bond(packet)
     if contract is not None and (
-        _registered_contract(contract) != registered or revision != "0031"
+        _registered_contract(contract) != registered or not contract_aware
     ):
         raise BondRefused("contract_packet_mismatch")
     await lock_bond_issue(db, packet.issue_key)
@@ -345,7 +346,7 @@ async def publish_bond_input(
     posted: ContractPublication | None = None
     try:
         review_id = None
-        if revision == "0031":
+        if contract_aware:
             if contract is not None:
                 posted = await _publish_contract(db, issue, contract, as_of)
             head, review = await _contract_head(db, issue.id)

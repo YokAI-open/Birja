@@ -405,7 +405,7 @@ async def list_event_history(
         versions = (await db.scalars(text("SELECT version_num FROM public.alembic_version"))).all()
         if len(versions) != 1 or versions[0] not in SUPPORTED["portfolio"]:
             raise HTTPException(503, detail={"code": "service_unavailable"})
-        if versions[0] != "0031":
+        if versions[0] not in SUPPORTED["bond_payment"]:
             bond_ranks = ()
     if boundary is not None and boundary.kind_rank not in (*LEGACY_RANKS, *bond_ranks):
         raise InvalidCursor()

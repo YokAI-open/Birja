@@ -666,7 +666,7 @@ async def enrolled_fixture_migrator(admin, *, revisions):
 @asynccontextmanager
 async def enrolled_catalog_migrator(admin):
     catalog_guard()
-    async with enrolled_fixture_migrator(admin, revisions=["0029", "0031"]) as migrator:
+    async with enrolled_fixture_migrator(admin, revisions=["0029", "0031", "0032"]) as migrator:
         yield migrator
 
 
@@ -736,9 +736,10 @@ async def prepare_bonds(*, reprice):
     }
     engine = create_async_engine(os.environ["DATABASE_URL"])
     try:
-        async with enrolled_fixture_migrator(engine, revisions=["0031"]) as owner, owner.begin() as db:
+        async with enrolled_fixture_migrator(engine, revisions=["0031", "0032"]) as owner, owner.begin() as db:
             identity = (await db.execute(text("SELECT session_user, current_user"))).one()
             assert tuple(identity) == ("birja_migrator", "birja_migrator")
+            revision = (await db.scalars(text("SELECT version_num FROM alembic_version"))).one()
             observed_at = await db.scalar(text("SELECT clock_timestamp()"))
             publications = []
             for issue in archive["issues"]:
@@ -781,7 +782,7 @@ async def prepare_bonds(*, reprice):
             runtime_session_user = await conn.scalar(text("SELECT session_user"))
         print(json.dumps({
             "publisher": identity[0], "browser_db_session_user": runtime_session_user,
-            "revision": "0031", "as_of": order_at.isoformat(),
+            "revision": revision, "as_of": order_at.isoformat(),
             "publications": publications,
         }))
     finally:
@@ -911,7 +912,7 @@ async def prepare_bond_settlement(selected, closing):
         trading = async_sessionmaker(admin)
         settings = Settings()
         results = {}
-        async with enrolled_fixture_migrator(admin, revisions=["0031"]) as operator:
+        async with enrolled_fixture_migrator(admin, revisions=["0031", "0032"]) as operator:
             for cohort, face in (("treasury", "100"), ("corporate", "2000")):
                 base = controlled_bond(cohort, clock, mature=cohort == "corporate", archive=BOND_INPUTS)
                 key = BOND_PAYMENT_ISSUES[cohort][0]
