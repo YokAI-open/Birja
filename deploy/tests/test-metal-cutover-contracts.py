@@ -2,6 +2,7 @@
 """Exercise the metals controller on local, owned fixtures."""
 
 import copy
+from decimal import Decimal
 import importlib.util
 import socket
 import sys
@@ -136,6 +137,58 @@ class AdmissionContracts(unittest.TestCase):
         self.assertEqual(stage.claim_slot(report, NOW.replace(hour=3, minute=54, second=59)), ("2026-12-08", 1))
         with self.assertRaises(ValueError):
             stage.claim_slot(report, NOW.replace(hour=3, minute=55))
+
+
+def sample_fills():
+    cash = Decimal("10000.00")
+    legs = []
+    for symbol, name, price in (("XAU", "Gold", "4000.00"), ("XAG", "Silver", "45.00"),
+                                ("XPT", "Platinum", "1500.00")):
+        mark = {"quote_id": str(len(legs) + 1), "price": price, "price_date": "2026-12-07",
+                "observed_at": "2026-12-07T00:00:00Z", "published_at": "2026-12-08T00:20:00Z",
+                "source": "worldspotrate", "mode": "daily_reference", "basis": "utc_daily_composite_close"}
+        for side in ("buy", "sell"):
+            delta = (Decimal(price) * Decimal("0.001")).quantize(Decimal("0.01"))
+            if side == "buy":
+                delta = -delta
+            trade_id = len(legs) + 1
+            receipt = {
+                "trade_id": str(trade_id), "portfolio_id": "12", "idempotency_key": f"00000000-0000-4000-8000-{trade_id:012d}",
+                "symbol": symbol, "name": name, "side": side, "quantity": "0.001", "cash_before": str(cash),
+                "cash_delta": str(delta), "cash_after": str(cash + delta),
+                "quantity_before": "0.000" if side == "buy" else "0.001",
+                "quantity_after": "0.001" if side == "buy" else "0.000",
+                "executed_at": f"2026-12-08T00:30:{trade_id:02d}Z", "mark": mark,
+            }
+            history = {"id": str(trade_id), "kind": "metal_trade", "asset_type": "metal", "symbol": symbol,
+                       "name": name, "side": side, "quantity": receipt["quantity"], "cash_delta": str(delta),
+                       "filled_at": receipt["executed_at"], "recorded_at": receipt["executed_at"], "mark": mark}
+            legs.append({"receipt": receipt, "replay": copy.deepcopy(receipt), "history": history})
+            cash += delta
+    state = {"cash": "10000.00", "quantities": dict.fromkeys(("XAU", "XAG", "XPT"), "0.000")}
+    return {"portfolio_id": "12", "user_id": "1", "fills": legs,
+            "before": state | {"trade_count": 0}, "after": state | {"trade_count": 6}}
+
+
+class ServingContracts(unittest.TestCase):
+    def test_six_unique_reconciled_confirmations_and_normal_history(self):
+        stage = load_stage()
+        value = sample_fills()
+        self.assertEqual(len(stage.validate_fills(value)), 6)
+        for change in ("partial", "wrong-original", "wrong-history", "duplicate", "wrong-cash"):
+            sample = copy.deepcopy(value)
+            if change == "partial":
+                sample["fills"].pop()
+            elif change == "wrong-original":
+                sample["fills"][0]["replay"]["trade_id"] = "12"
+            elif change == "wrong-history":
+                sample["fills"][0]["history"]["quantity"] = "0.009"
+            elif change == "duplicate":
+                sample["fills"][5] = sample["fills"][0]
+            else:
+                sample["after"]["cash"] = "10001.00"
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                stage.validate_fills(sample)
 
 
 if __name__ == "__main__":
