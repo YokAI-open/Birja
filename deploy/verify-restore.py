@@ -1779,8 +1779,10 @@ def closure_evidence_matches(actual, expected):
         require(actual['daily_value_state'] == expected['daily_value_state'])
     if revision in LAUNCH_REVISIONS:
         require(actual['dividend_launch_policy'] == expected['dividend_launch_policy'])
-    if revision == '0031':
+    if revision in ('0031', '0033'):
         require(actual['bond_invalid'] == expected['bond_invalid'])
+    if revision == '0033':
+        require(actual['metal_invalid'] == expected['metal_invalid'])
 
 
 def restore_closure_authority(dc, manifest):
@@ -1800,7 +1802,8 @@ def restore_closure_authority(dc, manifest):
     privilege_query = "SELECT coalesce(json_agg(v ORDER BY v::text),'[]'::json) FROM ("
     grants = json.loads(sql(dc, privilege_query + bootstrap.ACL_SQL.split('FROM (', 1)[1]))
     signatures = {r['signature'] for r in manifest['portfolio_authority']['functions']}
-    expected_functions = {'0026': 26, '0027': 26, '0028': 28, '0029': 31, '0031': 39}.get(revision, 21)
+    expected_functions = {'0026': 26, '0027': 26, '0028': 28, '0029': 31,
+                          '0031': 39, '0033': 44}.get(revision, 21)
     require(len(signatures) == expected_functions)
     require(all(row in [['routine', signature, 'PUBLIC', 'EXECUTE', False]
                         for signature in signatures] for row in grants))
@@ -1815,6 +1818,13 @@ def restore_closure_authority(dc, manifest):
     normalized['management_contract']['acl'] = contract.CLOSURE_EMPTY_ACL_SHA256
     contract.validate_manifest(normalized, quarantined=True)
     closure_evidence_matches(normalized, manifest)
+    if revision == '0033':
+        # Only the already authenticated clone may use the normalized empty
+        # pair. Normal runtime and migration admission remain unchanged.
+        active = f"('{bootstrap.ACL_0033_SHA256}','{bootstrap.DEFAULT_ACL_0023_SHA256}')"
+        empty = contract.CLOSURE_EMPTY_ACL_SHA256
+        require(preflight.count(active) == 1)
+        preflight = preflight.replace(active, f"{active},\n  ('{empty}','{empty}')", 1)
     defaults = ''.join('ALTER DEFAULT PRIVILEGES FOR ROLE birja_migrator' + scope +
                        ' REVOKE ALL ON ' + kind +
                        ' FROM PUBLIC,birja_app,birja_scheduler,birja_action_operator;\n'
@@ -1825,7 +1835,9 @@ def restore_closure_authority(dc, manifest):
     quarantined = canonical(dc)
     contract.validate_manifest(quarantined, quarantined=True)
     closure_evidence_matches(quarantined, manifest)
-    if revision == '0031':
+    if revision == '0033':
+        grants_sql = bootstrap.GRANTS_0033_SQL
+    elif revision == '0031':
         grants_sql = bootstrap.GRANTS_0031_SQL
     elif revision == '0029':
         grants_sql = bootstrap.GRANTS_0029_SQL
@@ -2020,6 +2032,10 @@ def restore(args):
                 manifest = json.loads((target / "manifest.json").read_text())
                 recovery_contract(manifest['revision']).validate_manifest(manifest)
                 require(digest(target / "database.dump") == manifest["archive_sha256"])
+                if manifest['revision'] == '0033':
+                    require(manifest["release"] == c["release"])
+                    require(manifest["source_binding"] == binding)
+                    require(manifest["recovery_sha256"] == digest(target / "recovery.tar"))
                 with restored(dc, (target / "database.dump").read_bytes(), manifest=manifest):
                     verify(dc, manifest, quarantined=manifest['revision'] not in CLOSURE_REVISIONS)
                 attempt.update(

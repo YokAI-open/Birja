@@ -42,6 +42,16 @@ class MetalProfileContract(unittest.TestCase):
                     **inventory, "portfolio_payload": {"version": 11, "revision": revision},
                 })
 
+    def test_v12_source_binding_refuses_a_different_tested_commit(self):
+        source = {"commit": "a" * 40, "app_tree": "b" * 40,
+                  "alembic_tree": "c" * 40, "compose_sha256": "d" * 64}
+        self.assertEqual(
+            TOOLS["require_metal_source_binding"]({"source_binding": source, "tested_source": source["commit"]}),
+            source,
+        )
+        with self.assertRaises(ValueError):
+            TOOLS["require_metal_source_binding"]({"source_binding": source, "tested_source": "0" * 40})
+
 
 class MetalSnapshotContract(unittest.TestCase):
     def test_collection_and_typed_daily_rows_have_total_order(self):

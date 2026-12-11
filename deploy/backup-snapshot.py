@@ -111,6 +111,27 @@ BOND_COLUMNS = {
     ),
 }
 BOND_IDENTITY_TABLES = tuple(table for table, columns in BOND_COLUMNS.items() if columns.startswith('id '))
+METAL_COLUMNS = {
+    'metal_source_reviews': (
+        'revision digest source endpoint basis terms_url license_url attribution '
+        'reviewed_at valid_until withdrawn scopes'
+    ),
+    'metal_observations': (
+        'id coin_id price_date price observed_at published_at next_publication_at valid_until '
+        'review_revision source basis terms_url license_url attribution'
+    ),
+    'metal_collection_slots': (
+        'utc_day slot review_revision reserved_at deadline finished_at state byte_count results'
+    ),
+    'metal_fill_facts': (
+        'trade_id portfolio_id coin_id user_id observation_id confirmation_digest executed_at '
+        'cash_before cash_after quantity_before quantity_after basis_before basis_after'
+    ),
+    'portfolio_daily_metal_values': (
+        'daily_value_id coin_id quantity cost_basis current_value unrealized_pl unrealized_pl_percent '
+        'allocation_percent observation_id valuation_review_revision unavailable_reason'
+    ),
+}
 DAILY_COLUMNS = {
     'portfolio_daily_values': 'id portfolio_id user_id utc_day captured_at starting_cash total_value valuation_complete',
 }
@@ -694,6 +715,8 @@ def identity_tables(revision):
     if revision in ('0015', '0016', '0018', '0019', '0021', '0022'):
         raise ValueError('migration_only')
     require(revision in SUPPORTED_REVISIONS)
+    if revision == '0033':
+        return sorted([*identity_tables('0031'), 'metal_observations'])
     if revision == '0031':
         return sorted([*identity_tables('0029'), *BOND_IDENTITY_TABLES])
     if revision in DAILY_REVISIONS:
@@ -749,8 +772,10 @@ def contract_columns(revision):
             columns.update({table: set(value.split()) for table, value in DAILY_COLUMNS.items()})
         if revision in LAUNCH_REVISIONS:
             columns.update({table: set(value.split()) for table, value in LAUNCH_COLUMNS.items()})
-        if revision == '0031':
+        if revision in ('0031', '0033'):
             columns.update({table: set(value.split()) for table, value in BOND_COLUMNS.items()})
+        if revision == '0033':
+            columns.update({table: set(value.split()) for table, value in METAL_COLUMNS.items()})
         return columns
     if revision == '0025':
         columns = contract_columns('0024')
@@ -909,7 +934,7 @@ def validate_manifest(manifest, *, quarantined=False):
         require(set(row) == {"count", "sha256"})
         require(type(row["count"]) is int and row["count"] >= 0)
         require(isinstance(row["sha256"], str) and ID.fullmatch(row["sha256"]))
-        if manifest['revision'] == '0031':
+        if manifest['revision'] in ('0031', '0033'):
             require((row['count'] == 0) == (row['sha256'] == hashlib.sha256(b'').hexdigest()))
     actual = {}
     for table, column, identity, data_type in manifest["schema"]["identities"]:
@@ -1480,6 +1505,11 @@ BOND_SCHEMA_SHA256 = '60e5f4634be2730110d5768967955fe60acc9425962fb559b5b39ab73a
 BOND_AUTHORITY_SHA256 = '53b81eceb6338dffc226a1271b8fd50d839f4e5cf12d986cbeed91870e3bb7c6'
 BOND_QUARANTINE_AUTHORITY_SHA256 = 'e8b99b5545535a98765473b106e987724ab33c46a17436c0a944f7e266ec4b83'
 
+# Measured independently on the exact 0033 PostgreSQL schema and its no-ACL restore.
+METAL_SCHEMA_SHA256 = '75c7dbb042731b980e60df057f3e45f7e8f6547fce09eb4c1bc02327187030b5'
+METAL_AUTHORITY_SHA256 = '40f7387b1c9334e048ad629c2a7921b4381f514d52883f026c125164ae6b9800'
+METAL_QUARANTINE_AUTHORITY_SHA256 = 'e91fcac9477e43155a4cf3c483ef6a8564dd3efed7b2e54b3b515e88b689c0fc'
+
 CLOSURE_CATALOGUE_SHA256 = '59aeeee9428fac73f96143cc8afdd77e3b6a8f81b30ed37b752666579d69a66e'
 CLOSURE_SCHEMA_SHA256 = '64dc79e1add352d2cb53486ff2f1cce86d40e9540ad25a980c6dc07003da7d4e'
 CLOSURE_AUTHORITY_SHA256 = '62e3776654a98a62bf605355e209884b32ff1247fec463d6b923f48a76f42492'
@@ -1528,9 +1558,12 @@ def closure_manifest_sql(revision='0023'):
     tables = {**identities, **CATALOG_FINANCE_COLUMNS} if revision in CATALOG_FINANCE_REVISIONS else identities
     if revision in LAUNCH_REVISIONS:
         tables = {**tables, **LAUNCH_COLUMNS}
-    if revision == '0031':
+    if revision in ('0031', '0033'):
         identities = {**identities, **{table: BOND_COLUMNS[table] for table in BOND_IDENTITY_TABLES}}
         tables = {**tables, **BOND_COLUMNS}
+    if revision == '0033':
+        identities = {**identities, 'metal_observations': METAL_COLUMNS['metal_observations']}
+        tables = {**tables, **METAL_COLUMNS}
     timestamp_columns = {
         'closed_at', 'recorded_at', 'reviewed_at', 'valid_until', 'revoked_at',
         'verified_at', 'published_at', 'evidence_at', 'provider_verified_at',
@@ -1547,9 +1580,12 @@ def closure_manifest_sql(revision='0023'):
     date_columns = {'utc_day', 'launch_date'}
     if revision in LAUNCH_REVISIONS:
         timestamp_columns.add('bound_at')
-    if revision == '0031':
+    if revision in ('0031', '0033'):
         timestamp_columns.update({'executed_at', 'changed_at', 'cutoff_at', 'payable_at'})
         date_columns.update({'observed_on', 'nominal_on', 'due_on', 'effective_on'})
+    if revision == '0033':
+        timestamp_columns.update({'next_publication_at', 'reserved_at', 'deadline', 'finished_at'})
+        date_columns.add('price_date')
     rows = []
     for table, fields in tables.items():
         columns = fields.split()
@@ -1557,6 +1593,8 @@ def closure_manifest_sql(revision='0023'):
                   if c in timestamp_columns else "to_char("+c+",'YYYY-MM-DD')"
                   if c in date_columns else c+'::text' for c in columns]
         key = 'singleton::integer' if table in LAUNCH_COLUMNS else columns[0]
+        if table == 'metal_collection_slots':
+            key = "(utc_day - DATE '1970-01-01')"
         rows.append(" UNION ALL SELECT '"+table+"',"+key+",json_build_array("+','.join(values)+")::text FROM "+table)
     query = query.replace('\n), names(name) AS (', '\n'+'\n'.join(rows)+'\n), names(name) AS (')
     query = query.replace("('portfolio_initializations')\n", "('portfolio_initializations'),"+
@@ -1619,14 +1657,22 @@ def closure_manifest_sql(revision='0023'):
     if revision in LAUNCH_REVISIONS:
         source = (HERE / 'backup-manifest.sql').read_text()
         fields += source.split('/* DIVIDEND_LAUNCH_POLICY\n', 1)[1].split('\nDIVIDEND_LAUNCH_POLICY */', 1)[0] + '\n'
-    if revision == '0031':
-        # Preserve the predecessor stock checks while admitting the new coin class.
+    if revision in ('0031', '0033'):
+        # Preserve the predecessor stock checks while admitting the new coin classes.
+        assets = "'crypto','stock','bond'" if revision == '0031' else "'crypto','stock','bond','metal'"
+        non_kraken = "'stock','bond'" if revision == '0031' else "'stock','bond','metal'"
         original_assets = "asset_class NOT IN ('crypto','stock')"
         original_pair = "(asset_class='stock' AND kraken_pair IS NOT NULL)"
         require(query.count(original_assets) == query.count(original_pair) == 1)
-        query = query.replace(original_assets, "asset_class NOT IN ('crypto','stock','bond')")
-        query = query.replace(original_pair, "(asset_class IN ('stock','bond') AND kraken_pair IS NOT NULL)")
+        query = query.replace(original_assets, f"asset_class NOT IN ({assets})")
+        query = query.replace(original_pair, f"(asset_class IN ({non_kraken}) AND kraken_pair IS NOT NULL)")
         fields += source.split('/* BOND_INTEGRITY\n', 1)[1].split('\nBOND_INTEGRITY */', 1)[0] + '\n'
+    if revision == '0033':
+        # Slots share a day and daily children share a parent. The canonical
+        # body includes the second key, with byte ordering independent of locale.
+        require(query.count('ORDER BY row_key)') == 1)
+        query = query.replace('ORDER BY row_key)', 'ORDER BY row_key,body COLLATE "C")')
+        fields += source.split('/* METAL_INTEGRITY\n', 1)[1].split('\nMETAL_INTEGRITY */', 1)[0] + '\n'
     return query.replace(" 'schema',json_build_object(", fields+" 'schema',json_build_object(")
 
 
@@ -1653,7 +1699,15 @@ def validate_closure_manifest(manifest, *, quarantined=False):
     revision = manifest['revision']
     require(revision in CLOSURE_REVISIONS)
     acl = CLOSURE_ACL_SHA256
-    if revision == '0031':
+    if revision == '0033':
+        bootstrap = closure_bootstrap(revision)
+        schema, catalogue = METAL_SCHEMA_SHA256, bootstrap.CATALOGUE_0033_SHA256
+        authority = METAL_QUARANTINE_AUTHORITY_SHA256 if quarantined else METAL_AUTHORITY_SHA256
+        acl = bootstrap.ACL_0033_SHA256
+        require(type(manifest['metal_invalid']) is int and manifest['metal_invalid'] == 0)
+        require(type(manifest['bond_invalid']) is int and manifest['bond_invalid'] == 0)
+        validate_launch_policy(manifest)
+    elif revision == '0031':
         bootstrap = closure_bootstrap(revision)
         schema, catalogue = BOND_SCHEMA_SHA256, bootstrap.CATALOGUE_0031_SHA256
         authority = BOND_QUARANTINE_AUTHORITY_SHA256 if quarantined else BOND_AUTHORITY_SHA256
@@ -1978,7 +2032,7 @@ def config_digest(c):
     return sha_bytes(json.dumps(stable, sort_keys=True).encode())
 
 
-def recovery_binding(c):
+def recovery_binding(c, *, revision=None):
     # Installed identity comes from the immutable release and its authenticated
     # inventory, never from an argument claiming that a restore was successful.
     release = HERE.parent
@@ -1988,6 +2042,11 @@ def recovery_binding(c):
         require(ID.fullmatch(release.name) and release == release.resolve())
         private_dir(release)
         inventory = json.loads(private_file(release / "INVENTORY.json").read_text())
+        if inventory.get("recovery_profile") == "deploy-recovery-v12":
+            payload = inventory["portfolio_payload"]
+            require((payload["version"], payload["revision"]) == (11, "0033"))
+            require(inventory["tested_source"] == inventory["source_binding"]["commit"] == c["release"])
+            require(revision in (None, "0033"))
         for line in private_file(release / "SHA256SUMS").read_text().splitlines():
             value, name = line.split("  ")
             require(ID.fullmatch(value) and name not in inventory_hashes)
@@ -2547,7 +2606,7 @@ class Job:
                 manifest_path = self.bundle / "manifest.json"
                 manifest = json.loads(manifest_path.read_text())
                 manifest.update(
-                    source_binding=recovery_binding(self.c),
+                    source_binding=recovery_binding(self.c, revision=manifest["revision"]),
                     recovery_sha256=file_sha(self.bundle / "recovery.tar"),
                 )
                 manifest_path.write_text(
