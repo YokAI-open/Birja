@@ -81,6 +81,30 @@ class CurrentCampaign(unittest.TestCase):
                 self.assertEqual(failure.exception.code, 2)
                 verify.assert_not_called()
 
+    def test_metal_receipt_cli_accepts_only_the_protected_metal_route(self):
+        source = "a" * 40
+        directory = Path("/etc/birja/metal-inputs/ci")
+        argv = ["--phase", "35", "--suite", "recovery-successor",
+                "--verify-successor-receipt", source, "--hosted-run-id", "35", "--receipt-dir"]
+        with (redirect_stdout(io.StringIO()), patch.object(runner.os, "geteuid", return_value=0),
+              patch.object(Path, "resolve", return_value=directory),
+              patch.object(runner, "load") as load,
+              patch.object(runner, "verify_successor_receipt", return_value=("b", "c")) as verify):
+            runner.main([*argv, str(directory)])
+            load.return_value.r.private.assert_called_once_with(directory, True)
+            verify.assert_called_once_with(directory / "recovery.tar.gz", source, phase=35, hosted_run_id=35)
+        for supplied, resolved, uid in ((Path("/etc/birja/bond-inputs/ci"), directory, 0),
+                                        (directory, Path("/tmp/unbound"), 0), (directory, directory, 1000)):
+            with (self.subTest(supplied=supplied, resolved=resolved, uid=uid),
+                  patch.object(runner.os, "geteuid", return_value=uid),
+                  patch.object(Path, "resolve", return_value=resolved),
+                  patch.object(runner, "load"), patch("sys.stderr", new=io.StringIO()),
+                  patch.object(runner, "verify_successor_receipt") as verify):
+                with self.assertRaises(SystemExit) as failure:
+                    runner.main([*argv, str(supplied)])
+                self.assertEqual(failure.exception.code, 2)
+                verify.assert_not_called()
+
     def test_cli_makes_implicit_staging_parents_private(self):
         run = """
 import runpy
@@ -110,11 +134,14 @@ runpy.run_path(script, run_name='__main__')
         self.assertEqual(ast.unparse(call.func), "re.fullmatch")
         pattern = ast.literal_eval(call.args[0])
         for accepted in ("birja-test", "birja-p14-16-preflight", "birja-p15-01-preflight",
-                         "birja-dividend-recovery-phase31-preflight-0123456789abcdef"):
+                         "birja-dividend-recovery-phase31-preflight-0123456789abcdef",
+                         "birja-metal-recovery-phase35-preflight-0123456789abcdef"):
             self.assertIsNotNone(re.fullmatch(pattern, accepted))
         for refused in ("birja-p15-02-preflight", "birja-p16-01-preflight", "birja-prod",
                         "birja-dividend-recovery-phase31-preflight-0123456789abcdeg",
-                        "birja-dividend-recovery-phase31-preflight-0123456789abcde"):
+                        "birja-dividend-recovery-phase31-preflight-0123456789abcde",
+                        "birja-metal-recovery-phase35-preflight-0123456789abcdeg",
+                        "birja-metal-recovery-phase34-preflight-0123456789abcdef"):
             self.assertIsNone(re.fullmatch(pattern, refused))
         self.assertIn('"birja-p15-01-preflight"', (ROOT / "deploy/tests/run-portfolio-validation.py").read_text())
 
@@ -356,6 +383,62 @@ runpy.run_path(script, run_name='__main__')
         ))
         self.assertEqual(runner.ARCHIVE.name, runner.PHASE31_ARCHIVE.name)
         self.assertNotEqual(runner.PHASE27_ARCHIVE.parent, runner.PHASE31_ARCHIVE.parent)
+
+    def test_metal_witness_requires_both_lanes_exact_archive_and_distinct_snapshot(self):
+        authority = dict(catalogue="c" * 64, acl="a" * 64, defaults="d" * 64)
+        archive = "1" * 64
+        source = {"commit": "f" * 40}
+        images = {"portfolio0031": {"id": "p31"}, "portfolio0032": {"id": "p32"},
+                  "current0033": {"id": "c33"}}
+        capture = {"new_metal_daily_rows": 4, "frozen_metal_daily_rows": 1,
+                   "rows_sha256": "e" * 64, "portfolio_sha256": "b" * 64}
+
+        def lane(*revisions):
+            return {"origin": revisions[0], "authority": authority, "inherited": {"verified": True},
+                    "capture": capture, "transitions": [
+                        {"input_revision": previous, "revision": revision,
+                         "runtime": images["current0033" if revision == "0033" else "portfolio" + revision]}
+                        for previous, revision in zip([None, *revisions[:-1]], revisions)]}
+
+        cold = {"archive_sha256": archive, "snapshot_id": "2" * 64, "manifest_sha256": "3" * 64,
+                "dump_sha256": "4" * 64, "canonical_sha256": "5" * 64, "authority": authority,
+                "database_tables": 55, "identity_sequences": 36, "quarantine_regranted": True,
+                "replay": {"preserved_originals": 3, "private_views_sha256": "b" * 64,
+                           "additional_ledger_effects": 0}}
+        proof = {"archive_sha256": archive, "source": source, "tls_fresh": authority,
+                 "0031_through_0032": lane("0031", "0032", "0033"), "direct_0032": lane("0032", "0033"),
+                 "cold_restore": cold}
+        runner.validate_metal_evidence(proof, archive, source, images)
+        for mutation in (
+            {"archive_sha256": "0" * 64},
+            {"cold_restore": cold | {"snapshot_id": archive}},
+            {"cold_restore": cold | {"replay": cold["replay"] | {"additional_ledger_effects": 1}}},
+            {"cold_restore": cold | {"replay": cold["replay"] | {"private_views_sha256": "6" * 64}}},
+            {"0031_through_0032": lane("0031", "0033")},
+            {"direct_0032": lane("0031", "0032", "0033")},
+            {"tls_fresh": authority | {"acl": "7" * 64}},
+        ):
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                runner.validate_metal_evidence(proof | mutation, archive, source, images)
+
+    def test_metals_serial_graph_stops_on_drift_and_missing_stages(self):
+        stages = runner.SUCCESSORS[35][3]
+        self.assertEqual(stages, ("image-transition", "retained-roundtrip", "populated0031-upgrade",
+                                  "native0032-upgrade", "current0033-cold", "roles", "tls-upgraded",
+                                  "tls-fresh", "selected-rollback"))
+        events = []
+        operations = {name: (lambda name=name: events.append(name)) for name in stages}
+
+        def guard():
+            if events and events[-1] == "current0033-cold":
+                raise ValueError("archive drift")
+
+        with self.assertRaisesRegex(ValueError, "archive drift"):
+            runner.execute_serial(operations, guard, stages)
+        self.assertEqual(events, list(stages[:5]))
+        del operations["native0032-upgrade"]
+        with self.assertRaisesRegex(ValueError, "missing or unrecognized"):
+            runner.execute_serial(operations, guard, stages)
 
     def test_detached_retained_client_installs_exact_successor_consumer(self):
         smoke = runner.load("portfolio-smoke")

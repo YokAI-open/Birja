@@ -143,15 +143,7 @@ def campaign(ops, root, archive, archive_sha):
             return json.loads(output.splitlines()[-1])
 
         def lane(self, origin):
-            network = self.network("upgrade-" + origin)
-            postgres = self.postgres(network, self.volume("pg-" + origin))
-            self.redis(network, self.volume("redis-" + origin))
-            self.sql(postgres, f"CREATE DATABASE {DATABASE}", "postgres")
-            # Create cluster roles and grant on the exact application database.
-            self.roles(postgres)
-            self.sql(postgres, "GRANT USAGE,CREATE ON SCHEMA public TO birja_migrator;"
-                     "REVOKE CREATE ON SCHEMA public FROM PUBLIC,birja_app,birja_scheduler;"
-                     "GRANT USAGE ON SCHEMA public TO birja_app,birja_scheduler;")
+            network, postgres = self.empty_database(origin)
             transitions = [self.migrate(postgres, network, origin, None)]
             inherited = self.witness_run(network, origin, "legacy")
             print(f"metal_recovery_origin={origin} populated=true", file=sys.stderr, flush=True)
@@ -168,8 +160,28 @@ def campaign(ops, root, archive, archive_sha):
             proof = self.witness_run(network, "0033", "capture", seeded)
             assert proof["check"]["new_metal_daily_rows"] >= 3
             print(f"metal_recovery_origin={origin} upgraded_to=0033", file=sys.stderr, flush=True)
-            result = {"origin": origin, "transitions": transitions, "inherited": before, "capture": proof["check"]}
+            authority = self.canonical(postgres, self.staged, DATABASE)["closure_contract"]
+            result = {"origin": origin, "transitions": transitions, "inherited": before,
+                      "capture": proof["check"], "authority": authority}
             return network, postgres, proof, result
+
+        def empty_database(self, lane):
+            network = self.network("upgrade-" + lane)
+            postgres = self.postgres(network, self.volume("pg-" + lane))
+            self.redis(network, self.volume("redis-" + lane))
+            self.sql(postgres, f"CREATE DATABASE {DATABASE}", "postgres")
+            # Create cluster roles and grant on the exact application database.
+            self.roles(postgres)
+            self.sql(postgres, "GRANT USAGE,CREATE ON SCHEMA public TO birja_migrator;"
+                     "REVOKE CREATE ON SCHEMA public FROM PUBLIC,birja_app,birja_scheduler;"
+                     "GRANT USAGE ON SCHEMA public TO birja_app,birja_scheduler;")
+            return network, postgres
+
+        def fresh_authority(self):
+            network, postgres = self.empty_database("fresh-0033")
+            self.migrate(postgres, network, "0033", None)
+            self.witness_run(network, "0033", "inspect")
+            return self.canonical(postgres, self.staged, DATABASE)["closure_contract"]
 
         def restore_metals(self, postgres, expected_snapshot):
             from types import SimpleNamespace
@@ -248,28 +260,33 @@ def campaign(ops, root, archive, archive_sha):
                 "snapshot_id": snapshot, "archive_sha256": self.archive_sha,
                 "manifest_sha256": recovery.digest(restored / "manifest.json"),
                 "dump_sha256": recovery.digest(restored / "database.dump"),
-                "canonical_sha256": fingerprint(canonical), "identity_sequences": len(canonical["identity_state"]),
+                "canonical_sha256": fingerprint(canonical), "authority": canonical["closure_contract"],
+                "identity_sequences": len(canonical["identity_state"]),
                 "database_tables": len(canonical["tables"]), "quarantine_regranted": True,
             })
+
+        def cold_and_replay(self, direct, expected_snapshot=None):
+            _, postgres, source, _ = direct
+            with self.producer.acquire_operation_lock(self.root / "operation.lock") as lock:
+                self.descriptor = lock.fileno()
+                clone = self.restore_metals(postgres, expected_snapshot)
+                source_before = self.canonical(postgres, self.staged, DATABASE)
+                assert clone.canonical == source_before
+                replay = self.witness_run(clone.network, "0033", "replay", source, database=CLONE)
+                assert self.canonical(clone.postgres, self.staged, CLONE) == clone.canonical
+                assert self.canonical(postgres, self.staged, DATABASE) == source_before
+                return clone.proof | {"replay": replay}
 
         def run(self, *, upgrades, cold_restore, expected_snapshot):
             report = {}
             if upgrades:
                 report["0031_through_0032"] = self.lane("0031")[3]
             if upgrades or cold_restore:
-                network, postgres, source, direct = self.lane("0032")
+                direct = self.lane("0032")
                 if upgrades:
-                    report["direct_0032"] = direct
+                    report["direct_0032"] = direct[3]
             if cold_restore:
-                with self.producer.acquire_operation_lock(self.root / "operation.lock") as lock:
-                    self.descriptor = lock.fileno()
-                    clone = self.restore_metals(postgres, expected_snapshot)
-                    source_before = self.canonical(postgres, self.staged, DATABASE)
-                    assert clone.canonical == source_before
-                    replay = self.witness_run(clone.network, "0033", "replay", source, database=CLONE)
-                    assert self.canonical(clone.postgres, self.staged, CLONE) == clone.canonical
-                    assert self.canonical(postgres, self.staged, DATABASE) == source_before
-                    report["cold_restore"] = clone.proof | {"replay": replay}
+                report["cold_restore"] = self.cold_and_replay(direct, expected_snapshot)
             return report
 
     return MetalRecovery()

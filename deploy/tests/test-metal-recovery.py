@@ -9,6 +9,7 @@ import os
 import subprocess
 import tarfile
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,7 +35,10 @@ def current_image(campaign, source):
     with tarfile.open(fileobj=io.BytesIO(payload)) as archive:
         archive.extractall(directory, filter="data")
     sources.verify_source_tree(directory, payload)
-    tag = "birja-metal-recovery:" + campaign.fixture_id
+    context = hashlib.sha256(payload).hexdigest()
+    tag = campaign.smoke.campaign_image_tag(
+        "birja-portfolio-current:" + commit[:12] + "-" + context[:20], campaign.archive,
+    )
     campaign.docker(
         "build", "--target", "runtime", "--label", f"org.opencontainers.image.revision={commit}",
         "-t", tag, directory / "backend", timeout=600,
@@ -42,14 +46,16 @@ def current_image(campaign, source):
     sources.verify_source_tree(directory, payload)
     identity = sources.image_binding(
         json.loads(campaign.docker("image", "inspect", tag)), source_commit=commit,
-        app_tree=app_tree, context_sha256=hashlib.sha256(payload).hexdigest(),
+        app_tree=app_tree, context_sha256=context,
     )
     sources.verify_image(identity, json.loads(campaign.docker("image", "inspect", identity["id"])))
+    sources.record_image_binding(campaign.archive, "current0033", identity)
     return directory, identity
 
 
-def execute(archive, archive_sha, *, upgrades, cold_restore, expected_snapshot=None):
-    """Use one authenticated toolkit for both independent owned lanes."""
+@contextmanager
+def staged_campaign(archive, archive_sha):
+    """Keep the exact staged toolkit and its owned fixture alive between stages."""
     ops = load("ops-fixtures")
     recovery = ops.r
     witness = load("metal-recovery-fixture")
@@ -62,12 +68,18 @@ def execute(archive, archive_sha, *, upgrades, cold_restore, expected_snapshot=N
         campaign = witness.campaign(ops, root, archive, archive_sha)
         try:
             campaign.stage(source, current_image)
-            evidence = campaign.run(upgrades=upgrades, cold_restore=cold_restore,
-                                    expected_snapshot=expected_snapshot)
-            assert recovery.digest(archive) == archive_sha
-            return {"archive_sha256": archive_sha, "source": source, **evidence}
+            yield campaign, source
         finally:
             campaign.close()
+            assert recovery.digest(archive) == archive_sha
+
+
+def execute(archive, archive_sha, *, upgrades, cold_restore, expected_snapshot=None):
+    """Use one authenticated toolkit for both independent owned lanes."""
+    with staged_campaign(archive, archive_sha) as (campaign, source):
+        evidence = campaign.run(upgrades=upgrades, cold_restore=cold_restore,
+                                expected_snapshot=expected_snapshot)
+    return {"archive_sha256": archive_sha, "source": source, **evidence}
 
 
 def main(argv=None):

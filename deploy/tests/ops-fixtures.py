@@ -45,6 +45,7 @@ def package_current_archive(archive, *, successor=False, phase=21):
         package = {
             21: producer.bundle_package_v7, 24: producer.bundle_package_v8,
             27: producer.bundle_package_v9, 31: producer.bundle_package_v10,
+            35: producer.bundle_package_v11,
         }[phase]
         package(archive, recovery=r)
     else:
@@ -63,7 +64,8 @@ def archive_profile(archive, sha):
                       ('deploy-recovery-v8', 7, '0027'),
                       ('deploy-recovery-v9', 8, '0028'),
                       ('deploy-recovery-v10', 9, '0029'),
-                      ('deploy-recovery-v11', 10, '0031')}:
+                      ('deploy-recovery-v11', 10, '0031'),
+                      ('deploy-recovery-v12', 11, '0033')}:
         raise ValueError('unsupported authenticated campaign family')
     return family[0]
 
@@ -1163,6 +1165,7 @@ def installed_recovery(archive_arg=None):
             package_current_archive(archive)
         sha = r.private(str(archive) + ".sha256").read_text().strip()
         profile = archive_profile(archive, sha)
+        staged_profile = profile in {r.BOND_RECOVERY_PROFILE, r.METAL_RECOVERY_PROFILE}
         bind_source_archive(archive, sha)
         old = root / "old"
         old.mkdir(mode=0o700)
@@ -1195,7 +1198,7 @@ def installed_recovery(archive_arg=None):
                 "python3",
                 str(bootstrap / "verify-restore.py"),
                 "bundle",
-                "stage" if profile == r.BOND_RECOVERY_PROFILE else "install",
+                "stage" if staged_profile else "install",
                 "--archive",
                 str(archive),
                 "--sha",
@@ -1213,7 +1216,7 @@ def installed_recovery(archive_arg=None):
         wrapper.write_text('#!/bin/bash\nexec /usr/bin/docker "$@"\n')
         wrapper.chmod(0o700)
         tools = root / "host/usr/local/sbin"
-        if profile == r.BOND_RECOVERY_PROFILE:
+        if staged_profile:
             # Retained synthetic cases use the verified tools directly. The
             # active production-style pointer is tested by the bond campaign.
             tools.mkdir(parents=True, mode=0o700)
