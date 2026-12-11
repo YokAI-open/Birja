@@ -1,8 +1,10 @@
 # This complete, verified toolchain is also used for production static builds.
-FROM cgr.dev/chainguard/wolfi-base@sha256:24f549a7fcace88e69b9557941168c74645688ecc4acf7fb6d734a6b74e9019d AS toolchain
-RUN apk add --no-cache nodejs-24=24.22.3-r0 \
-    icu79-data-full=79.1-r1 libicu79=79.1-r1 libstdc++=16.2.0-r2 \
-    openssl-4.0-libcrypto=4.0.4-r0 openssl-4.0-libssl=4.0.4-r0 \
+FROM docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS toolchain
+# Install the signed Node package so the image scanner can identify it.
+RUN apk add --no-cache nodejs=24.24.0-r0 \
+    icu-data-full=78.1-r0 icu-libs=78.1-r0 libstdc++=15.2.0-r5 \
+    libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 \
+    busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32 \
     && addgroup -g 1000 node \
     && adduser -D -u 1000 -G node -h /home/node node
 # Keep the toolchain target standalone for deploy's sealed empty build context.
@@ -16,8 +18,8 @@ import { join } from 'node:path';
 const version = '12.27.0';
 // Digests of the native archives from the signed, immutable upstream release.
 const releaseDigests = {
-  arm64: '793a9f711e7fad7d13e2feacf2c561a18c86804d86e2cebc35a0d6f036733f8a',
-  x64: '6b0aafd6ce9018203dc8121818f011f74a822dbc55c172f96061f67f9e0d2e0a',
+  arm64: '8182e2397e5bfc81b6db60713330774332f35e680f1dcf838a28a479f6302a29',
+  x64: '6e4c6b73b212e31e934eca04574bf59d693f8bd3482c3b74307a46f6f1e53a79',
 };
 const digest = releaseDigests[process.arch];
 const destination = '/opt/pnpm';
@@ -26,7 +28,7 @@ if (process.platform !== 'linux' || !digest) {
   throw new Error('The pinned pnpm toolchain requires Linux x64 or arm64.');
 }
 
-const releaseUrl = `https://github.com/pnpm/pnpm/releases/download/v${version}/pnpm-linux-${process.arch}.tar.gz`;
+const releaseUrl = `https://github.com/pnpm/pnpm/releases/download/v${version}/pnpm-linux-${process.arch}-musl.tar.gz`;
 const signal = AbortSignal.timeout(90_000);
 const releaseResponse = await fetch(releaseUrl, { redirect: 'manual', signal });
 const assetUrl = new URL(releaseResponse.headers.get('location') ?? releaseUrl, releaseUrl);
