@@ -1160,8 +1160,10 @@ The controller reserves the final four minutes of the maintenance window
 for pre-marker recovery of the verified predecessor. Both paths use the
 same approved end time. Keep stopped candidate volumes and spent request records
 intact. A subsequent operation needs a newly measured copy and authorized
-window. Resume an interrupted pre-marker recovery on the same request while
-the approved window is still open. After the writer boundary
+window. Resume an interrupted pre-marker recovery on the same request. After
+the window closes this continuation only reopens the verified predecessor
+under a four-minute recovery deadline and reports an incomplete cutover.
+After the writer boundary
 use the exact receipt and candidate ledger for checked resumption. A stale
 quote holds further execution under the ordinary app rule. Switch the backup
 inventory to the current v12 package once the selected runtime is verified.

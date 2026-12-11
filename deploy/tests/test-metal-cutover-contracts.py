@@ -2,14 +2,17 @@
 """Exercise the metals controller on local, owned fixtures."""
 
 import copy
+from contextlib import nullcontext, redirect_stdout
 from decimal import Decimal
 import importlib.util
+import io
 import json
 import os
 import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -189,7 +192,7 @@ class AdmissionContracts(unittest.TestCase):
 
 class ControllerContracts(unittest.TestCase):
     def test_selected_route_rolls_back_before_intent_and_preserves_writes_after_intent(self):
-        for scenario in ("complete", "refused", "deadline", "interrupted"):
+        for scenario in ("complete", "refused", "deadline", "expired-fence", "interrupted"):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as temporary:
                 self.rehearse(Path(temporary), scenario)
 
@@ -203,6 +206,8 @@ class ControllerContracts(unittest.TestCase):
         driver.original_recovery = root / ("b" * 64)
         driver.original_ops = root / "prior-ops"
         driver.ops = root / "next-ops"
+        driver.deadline = time.monotonic() + 3600
+        driver.recovery_deadline = None
         successor = root / driver.request["archive_sha256"]
         driver.archive = root / "recovery.tar.gz"
         driver.binding = {"format": 1, "project": "birja-prod", "volumes": driver.request["volumes"]}
@@ -325,17 +330,27 @@ class ControllerContracts(unittest.TestCase):
                                         "original_config_sha256": current_backup.config_digest(config()),
                                         "frontend": str(root / "frontend"),
                                         "frontend_sha256": ops.hash_json(ops.filesystem_evidence(root / "frontend"))}
-            if scenario != "complete":
+            if scenario == "expired-fence":
+                record["steps"]["prepare"] = driver.prepare(record)
+                driver.fence(record)
+                del driver.remaining
+                with patch.object(stage, "now", return_value=NOW + timedelta(days=3)):
+                    with self.assertRaises(ValueError):
+                        driver.remaining()
+                    driver.resume_predecessor(record)
+                self.assertIsNone(driver.recovery_deadline)
+            elif scenario != "complete":
                 with self.assertRaises((ValueError, subprocess.TimeoutExpired)):
                     ops.supervise(driver, record, budget=driver.stage_budget)
             else:
                 ops.supervise(driver, record, budget=driver.stage_budget)
-            if scenario in ("refused", "deadline"):
+            if scenario in ("refused", "deadline", "expired-fence"):
                 self.assertEqual(bindings.read_bytes(), raw_binding)
                 self.assertEqual(config(), previous_config)
                 self.assertEqual(active, [(driver.original_ops, False, original)])
                 self.assertFalse(record["writes_may_have_started"])
                 self.assertEqual(current["recovery"], driver.original_recovery)
+                self.assertTrue(record["original_reopened"])
                 return
             if scenario == "interrupted":
                 self.assertEqual(current["recovery"], driver.original_recovery)
@@ -358,6 +373,27 @@ class ControllerContracts(unittest.TestCase):
             with self.assertRaises(subprocess.TimeoutExpired):
                 driver.maintenance_command([sys.executable, "-c", "from time import sleep; sleep(3)"],
                                            env={"PATH": os.defpath}, timeout=120)
+
+    def test_completed_cutover_reports_fresh_readiness(self):
+        stage = load_stage()
+        old = {"steps": {"select_recovery": {}, "verify_serving": {"trading_ready": True}}}
+        driver = Mock(state=Path("/synthetic"), owner="owned", receipt=Path("/synthetic/receipt"))
+        driver.record.return_value = old
+        driver.verify_serving.return_value = {"trading_ready": False}
+        backup = Mock()
+        backup.acquire_operation_lock.return_value = nullcontext()
+        with (patch.object(stage, "read_request", return_value=request()),
+              patch.object(stage, "verify_hosted", return_value=(None, None, None, None)),
+              patch.object(stage, "read_predecessor_tools", return_value=(None, backup)),
+              patch.object(stage, "MetalCutover", return_value=driver),
+              patch.object(stage.ops, "digest", return_value="a" * 64),
+              patch.object(stage.ops, "supervise") as supervise,
+              redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit) as stopped):
+            stage.cutover(SOURCE, None, None)
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertFalse(json.loads(output.getvalue())["trading_ready"])
+        self.assertTrue(old["steps"]["verify_serving"]["trading_ready"])
+        supervise.assert_not_called()
 
 
 def sample_fills():

@@ -413,6 +413,7 @@ class MetalCutover(ops.ProductionCutover):
         self.network_overlay = self.root / "candidate-network.yml"
         self.binding = {"format": 1, "project": "birja-prod", "volumes": request["volumes"]}
         self.deadline = time.monotonic() + (utc(request["maintenance_end"]) - now()).total_seconds()
+        self.recovery_deadline = None
 
     def record(self):
         expected = {"format": 1, "scope": OPERATION, "hostname": self.request["approved_host"],
@@ -428,6 +429,10 @@ class MetalCutover(ops.ProductionCutover):
         return {**expected, "writes_may_have_started": False, "steps": {}}
 
     def remaining(self, *, recovery=False):
+        if recovery and self.recovery_deadline is not None:
+            remaining = self.recovery_deadline - time.monotonic()
+            require(remaining > 0)
+            return remaining
         checked = now()
         deadline = utc(self.request["maintenance_end"])
         remaining = min((deadline - checked).total_seconds(), self.deadline - time.monotonic())
@@ -454,6 +459,18 @@ class MetalCutover(ops.ProductionCutover):
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, previous)
+
+    def resume_predecessor(self, record):
+        """Reopen the original writer set from a previously interrupted fence."""
+        require(record["writes_may_have_started"] is False and "fence_intent" in record)
+        require(record["steps"].get("prepare") and record.get("original_reopened") is not True)
+        if now() >= utc(self.request["maintenance_end"]) or time.monotonic() >= self.deadline:
+            self.recovery_deadline = time.monotonic() + RECOVERY_RESERVE_SECONDS
+        try:
+            with self.stage_budget("recover_original", record):
+                self.recover_original(record)
+        finally:
+            self.recovery_deadline = None
 
     def maintenance_command(self, command, *, env, timeout):
         """Stop the owned backup process group, including any inherited lock, at the deadline."""
@@ -935,12 +952,16 @@ def cutover(tested_source, stage_ops, activate_ops):
         record = driver.record()
         if "select_recovery" in record["steps"]:
             driver.resume(record)
-            driver.verify_serving(record)
+            result = driver.verify_serving(record)
+        elif record["writes_may_have_started"] is False and "fence_intent" in record:
+            driver.resume_predecessor(record)
+            print(ops.encode({"predecessor_reopened": True, "cutover_completed": False}).decode())
+            raise SystemExit(1)
         else:
             ops.supervise(driver, record, budget=driver.stage_budget)
+            result = record["steps"]["verify_serving"]
         backup.atomic(driver.state / "current.json", {"request": driver.owner,
                                                       "maintenance_sha256": ops.digest(driver.receipt)})
-        result = record["steps"]["verify_serving"]
         print(ops.encode({"release": tested_source, "runtime_ready": True,
                           "trading_ready": result["trading_ready"], "archive_sha256": request["archive_sha256"],
                           "maintenance_sha256": ops.digest(driver.receipt)}).decode())
