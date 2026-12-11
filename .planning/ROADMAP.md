@@ -188,7 +188,47 @@ scheduler because the source's full-history CSV grows daily.
 3. An automated preflight on the actual production target applies the same acceptance rules as release CI. It verifies effective release configuration, admitted source, a usable quote for each metal, the collector's ability to advance and the applicable trading window. A failed preflight prevents rollout.
 4. After deployment, a real-source simulated buy and sell for each metal reconcile to the serving receipt, cash, holdings and private History. A subsequent collection cycle and an independent restore pass before milestone completion.
 
-**Plans**: TBD
+**Plans**: 0 of 9 complete
+
+**Wave 1**
+
+- [ ] [35-01-PLAN.md](phases/35-verify-recovery-and-production-metal-trading/35-01-PLAN.md) — Define exact schema `0033` recovery and preserve retained `0031`.
+- [ ] [35-03-PLAN.md](phases/35-verify-recovery-and-production-metal-trading/35-03-PLAN.md) — Share eligibility and slot checks across CI and production.
+
+**Wave 2** *(after Wave 1)*
+
+- [ ] [35-04-PLAN.md](phases/35-verify-recovery-and-production-metal-trading/35-04-PLAN.md) — Prove six built orders, exact money, refusals, contention and scheduler restart.
+- [ ] [35-05-PLAN.md](phases/35-verify-recovery-and-production-metal-trading/35-05-PLAN.md) — Complete the retained package and rehearse protected cutover and recovery.
+
+**Wave 3** *(after Wave 2)*
+
+- [ ] [35-02-PLAN.md](phases/35-verify-recovery-and-production-metal-trading/35-02-PLAN.md) — Prove both populated upgrades, encrypted restore and original receipt replay.
+
+**Wave 4** *(after Wave 3)*
+
+- [ ] [35-06-PLAN.md](phases/35-verify-recovery-and-production-metal-trading/35-06-PLAN.md) — Require built trading and exact current recovery in hosted CI.
+
+**Wave 5** *(after Wave 4)*
+
+- [ ] [35-07-PLAN.md](phases/35-verify-recovery-and-production-metal-trading/35-07-PLAN.md) — Verify GitHub release checks and publish the qualified artifacts.
+
+**Wave 6** *(after Wave 5)*
+
+- [ ] [35-08-PLAN.md](phases/35-verify-recovery-and-production-metal-trading/35-08-PLAN.md) — Check the actual host, complete real candidate preflight and verify cutover.
+
+**Wave 7** *(after Wave 6)*
+
+- [ ] [35-09-PLAN.md](phases/35-verify-recovery-and-production-metal-trading/35-09-PLAN.md) — Reconcile six serving fills, a later collection cycle and an independent restore.
+
+**Cross-cutting constraints**
+
+- Separate the exact retained tooling archive from the encrypted data snapshot. Preserve the historical `0031` source and qualify the complete `0033` profile before restore.
+- Keep one durable collector attempt history across staging, failure and retry. Require three usable real marks on the actual candidate before switching serving routes.
+- Close the phase after all four requirements have measured evidence, including the serving round trips, later collection and independent restore.
+
+[Research](phases/35-verify-recovery-and-production-metal-trading/35-RESEARCH.md) ·
+[UI contract](phases/35-verify-recovery-and-production-metal-trading/35-UI-SPEC.md) ·
+[Validation](phases/35-verify-recovery-and-production-metal-trading/35-VALIDATION.md)
 
 ## Progress
 
@@ -197,7 +237,7 @@ scheduler because the source's full-history CSV grows daily.
 | 32. Qualify precious-metal sources and prices | 2/2 | Complete    | 2026-12-10 |
 | 33. Trade precious metals in existing portfolios | 7/7 | Complete    | 2026-12-10 |
 | 34. Reconcile metal holdings and History | 9/9 | Complete    | 2026-12-10 |
-| 35. Verify recovery and production metal trading | 0/TBD | Not started | — |
+| 35. Verify recovery and production metal trading | 0/9 | Planned     | — |
 
 All 17 v1.8 requirements map once. Phases 33 and 34 use `frontend-design` for
 interface work. [Traceability](REQUIREMENTS.md#traceability)
