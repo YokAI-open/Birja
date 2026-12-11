@@ -3,14 +3,14 @@ gsd_state_version: 1.0
 milestone: v1.8
 milestone_name: Precious Metals Trading
 status: executing
-stopped_at: Plan 35-05 verified. Continue with 35-02.
-last_updated: "2026-12-11T07:58:03Z"
-last_activity: 2026-12-11 -- Plan 35-05 selected metals tooling and v12 package verified
+stopped_at: Plan 35-02 verified. Continue with 35-06.
+last_updated: "2026-12-11T08:23:50Z"
+last_activity: 2026-12-11 -- Plan 35-02 populated upgrades, encrypted restore and private replay verified
 progress:
   total_phases: 4
   completed_phases: 3
   total_plans: 27
-  completed_plans: 22
+  completed_plans: 23
   percent: 75
 ---
 
@@ -28,9 +28,9 @@ Current focus is Phase 35 current-source recovery and production metal trading.
 ## Current Position
 
 Phase: 35 (Verify recovery and production metal trading) — EXECUTING
-Plan: 4 of 9 complete. Continue with 35-02.
+Plan: 5 of 9 complete. Continue with 35-06.
 Status: Executing Phase 35
-Last activity: 2026-12-11 -- Plan 35-05 selected metals tooling and v12 package verified
+Last activity: 2026-12-11 -- Plan 35-02 populated upgrades, encrypted restore and private replay verified
 
 ## Precious-metal source qualification
 
@@ -169,5 +169,5 @@ December 5. That test used the previous release. [Renewal recheck](phases/26-res
 ## Session
 
 Last Date: 2026-12-11
-Stopped at: Plan 35-05 verified. Continue with 35-02.
-Resume file: phases/35-verify-recovery-and-production-metal-trading/35-02-PLAN.md
+Stopped at: Plan 35-02 verified. Continue with 35-06.
+Resume file: phases/35-verify-recovery-and-production-metal-trading/35-06-PLAN.md
