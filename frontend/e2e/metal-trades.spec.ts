@@ -237,8 +237,11 @@ test("metal ticket stays operable on mobile and at native Chromium zoom", async 
       await expect(amount(native)).toBeVisible();
     },
     async (native) => {
-      await amount(native).fill("0.001");
-      await amount(native).press("Enter");
+      const input = amount(native);
+      await input.fill("0.001");
+      await expect(input).toHaveValue("0.001");
+      await expect(button(native, "Preview trade")).toBeEnabled();
+      await input.press("Enter");
       await expect(native.getByRole("heading", { name: "Trade preview" })).toBeVisible();
       const finalLayout = await widths(native);
       const controls = [

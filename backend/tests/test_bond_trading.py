@@ -581,6 +581,9 @@ async def test_bond_and_catalog_stock_compete_on_shared_cash(
     catalog_market, finance_0026, engine, monkeypatch
 ):
     market = catalog_market
+    # Carry the fixture's active 0026 grants through the supported predecessor.
+    await asyncio.to_thread(run_test_migration, "0031")
+    await install_current_test_grants()
     await asyncio.to_thread(run_test_migration, "head")
     await install_current_test_grants()
     factory = async_sessionmaker(engine, expire_on_commit=False)
