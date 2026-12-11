@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Verify exact source and snapshot boundaries for the metals release."""
+
+import runpy
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[2]
+TOOLS = runpy.run_path(str(ROOT / "deploy/verify-restore.py"))
+SOURCES = runpy.run_path(str(ROOT / "deploy/tests/portfolio-sources.py"))
+
+
+class MetalProfileContract(unittest.TestCase):
+    def test_v12_keeps_prior_and_transitional_sources_separate(self):
+        legacy = TOOLS["retained_closure_sources"](10)
+        current = TOOLS["retained_closure_sources"](11)
+        self.assertEqual(set(current) - set(legacy), {
+            "sources/portfolio0031.tar", "sources/portfolio0032.tar",
+        })
+        self.assertEqual({name: current[name] for name in legacy}, legacy)
+        for revision in ("0031", "0032"):
+            lane = "portfolio" + revision
+            data = SOURCES["source_archive"](lane)
+            self.assertTrue(data)
+        self.assertEqual(SOURCES["profile_for"]("0033")["profile"], "deploy-recovery-v12")
+        with self.assertRaises(ValueError):
+            SOURCES["profile_for"]("0032")
+
+    def test_v12_profile_requires_current_schema_and_complete_payload(self):
+        inventory = {
+            "recovery_profile": "deploy-recovery-v12",
+            "portfolio_payload": {"version": 11, "revision": "0033"},
+            "postgres_profile": TOOLS["SUCCESSOR_POSTGRES_PROFILE"],
+        }
+        self.assertTrue(TOOLS["successor_postgres"](inventory))
+        self.assertIn("deploy/metal-release-stage.py", TOOLS["portfolio_payload_files"](inventory))
+        for revision in ("0031", "0032"):
+            with self.subTest(revision=revision), self.assertRaises(ValueError):
+                TOOLS["successor_postgres"]({
+                    **inventory, "portfolio_payload": {"version": 11, "revision": revision},
+                })
+
+
+if __name__ == "__main__":
+    unittest.main()
