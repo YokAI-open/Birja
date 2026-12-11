@@ -62,6 +62,17 @@ def request():
 
 
 class RequestContracts(unittest.TestCase):
+    def test_preflight_refuses_unapproved_host_before_transport(self):
+        stage = load_stage()
+        with (patch.object(stage.os, "geteuid", return_value=0),
+              patch.object(stage.ops, "read_record", return_value=request() | {"approved_host": "another-host"}),
+              patch.object(stage, "verify_hosted") as verify,
+              patch.object(stage, "read_predecessor_tools") as predecessor):
+            with self.assertRaises(ValueError):
+                stage.preflight(SOURCE)
+            verify.assert_not_called()
+            predecessor.assert_not_called()
+
     def test_exact_host_source_maintenance_and_independent_volume_pairs(self):
         stage = load_stage()
         approved = request()
@@ -178,7 +189,7 @@ class AdmissionContracts(unittest.TestCase):
 
 class ControllerContracts(unittest.TestCase):
     def test_selected_route_rolls_back_before_intent_and_preserves_writes_after_intent(self):
-        for scenario in ("complete", "refused", "interrupted"):
+        for scenario in ("complete", "refused", "deadline", "interrupted"):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as temporary:
                 self.rehearse(Path(temporary), scenario)
 
@@ -253,7 +264,7 @@ class ControllerContracts(unittest.TestCase):
 
         driver.save = save
         driver.assert_lock = lambda: None
-        driver.remaining = lambda: 60
+        driver.remaining = lambda *, recovery=False: 60 if recovery or scenario != "deadline" else 0.1
         driver.candidate = lambda *_, **__: b""
         driver.assert_candidate = lambda: None
         driver.writers_stopped = lambda: self.assertFalse(writers["opened"])
@@ -274,9 +285,14 @@ class ControllerContracts(unittest.TestCase):
         )
         driver.fence = fenced
         driver.copy_original = driver.migrate = lambda _: {}
+        if scenario == "deadline":
+            driver.verify_original = lambda _: driver.maintenance_command(
+                [sys.executable, "-c", "from time import sleep; sleep(3)"],
+                env={"PATH": os.defpath}, timeout=120)
         canonical = {"checked": "original ledger"}
         (root / "frontend").mkdir()
-        driver.verify_original = lambda _: {"canonical_sha256": ops.hash_json(canonical)}
+        if scenario != "deadline":
+            driver.verify_original = lambda _: {"canonical_sha256": ops.hash_json(canonical)}
         driver.canonical_original = lambda *_, **__: canonical
         driver.verify_serving = lambda _: {"runtime_ready": True}
         driver.admit = lambda _: stage.admission(good, driver.request, NOW)
@@ -294,18 +310,19 @@ class ControllerContracts(unittest.TestCase):
               patch.object(ops, "read_record", side_effect=lambda path: ops.decode(path.read_bytes())),
               patch.object(ops, "filesystem_evidence", return_value={"files": 1}),
               patch.object(ops, "current_release", side_effect=lambda path: current[path.name]),
-              patch.object(ops, "container_ids", return_value=[]),
+              patch.object(ops, "container_ids", return_value=[]), tempfile.TemporaryFile() as lock,
               patch.object(stage, "predecessor"), patch.object(current_backup, "private_file", side_effect=Path)):
+            driver.lock = lock
             driver.prepare = lambda _: {"original_binding": original,
                                         "original_config_sha256": current_backup.config_digest(config()),
                                         "frontend": str(root / "frontend"),
                                         "frontend_sha256": ops.hash_json({"files": 1})}
             if scenario != "complete":
-                with self.assertRaises(ValueError):
-                    ops.supervise(driver, record)
+                with self.assertRaises((ValueError, subprocess.TimeoutExpired)):
+                    ops.supervise(driver, record, budget=driver.stage_budget)
             else:
-                ops.supervise(driver, record)
-            if scenario == "refused":
+                ops.supervise(driver, record, budget=driver.stage_budget)
+            if scenario in ("refused", "deadline"):
                 self.assertEqual(bindings.read_bytes(), raw_binding)
                 self.assertEqual(config(), previous_config)
                 self.assertEqual(active, [(driver.original_ops, False, original)])
@@ -315,7 +332,7 @@ class ControllerContracts(unittest.TestCase):
             if scenario == "interrupted":
                 self.assertEqual(current["recovery"], driver.original_recovery)
                 with patch.object(stage, "now", return_value=NOW + timedelta(days=3)):
-                    ops.supervise(driver, record)
+                    ops.supervise(driver, record, budget=driver.stage_budget)
             self.assertTrue(all(entry == (driver.ops, True, driver.binding) for entry in active))
             self.assertEqual(current["recovery"], successor)
             self.assertEqual(record["steps"]["select_recovery"]["archive_sha256"], successor.name)

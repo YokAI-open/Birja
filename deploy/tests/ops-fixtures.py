@@ -81,12 +81,14 @@ def package_retained_bond_archive(archive, current, current_sha):
         r.call(["/usr/bin/git", "clone", "--shared", "--no-checkout", str(ROOT), str(checkout)])
         r.call(["/usr/bin/git", "-C", str(checkout), "checkout", "--detach", pinned])
         assert r.call(["/usr/bin/git", "-C", str(checkout), "rev-parse", "HEAD"]).decode().strip() == pinned
-        subprocess.run(["bash", "deploy/recovery-bundle.sh", "package-v11", str(archive)],
+        expected = {name: (checkout / name).read_bytes() for name in r.CORE}
+        subprocess.run(["bash", "deploy/recovery-bundle.sh", "package-v11", "--output", str(archive)],
                        cwd=checkout, env=r.ENV, check=True, timeout=360)
     digest = r.digest(archive)
-    retained = r.bundle_verify(archive, digest, required_profile="deploy-recovery-v11")
-    if retained["tested_source"] != pinned:
-        raise ValueError("wrong retained 0031 toolkit source")
+    r.bundle_verify(archive, digest, required_profile="deploy-recovery-v11")
+    with tarfile.open(archive, "r:") as contents:
+        if any(contents.extractfile(name).read() != data for name, data in expected.items()):
+            raise ValueError("wrong retained 0031 toolkit source")
     return {"archive_sha256": digest, "profile": "deploy-recovery-v11", "source": pinned}
 
 

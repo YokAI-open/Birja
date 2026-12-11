@@ -2,6 +2,7 @@
 """Verify and promote the reviewed 0031 release on the selected datastores."""
 
 import argparse
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_EVEN, localcontext
 import hashlib
@@ -565,17 +566,21 @@ def preflight(request):
             "ready": True}
 
 
-def supervise(driver, record):
+def supervise(driver, record, *, budget=None):
     """The same writer boundary controls production and the owned rehearsal."""
+    def stage(name):
+        return nullcontext() if budget is None else budget(name, record)
+
     def perform(name):
         driver.assert_lock()
         try:
-            record["steps"][name] = getattr(driver, name)(record)
+            with stage(name):
+                record["steps"][name] = getattr(driver, name)(record)
+                driver.assert_lock()
+                driver.save(record)
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             print(f"bond_cutover_step={name} refused=true diagnostics=redacted", file=sys.stderr)
             raise
-        driver.assert_lock()
-        driver.save(record)
 
     if record["writes_may_have_started"]:
         driver.assert_lock()
@@ -586,13 +591,15 @@ def supervise(driver, record):
             for name in ("prepare", "fence", "verify_original", "copy_original", "migrate", "admit"):
                 perform(name)
             driver.assert_lock()
-            record["writer_admission"] = driver.confirm_admission(record)
-            record["writes_may_have_started"] = True
-            driver.save(record)
+            with stage("confirm_admission"):
+                record["writer_admission"] = driver.confirm_admission(record)
+                record["writes_may_have_started"] = True
+                driver.save(record)
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             driver.assert_lock()
             if not record["writes_may_have_started"]:
-                driver.recover_original(record)
+                with stage("recover_original"):
+                    driver.recover_original(record)
             raise
 
     for name in ("start_writers", "verify_serving", "select_recovery"):

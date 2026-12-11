@@ -429,6 +429,8 @@ runpy.run_path(script, run_name='__main__')
             {"tls_fresh": authority | {"acl": "7" * 64}},
             {"direct_0032": proof["direct_0032"] | {"inherited": {}}},
             {"cutover": {}},
+            {"cutover": proof["cutover"] | {"metals_controller_cases": []}},
+            {"cutover": proof["cutover"] | {"retained_docker_rollback": []}},
             {"retained0031": proof["retained0031"] | {"archive_sha256": archive}},
         ):
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):

@@ -871,10 +871,26 @@ def execute_current_stage(operations, guard):
     return authority
 
 
+METAL_CUTOVER_CASES = (
+    "RequestContracts.test_preflight_refuses_unapproved_host_before_transport",
+    "RequestContracts.test_candidate_config_uses_a_separate_network_and_pinned_volume_pair",
+    "ControllerContracts.test_selected_route_rolls_back_before_intent_and_preserves_writes_after_intent",
+    "ControllerContracts.test_maintenance_deadline_stops_the_owned_child",
+)
+RETAINED_ROLLBACK_MEASUREMENTS = (
+    "offline_rollback_missing_admission_rejected=true",
+    "missing_admission_mutation_calls=0",
+    "old_image_rollback_same_installed_recovery=true",
+    "revision_0008_preserved=true",
+)
+
+
 def metal_cutover_contract():
-    return {path: hashlib.sha256((ROOT / path).read_bytes()).hexdigest() for path in
-            ("deploy/metal-release-stage.py", "deploy/tests/test-metal-cutover-contracts.py",
-             "deploy/tests/test-rollback-db-security.sh")}
+    sources = ("deploy/bond-release-stage.py", "deploy/metal-release-stage.py",
+               "deploy/tests/test-metal-cutover-contracts.py", "deploy/tests/test-rollback-db-security.sh")
+    return {"sha256": {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in sources},
+            "metals_controller_cases": list(METAL_CUTOVER_CASES),
+            "retained_docker_rollback": list(RETAINED_ROLLBACK_MEASUREMENTS)}
 
 
 def metal_recovery_operations(ops, archive, expected, retained_archive, campaign, proof):
@@ -902,11 +918,14 @@ def metal_recovery_operations(ops, archive, expected, retained_archive, campaign
             ops.bind_source_archive(archive, expected)
 
     def rollback():
-        for argv in (
-            ["bash", "deploy/tests/test-rollback-db-security.sh", "--recovery-bundle", str(retained_archive)],
-            ["python3", "deploy/tests/test-metal-cutover-contracts.py"],
-        ):
-            subprocess.run(argv, cwd=ROOT, env=environment(), check=True, timeout=1200)
+        legacy = subprocess.run(["bash", "deploy/tests/test-rollback-db-security.sh", "--recovery-bundle",
+                                 str(retained_archive)], cwd=ROOT, env=environment(), check=True,
+                                stdout=subprocess.PIPE, timeout=1200).stdout.decode()
+        print(legacy, end="", flush=True)
+        if not set(RETAINED_ROLLBACK_MEASUREMENTS) <= set(legacy.split()):
+            raise ValueError("retained Docker rollback measurements missing")
+        subprocess.run(["python3", "deploy/tests/test-metal-cutover-contracts.py", *METAL_CUTOVER_CASES],
+                       cwd=ROOT, env=environment(), check=True, timeout=120)
         proof["cutover"] = metal_cutover_contract()
 
     return {

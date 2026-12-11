@@ -1156,11 +1156,12 @@ again on the selected volumes before opening the writers.
 
 The private maintenance receipt is
 `/var/lib/birja/ops/metal-cutover/<request-sha256>/maintenance.json`.
-On a pre-marker failure the retained controller reopens the verified
-predecessor. Keep its stopped candidate volumes and spent request record
+The controller reserves the final four minutes of the maintenance window
+for pre-marker recovery of the verified predecessor. Both paths use the
+same approved end time. Keep stopped candidate volumes and spent request records
 intact. A subsequent operation needs a newly measured copy and authorized
-window. On interrupted recovery run the same operation against the same
-request to finish validating the original ledger. After the writer boundary
+window. Resume an interrupted pre-marker recovery on the same request while
+the approved window is still open. After the writer boundary
 use the exact receipt and candidate ledger for checked resumption. A stale
 quote holds further execution under the ordinary app rule. Switch the backup
 inventory to the current v12 package once the selected runtime is verified.

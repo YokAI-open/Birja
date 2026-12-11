@@ -2,7 +2,7 @@
 """Prepare and promote the reviewed metals release on the selected datastores."""
 
 import argparse
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_EVEN, localcontext
 import hashlib
@@ -28,7 +28,7 @@ PROJECT = "birja-prod-metal-candidate"
 OPERATION = "metal-0033-cutover"
 SYMBOLS = {"XAU", "XAG", "XPT"}
 PROVIDER = "worldspotrate"
-RECOVERY_RESERVE_SECONDS = 120
+RECOVERY_RESERVE_SECONDS = 240
 GUARD_ERRORS = (ValueError, OSError, TypeError, KeyError, IndexError, subprocess.SubprocessError)
 
 
@@ -427,12 +427,33 @@ class MetalCutover(ops.ProductionCutover):
             return record
         return {**expected, "writes_may_have_started": False, "steps": {}}
 
-    def remaining(self):
+    def remaining(self, *, recovery=False):
         checked = now()
         deadline = utc(self.request["maintenance_end"])
         remaining = min((deadline - checked).total_seconds(), self.deadline - time.monotonic())
-        require(utc(self.request["maintenance_start"]) <= checked and remaining > RECOVERY_RESERVE_SECONDS)
-        return remaining - RECOVERY_RESERVE_SECONDS
+        reserve = 0 if recovery else RECOVERY_RESERVE_SECONDS
+        require(utc(self.request["maintenance_start"]) <= checked and remaining > reserve)
+        return remaining - reserve
+
+    @contextmanager
+    def stage_budget(self, name, record):
+        if (record["writes_may_have_started"] or name == "prepare"
+                or name == "recover_original" and "fence_intent" not in record):
+            yield
+            return
+
+        def expired(_signal, _frame):
+            raise ValueError("approved maintenance deadline expired")
+
+        limit = self.remaining(recovery=name == "recover_original")
+        require(signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0))
+        previous = signal.signal(signal.SIGALRM, expired)
+        try:
+            signal.setitimer(signal.ITIMER_REAL, limit)
+            yield
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
 
     def maintenance_command(self, command, *, env, timeout):
         """Stop the owned backup process group, including any inherited lock, at the deadline."""
@@ -540,7 +561,7 @@ class MetalCutover(ops.ProductionCutover):
         self.writers_stopped()
         return {"stopped_epoch": epoch}
 
-    def canonical_original(self, release, *, candidate=False, bounded=True):
+    def canonical_original(self, release, *, candidate=False, recovery=False):
         revision_value = self.request["previous_revision"]
         tables = self.backup.identity_tables(revision_value)
         sequences = "\n".join(f"SELECT json_build_array('{name}',last_value,is_called) "
@@ -549,7 +570,7 @@ class MetalCutover(ops.ProductionCutover):
                + self.backup.schema_guard_sql(revision_value) + self.backup.manifest_sql(revision_value)
                + "\n" + sequences + "\nROLLBACK;\n")
         argv = ("exec", "-T", "postgres", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "birja", "-d", "birja")
-        timeout = min(120, self.remaining()) if bounded else 120
+        timeout = min(120, self.remaining(recovery=recovery))
         output = (self.candidate(*argv, data=sql.encode(), timeout=timeout) if candidate
                   else self.dc(release, *argv, data=sql.encode(), timeout=timeout))
         manifest, *rows = [ops.decode(row) for row in output.splitlines()]
@@ -825,8 +846,11 @@ class MetalCutover(ops.ProductionCutover):
             return
         self.restore_context(record)
         require(ops.current_release(ops.OPS) == self.original_ops and ops.current_release(ops.RECOVERY) == self.original_recovery)
-        self.candidate("down", "--timeout", "10")
-        require(not self.candidate("ps", "-a", "-q"))
+        def timeout(limit):
+            return min(limit, self.remaining(recovery=True))
+
+        self.candidate("down", "--timeout", "10", timeout=timeout(120))
+        require(not self.candidate("ps", "-a", "-q", timeout=timeout(30)))
         old_binding = record["steps"]["prepare"]["original_binding"]
         module = ops.load_module("metal_frozen_bindings", self.original_ops / "deploy/datastore-bindings.py")
         if record.get("serving_candidate_intent") is True:
@@ -834,7 +858,7 @@ class MetalCutover(ops.ProductionCutover):
             mounts = self.mounted_datastores(record)
             for name, (service, _) in ops.DATASTORES.items():
                 if name in mounts and mounts[name][0] == self.binding["volumes"][name]["candidate"]["name"]:
-                    self.dc(self.ops, "stop", service)
+                    self.dc(self.ops, "stop", service, timeout=timeout(120))
             self.select_binding(record, old_binding)
             original = record["fence_intent"]["original_routes"]
             for path, value in ((ops.BINDINGS, old_binding), (ops.VOLUME_OVERLAY, module.overlay_value(old_binding))):
@@ -848,21 +872,22 @@ class MetalCutover(ops.ProductionCutover):
         mounts = self.mounted_datastores(record)
         if "cold_originals" in record and not record.get("recovery_start_intent"):
             for name, pair in ops.selected_paths(self.request, volumes).items():
-                require(ops.filesystem_evidence(pair[0]) == record["cold_originals"][name])
+                require(ops.filesystem_evidence(pair[0], deadline=time.monotonic() + self.remaining(recovery=True))
+                        == record["cold_originals"][name])
         if record.get("serving_candidate_intent") is not True:
             require(all(name == old_binding["volumes"][logical]["candidate"]["name"]
                         for logical, (name, _, _) in mounts.items()))
         record["recovery_start_intent"] = True
         self.save(record)
-        self.dc(self.original_ops, "up", "-d", "--wait", "--no-build", "postgres", "redis")
+        self.dc(self.original_ops, "up", "-d", "--wait", "--no-build", "postgres", "redis", timeout=timeout(120))
         module.check_running(old_binding)
         verified = record["steps"].get("verify_original")
         if verified is not None and not record.get("original_writers_reopen_pending"):
-            require(ops.hash_json(self.canonical_original(self.original_ops, bounded=False)) == verified["canonical_sha256"])
+            require(ops.hash_json(self.canonical_original(self.original_ops, recovery=True)) == verified["canonical_sha256"])
         record["original_writers_reopen_pending"] = True
         self.save(record)
         self.dc(self.original_ops, "up", "-d", "--wait", "--no-build", "--no-deps", *ops.WRITERS,
-                images=self.old_images)
+                images=self.old_images, timeout=timeout(120))
         predecessor(self.request, self.original_ops, self.backup, self.lock)
         record["original_reopened"] = True
         self.save(record)
@@ -912,7 +937,7 @@ def cutover(tested_source, stage_ops, activate_ops):
             driver.resume(record)
             driver.verify_serving(record)
         else:
-            ops.supervise(driver, record)
+            ops.supervise(driver, record, budget=driver.stage_budget)
         backup.atomic(driver.state / "current.json", {"request": driver.owner,
                                                       "maintenance_sha256": ops.digest(driver.receipt)})
         result = record["steps"]["verify_serving"]
