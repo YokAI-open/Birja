@@ -6,7 +6,7 @@ import importlib.util
 import socket
 import sys
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -80,6 +80,62 @@ class RequestContracts(unittest.TestCase):
         self.assertIn("['--approved-operation', 'bond-0031-cutover', '--tested-source']", shell)
         self.assertIn("['--approved-operation', 'bond-0031-runtime-update', '--tested-source']", shell)
         self.assertIn("'--dividend-status'", shell)
+
+
+def stage_report(at=NOW):
+    deadline = datetime(2026, 12, 9, 0, 0, tzinfo=timezone.utc)
+    return {
+        "checked_at": at.isoformat(), "ready": True, "schema_revision": "0033",
+        "collection_enabled": True, "trade_valid_until": deadline.isoformat(),
+        "review": {"source": "worldspotrate", "digest": "0" * 64, "revision": 1,
+                   "valid_until": "2026-12-10T00:00:00Z"},
+        "collection": {"can_advance": True, "current_slot": 1, "next_slot": 1,
+                       "next_slot_at": at.isoformat(), "slots": []},
+        "markets": [
+            {"symbol": symbol, "eligible": True, "trade_valid_until": deadline.isoformat(),
+             "observation_review_revision": 1,
+             "mark": {"quote_id": str(index), "price_date": "2026-12-07", "price": price}}
+            for index, (symbol, price) in enumerate((("XAU", "4000.00"), ("XAG", "45.00"), ("XPT", "1500.00")), 1)
+        ],
+    }
+
+
+class AdmissionContracts(unittest.TestCase):
+    def test_candidate_rejects_stale_incomplete_or_different_review(self):
+        stage = load_stage()
+        report = stage_report()
+        self.assertEqual(len(stage.admission(report, request(), NOW)["quotes"]), 3)
+        for invalid, at in (
+            (report, NOW + timedelta(minutes=5)),
+            (report | {"markets": report["markets"][:-1]}, NOW),
+            (report | {"review": report["review"] | {"digest": "1" * 64}}, NOW),
+            (report | {"trade_valid_until": NOW.isoformat()}, NOW),
+        ):
+            with self.assertRaises(ValueError):
+                stage.admission(invalid, request(), at)
+
+    def test_discarded_success_and_unknown_attempt_do_not_restore_budget(self):
+        stage = load_stage()
+        ledger = {}
+        stage.reserve_day(ledger, "2026-12-08", 1, "a" * 64)
+        with self.assertRaises(ValueError):
+            stage.reserve_day(ledger, "2026-12-08", 2, "b" * 64)
+        stage.resolve_day(ledger, "2026-12-08", 1, "a" * 64, "complete")
+        for slot in (1, 2):
+            with self.assertRaises(ValueError):
+                stage.reserve_day(ledger, "2026-12-08", slot, "b" * 64)
+        stage.reserve_day(ledger, "2026-12-09", 1, "b" * 64)
+        stage.resolve_day(ledger, "2026-12-09", 1, "b" * 64, "failed")
+        with self.assertRaises(ValueError):
+            stage.reserve_day(ledger, "2026-12-09", 1, "c" * 64)
+        stage.reserve_day(ledger, "2026-12-09", 2, "c" * 64)
+
+    def test_slot_must_match_the_actual_clock_checked_again_before_dispatch(self):
+        stage = load_stage()
+        report = stage_report(NOW.replace(hour=3, minute=54, second=59))
+        self.assertEqual(stage.claim_slot(report, NOW.replace(hour=3, minute=54, second=59)), ("2026-12-08", 1))
+        with self.assertRaises(ValueError):
+            stage.claim_slot(report, NOW.replace(hour=3, minute=55))
 
 
 if __name__ == "__main__":
