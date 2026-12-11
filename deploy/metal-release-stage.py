@@ -870,7 +870,8 @@ class MetalCutover(ops.ProductionCutover):
         require(not self.candidate("ps", "-a", "-q", timeout=timeout(30)))
         old_binding = record["steps"]["prepare"]["original_binding"]
         module = ops.load_module("metal_frozen_bindings", self.original_ops / "deploy/datastore-bindings.py")
-        if record.get("serving_candidate_intent") is True:
+        reopening = record.get("original_writers_reopen_pending") is True
+        if record.get("serving_candidate_intent") is True and not reopening:
             self.writers_stopped()
             mounts = self.mounted_datastores(record)
             for name, (service, _) in ops.DATASTORES.items():
@@ -891,15 +892,28 @@ class MetalCutover(ops.ProductionCutover):
             for name, pair in ops.selected_paths(self.request, volumes).items():
                 require(ops.filesystem_evidence(pair[0], deadline=lambda: self.remaining(recovery=True))
                         == record["cold_originals"][name])
-        if record.get("serving_candidate_intent") is not True:
-            require(all(name == old_binding["volumes"][logical]["candidate"]["name"]
-                        for logical, (name, _, _) in mounts.items()))
+        require(all(name == old_binding["volumes"][logical]["candidate"]["name"]
+                    or (record.get("serving_candidate_intent") is True and not reopening and not running)
+                    for logical, (name, _, running) in mounts.items()))
         record["recovery_start_intent"] = True
         self.save(record)
         self.dc(self.original_ops, "up", "-d", "--wait", "--no-build", "postgres", "redis", timeout=timeout(120))
         module.check_running(old_binding)
         verified = record["steps"].get("verify_original")
-        if verified is not None and not record.get("original_writers_reopen_pending"):
+        if reopening:
+            _, _, posture, _, _ = predecessor(self.request, self.original_ops, self.backup, self.lock,
+                                              require_writers=False)
+            expected = record["fence_intent"]["writer_images"]
+            require(ops.read_record(self.old_images) == {"services": {
+                service: {"image": expected[service], "pull_policy": "never"} for service in ops.WRITERS}})
+            for service in ops.WRITERS:
+                if ops.container_ids(service):
+                    row = ops.inspect_service(service, running=None)
+                    if row["State"]["Running"]:
+                        env = ops.read_environment(row["Config"]["Env"])
+                        require(row["Image"] == expected[service]
+                                and all(env.get(key) == value for key, value in posture[service].items()))
+        elif verified is not None:
             require(ops.hash_json(self.canonical_original(self.original_ops, recovery=True)) == verified["canonical_sha256"])
         record["original_writers_reopen_pending"] = True
         self.save(record)

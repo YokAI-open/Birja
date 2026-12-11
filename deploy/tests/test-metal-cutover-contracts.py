@@ -192,7 +192,7 @@ class AdmissionContracts(unittest.TestCase):
 
 class ControllerContracts(unittest.TestCase):
     def test_selected_route_rolls_back_before_intent_and_preserves_writes_after_intent(self):
-        for scenario in ("complete", "refused", "deadline", "expired-fence", "interrupted"):
+        for scenario in ("complete", "refused", "deadline", "expired-fence", "partial-predecessor", "interrupted"):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as temporary:
                 self.rehearse(Path(temporary), scenario)
 
@@ -224,6 +224,7 @@ class ControllerContracts(unittest.TestCase):
             manifest.write_bytes(ops.encode({"ops": manifest.parent.name}))
         material = root / "stable"
         material.write_bytes(b"fixture recovery input")
+        prior_images = dict.fromkeys(ops.WRITERS, "sha256:" + "2" * 64)
         previous_config = {"release": driver.request["previous_release"], "quota": {},
                            "recovery_files": list(map(str, (bindings, old_manifest, material)))}
         config_path.write_bytes(ops.encode(previous_config))
@@ -245,7 +246,7 @@ class ControllerContracts(unittest.TestCase):
             if argv[0] == "up" and set(ops.WRITERS) <= set(argv):
                 active.append((release, driver.resume_marker, volume_module.read_bindings()))
                 writers["opened"] = True
-                if scenario == "interrupted" and len(active) == 1:
+                if scenario in ("interrupted", "partial-predecessor") and len(active) == 1:
                     raise ValueError("owned signal after writer launch")
             return b""
 
@@ -259,7 +260,8 @@ class ControllerContracts(unittest.TestCase):
 
         def fenced(_):
             record["fence_intent"] = {"original_routes": {str(path): path.read_bytes().hex()
-                                                          for path in (bindings, overlay)}}
+                                                          for path in (bindings, overlay)},
+                                      "writer_images": prior_images}
             return {}
 
         def save(value):
@@ -277,6 +279,8 @@ class ControllerContracts(unittest.TestCase):
         driver.mounted_datastores = lambda _: {}
         driver.check_selected_posture = lambda _: self.assertEqual(volume_module.read_bindings(), driver.binding)
         driver.new_images = driver.old_images = root / "images"
+        driver.old_images.write_bytes(ops.encode({"services": {
+            service: {"image": image, "pull_policy": "never"} for service, image in prior_images.items()}}))
         driver.restore_context = lambda _: None
         driver.switch_source = lambda _: None
         driver.activate_ops = lambda target: current.update(ops=target)
@@ -286,7 +290,7 @@ class ControllerContracts(unittest.TestCase):
         driver.restore = SimpleNamespace(backup_module=lambda: current_backup, activate_staged=activate)
         good = stage_report()
         driver.scheduler_status = lambda *, candidate=True: (
-            good if candidate or scenario != "refused" else good | {"ready": False}
+            good if candidate or scenario not in ("refused", "partial-predecessor") else good | {"ready": False}
         )
         driver.fence = fenced
         driver.copy_original = driver.migrate = lambda _: {}
@@ -323,8 +327,13 @@ class ControllerContracts(unittest.TestCase):
               patch.object(ops, "read_record", side_effect=lambda path: ops.decode(path.read_bytes())),
               patch.object(ops, "selected_paths", return_value={"pgdata": (frozen, root / "candidate")}),
               patch.object(ops, "current_release", side_effect=lambda path: current[path.name]),
-              patch.object(ops, "container_ids", return_value=[]), tempfile.TemporaryFile() as lock,
-              patch.object(stage, "predecessor"), patch.object(current_backup, "private_file", side_effect=Path)):
+              patch.object(ops, "container_ids", side_effect=lambda name: [name] if (
+                  scenario == "partial-predecessor" and writers["opened"] and name == "backend") else []),
+              patch.object(ops, "inspect_service", return_value={"State": {"Running": True},
+                  "Image": prior_images["backend"], "Config": {"Env": ["ENV=prod"]}}) as inspect_writer,
+              tempfile.TemporaryFile() as lock, patch.object(stage, "predecessor", return_value=(
+                  original, {}, {"backend": {"ENV": "prod"}}, {}, previous_config)),
+              patch.object(current_backup, "private_file", side_effect=Path)):
             driver.lock = lock
             driver.prepare = lambda _: {"original_binding": original,
                                         "original_config_sha256": current_backup.config_digest(config()),
@@ -344,6 +353,19 @@ class ControllerContracts(unittest.TestCase):
                     ops.supervise(driver, record, budget=driver.stage_budget)
             else:
                 ops.supervise(driver, record, budget=driver.stage_budget)
+            if scenario == "partial-predecessor":
+                self.assertTrue(record["original_writers_reopen_pending"])
+                self.assertNotIn("original_reopened", record)
+                inspect_writer.return_value["Image"] = driver.runtime
+                with self.assertRaises(ValueError):
+                    driver.resume_predecessor(record)
+                self.assertEqual(len(active), 1)
+                inspect_writer.return_value["Image"] = prior_images["backend"]
+                driver.resume_predecessor(record)
+                self.assertEqual(active, [(driver.original_ops, False, original)] * 2)
+                self.assertTrue(record["original_reopened"])
+                self.assertEqual(config(), previous_config)
+                return
             if scenario in ("refused", "deadline", "expired-fence"):
                 self.assertEqual(bindings.read_bytes(), raw_binding)
                 self.assertEqual(config(), previous_config)
