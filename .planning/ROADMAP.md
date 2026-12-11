@@ -206,7 +206,7 @@ scheduler because the source's full-history CSV grows daily.
 
 **Wave 4** *(after Wave 3)*
 
-- [ ] [35-06-PLAN.md](phases/35-verify-recovery-and-production-metal-trading/35-06-PLAN.md) — Require built trading and exact current recovery in hosted CI.
+- [x] [35-06-PLAN.md](phases/35-verify-recovery-and-production-metal-trading/35-06-PLAN.md) — Require built trading and exact current recovery in hosted CI.
 
 **Wave 5** *(after Wave 4)*
 
@@ -237,7 +237,7 @@ scheduler because the source's full-history CSV grows daily.
 | 32. Qualify precious-metal sources and prices | 2/2 | Complete    | 2026-12-10 |
 | 33. Trade precious metals in existing portfolios | 7/7 | Complete    | 2026-12-10 |
 | 34. Reconcile metal holdings and History | 9/9 | Complete    | 2026-12-10 |
-| 35. Verify recovery and production metal trading | 5/9 | In Progress|  |
+| 35. Verify recovery and production metal trading | 6/9 | In Progress|  |
 
 All 17 v1.8 requirements map once. Phases 33 and 34 use `frontend-design` for
 interface work. [Traceability](REQUIREMENTS.md#traceability)
