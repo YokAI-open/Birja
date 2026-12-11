@@ -5,6 +5,7 @@ import httpx
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.core.config import SchedulerSettings
 from app.tasks import metal_readiness
 from app.tasks.metal_readiness import ReadinessRefused, collect_once, read_status
 from app.tasks.metal_scheduler import CollectorClaim, run_metal_cycle
@@ -107,25 +108,37 @@ async def test_readiness_refuses_withdrawn_authority_disabled_flag_and_wrong_rol
 
 
 @pytest.mark.parametrize(
-    ("before", "after", "claimed_slot"),
+    ("before", "after", "claimed_slot", "crossed_after_checks"),
     [
         (
             RECEIVED.replace(hour=3, minute=54, second=59),
             RECEIVED.replace(hour=3, minute=55),
             1,
+            False,
+        ),
+        (
+            RECEIVED.replace(hour=3, minute=54, second=59),
+            RECEIVED.replace(hour=3, minute=55),
+            1,
+            True,
         ),
         (
             RECEIVED.replace(hour=3, minute=59, second=59),
             RECEIVED + timedelta(days=1),
             2,
+            False,
         ),
     ],
 )
 async def test_protected_claim_refuses_rollover_under_reservation_lock(
-    metal_db: MetalDatastores, before: datetime, after: datetime, claimed_slot: int
+    metal_db: MetalDatastores,
+    before: datetime,
+    after: datetime,
+    claimed_slot: int,
+    crossed_after_checks: bool,
 ) -> None:
     await metal_db.review(1)
-    moments = iter((before, after))
+    moments = iter((before, before, after) if crossed_after_checks else (before, after))
     expected = CollectorClaim("worldspotrate", before.date(), claimed_slot)
 
     def denied(_: httpx.Request) -> httpx.Response:
@@ -148,7 +161,7 @@ async def test_protected_claim_rechecks_slot_after_commit_and_before_http(
     await metal_db.review(1)
     before = RECEIVED.replace(hour=3, minute=54, second=59)
     after = before + timedelta(seconds=1)
-    moments = iter((before, before, after, after))
+    moments = iter((before, before, before, after, after))
 
     def denied(_: httpx.Request) -> httpx.Response:
         pytest.fail("A protected claim cannot send after its UTC slot")
@@ -206,7 +219,7 @@ async def test_one_shot_spends_exactly_the_admitted_slot_and_stops_before_transp
         (claim, False),
     ):
         with pytest.raises(ReadinessRefused, match="collection_slot_unavailable"):
-            await collect_once(metal_db.scheduler, claim, collection_enabled=enabled, clock=clock)
+            await collect_once(metal_db.scheduler, denied, collection_enabled=enabled, clock=clock)
     assert calls == 0
     assert await metal_db.slots() == []
     with pytest.raises(ReadinessRefused, match="scheduler_role_required"):
@@ -223,3 +236,14 @@ async def test_one_shot_spends_exactly_the_admitted_slot_and_stops_before_transp
     with pytest.raises(ReadinessRefused, match="collection_slot_unavailable"):
         await collect_once(metal_db.scheduler, claim, collection_enabled=True, clock=clock)
     assert calls == 1
+
+
+@pytest.mark.parametrize(("value", "enabled"), [(None, False), ("false", False), ("true", True)])
+def test_effective_scheduler_settings_keep_collection_default_off(
+    monkeypatch: pytest.MonkeyPatch, value: str | None, enabled: bool
+) -> None:
+    if value is None:
+        monkeypatch.delenv("METAL_COLLECTION_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("METAL_COLLECTION_ENABLED", value)
+    assert SchedulerSettings().metal_collection_enabled is enabled

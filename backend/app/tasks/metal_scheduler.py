@@ -46,6 +46,20 @@ _DAY_LOCK_NAMESPACE = 1026033002
 
 
 @dataclass(frozen=True, slots=True)
+class CollectorClaim:
+    source: str
+    utc_day: date
+    slot: int
+
+    def matches(self, source: str, now: datetime) -> bool:
+        return (
+            self.source == source
+            and self.utc_day == now.date()
+            and self.slot == collection_slot_at(now)
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class Reservation:
     day: date
     slot: int
@@ -56,6 +70,12 @@ class Reservation:
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def collection_slot_at(now: datetime) -> int | None:
+    if now.utcoffset() != timedelta() or not _FIRST <= now.time() < _STOP:
+        return None
+    return 1 if now.time() < _RETRY else 2
 
 
 async def _current_review(db: AsyncSession) -> MetalSourceReview | None:
@@ -100,7 +120,7 @@ async def _coins(db: AsyncSession) -> dict[str, int]:
 
 
 async def _reserve(
-    db: AsyncSession, day: date, clock: Callable[[], datetime]
+    db: AsyncSession, day: date, clock: Callable[[], datetime], expected: CollectorClaim | None
 ) -> Reservation | None:
     await require_schema(await db.connection(), consumer="metal")
     await db.execute(
@@ -108,16 +128,20 @@ async def _reserve(
         {"namespace": _DAY_LOCK_NAMESPACE, "day": day.toordinal()},
     )
     now = clock()
-    if now.date() != day or not _FIRST <= now.time() < _STOP:
+    slot = collection_slot_at(now)
+    if now.date() != day or slot is None:
         return None
-    slot = 1 if now.time() < _RETRY else 2
     prior = list(
         await db.scalars(select(MetalCollectionSlot).where(MetalCollectionSlot.utc_day == day))
     )
     if any(row.slot == slot or row.state == "reserved" and now < row.deadline for row in prior):
         return None
     review = await _current_review(db)
-    if review is None or _scopes(review, now) is None:
+    if (
+        review is None
+        or _scopes(review, now) is None
+        or (expected is not None and not expected.matches(review.source, now))
+    ):
         return None
     coins = await _coins(db)
     if coins.keys() != METAL_ROSTER.keys():
@@ -130,6 +154,10 @@ async def _reserve(
             )
         )
         if set(admitted) == set(coins.values()):
+            return None
+    if expected is not None:
+        now = clock()
+        if not expected.matches(review.source, now) or _scopes(review, now) is None:
             return None
     deadline = min(now + _REQUEST_BUDGET, review.valid_until, datetime.combine(day, _STOP, UTC))
     row_id = await db.scalar(
@@ -160,6 +188,16 @@ def _authority(
     if review is None or review.revision != reserved.review_revision:
         return None
     return _scopes(review, now)
+
+
+def _same_reservation(persisted: MetalCollectionSlot | None, reserved: Reservation) -> bool:
+    return (
+        persisted is not None
+        and persisted.state == "reserved"
+        and persisted.review_revision == reserved.review_revision
+        and persisted.reserved_at == reserved.reserved_at
+        and persisted.deadline == reserved.deadline
+    )
 
 
 async def _record(
@@ -203,13 +241,7 @@ async def _publish(
     for symbol in METAL_ROSTER:
         await lock_metal_symbol(db, symbol)
     persisted = await db.get(MetalCollectionSlot, (reserved.day, reserved.slot))
-    if (
-        persisted is None
-        or persisted.state != "reserved"
-        or persisted.review_revision != reserved.review_revision
-        or persisted.reserved_at != reserved.reserved_at
-        or persisted.deadline != reserved.deadline
-    ):
+    if not _same_reservation(persisted, reserved):
         raise DailySourceError("reservation_unavailable", byte_count=len(body))
     review = await _current_review(db)
     coins = await _coins(db)
@@ -304,28 +336,40 @@ async def run_metal_cycle(
     sessionmaker: async_sessionmaker[AsyncSession],
     http: httpx.AsyncClient,
     clock: Callable[[], datetime] = _utc_now,
+    expected: CollectorClaim | None = None,
 ) -> CycleResult:
     """Reserve before I/O, publish atomically, and leave interrupted slots spent."""
     at = clock()
-    if at.utcoffset() != timedelta() or not _FIRST <= at.time() < _STOP:
-        return CycleResult("ok")
+    if collection_slot_at(at) is None:
+        return CycleResult("ok" if expected is None else "source_error")
     try:
         async with sessionmaker.begin() as db:
-            reserved = await _reserve(db, at.date(), clock)
+            reserved = await _reserve(db, at.date(), clock, expected)
     except SchemaAdmissionError as exc:
         logger.warning("metal daily schema refused reason=%s", exc.reason)
         return CycleResult("source_error")
     if reserved is None:
-        return CycleResult("ok")
+        return CycleResult("ok" if expected is None else "source_error")
 
     try:
         async with sessionmaker() as db:
             review = await _current_review(db)
+            persisted = (
+                await db.get(MetalCollectionSlot, (expected.utc_day, expected.slot))
+                if expected is not None
+                else None
+            )
         dispatch_at = clock()
         if not reserved.reserved_at <= dispatch_at < reserved.deadline:
             raise DailySourceError("request_deadline_passed")
         if _authority(review, reserved, dispatch_at) is None:
             raise DailySourceError("review_unavailable")
+        if expected is not None and (
+            review is None
+            or not expected.matches(review.source, dispatch_at)
+            or not _same_reservation(persisted, reserved)
+        ):
+            raise DailySourceError("collection_claim_unavailable")
         body = await fetch_daily_csv(
             http, budget_seconds=(reserved.deadline - dispatch_at).total_seconds()
         )

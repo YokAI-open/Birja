@@ -14,14 +14,25 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from app.core.config import SchedulerSettings, get_scheduler_settings
 from app.db.connection import database_connect_args
-from app.db.metal_bootstrap import METAL_ROSTER
+from app.db.metal_bootstrap import METAL_ROSTER, METAL_SOURCE
 from app.db.schema_contract import SchemaAdmissionError, require_schema
 from app.models.metal import MetalCollectionSlot, MetalObservation, MetalSourceReview
 from app.schemas.metals import MetalMarkOut
+from app.services.metal_daily import new_daily_client
 from app.services.metal_markets import MetalMarketState, list_metal_markets
 from app.services.metal_trading import executable_mark
 from app.services.trade_math import TradeRefused
-from app.tasks.metal_scheduler import _FIRST, _RETRY, _STOP, _current_review, _scopes, _utc_now
+from app.tasks.metal_scheduler import (
+    _FIRST,
+    _RETRY,
+    _STOP,
+    CollectorClaim,
+    _current_review,
+    _scopes,
+    _utc_now,
+    collection_slot_at,
+    run_metal_cycle,
+)
 
 _SCHEDULER_ROLE = "birja_scheduler"
 
@@ -197,9 +208,6 @@ async def read_status(
             next_at, next_slot = _next_slot(now, review.valid_until, slots, full_day=complete_day)
             if next_at is None:
                 refusals.append("collection_window_unavailable")
-        current_slot = None
-        if _FIRST <= now.time() < _STOP:
-            current_slot = 1 if now.time() < _RETRY else 2
         return MetalReadiness(
             schema_revision=revision,
             checked_at=now,
@@ -210,7 +218,7 @@ async def read_status(
             markets=market_status,
             trade_valid_until=trade_valid_until,
             collection=CollectionStatus(
-                current_slot=current_slot,
+                current_slot=collection_slot_at(now),
                 can_advance=next_at is not None,
                 next_slot_at=next_at,
                 next_slot=next_slot,
@@ -224,28 +232,92 @@ def _validate_connection(settings: SchedulerSettings) -> None:
         raise ReadinessRefused("scheduler_role_required")
 
 
-async def _run_status() -> int:
+async def collect_once(
+    sessions: async_sessionmaker[AsyncSession],
+    claim: CollectorClaim,
+    *,
+    collection_enabled: bool,
+    clock: Callable[[], datetime] = _utc_now,
+) -> tuple[MetalReadiness, bool]:
+    """Run only the existing collection cycle after a protected host claim."""
+    before = await read_status(sessions, collection_enabled=collection_enabled, clock=clock)
+    if (
+        before.review is None
+        or not claim.matches(before.review.source, before.checked_at)
+        or before.collection.next_slot_at != before.checked_at
+        or before.collection.next_slot != claim.slot
+    ):
+        raise ReadinessRefused("collection_slot_unavailable")
+
+    async with new_daily_client() as provider:
+        result = await run_metal_cycle(
+            sessionmaker=sessions, http=provider, clock=clock, expected=claim
+        )
+    after = await read_status(sessions, collection_enabled=collection_enabled, clock=clock)
+    completed = result.status == "ok" and any(
+        slot.utc_day == claim.utc_day
+        and slot.slot == claim.slot
+        and slot.state == "complete"
+        and slot.reserved_at >= before.checked_at
+        for slot in after.collection.slots
+    )
+    return after, completed
+
+
+async def _run(claim: CollectorClaim | None) -> int:
     settings = get_scheduler_settings()
     _validate_connection(settings)
+    if claim is not None and settings.env != "prod":
+        raise ReadinessRefused("production_scheduler_required")
     engine = create_async_engine(
         settings.database_url, connect_args=database_connect_args(settings)
     )
     try:
-        status = await read_status(
-            async_sessionmaker(engine), collection_enabled=settings.metal_collection_enabled
-        )
+        sessions = async_sessionmaker(engine)
+        enabled = settings.metal_collection_enabled
+        if claim is None:
+            status = await read_status(sessions, collection_enabled=enabled)
+            collected = True
+        else:
+            status, collected = await collect_once(sessions, claim, collection_enabled=enabled)
     finally:
         await engine.dispose()
-    print(status.model_dump_json())
-    return 0 if status.ready else 1
+    payload = status.model_dump(mode="json")
+    if claim is not None:
+        payload["claimed_collection_completed"] = collected
+    print(json.dumps(payload))
+    return 0 if status.ready and collected else 1
+
+
+def _utc_day(value: str) -> date:
+    try:
+        day = date.fromisoformat(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected YYYY-MM-DD") from None
+    if day.isoformat() != value:
+        raise argparse.ArgumentTypeError("expected YYYY-MM-DD")
+    return day
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--status", required=True, action="store_true")
-    parser.parse_args()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--status", action="store_true")
+    mode.add_argument("--collect-once", action="store_true")
+    parser.add_argument("--expected-source", choices=(METAL_SOURCE,))
+    parser.add_argument("--expected-utc-day", type=_utc_day)
+    parser.add_argument("--expected-slot", type=int, choices=(1, 2))
+    args = parser.parse_args()
+    expected = (args.expected_source, args.expected_utc_day, args.expected_slot)
+    claim = None
+    if args.collect_once:
+        if not all(value is not None for value in expected):
+            parser.error("--collect-once requires the expected source, UTC day and slot")
+        claim = CollectorClaim(*expected)
+    elif any(value is not None for value in expected):
+        parser.error("claim arguments require --collect-once")
     try:
-        result = asyncio.run(_run_status())
+        result = asyncio.run(_run(claim))
     except (ReadinessRefused, SchemaAdmissionError) as exc:
         print(json.dumps({"ready": False, "refusals": [str(exc)]}))
         result = 1
