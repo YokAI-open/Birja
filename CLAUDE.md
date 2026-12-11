@@ -63,14 +63,13 @@ cd frontend && npm run test -- --coverage   # Vitest
 # Build the pinned datastore images first with a recent Buildx builder.
 bash deploy/datastores/build.sh
 python3 deploy/tests/run-stock-browser.py
-# Serial retained and 0031 recovery, restricted roles and fresh/upgraded TLS
-# The modes below are individual diagnostics. Final CI's ops job packages one
-# archive, checks current CORE/unit bytes after each stage, runs image transition,
-# roundtrip(archive), roles(), populated/fresh TLS with authority parity, then
-# rollback with --recovery-bundle pointing at that same checksum-pinned archive.
-python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --preflight
-sudo -- python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor
-sudo -- python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --verify-successor-receipt "$(git rev-parse HEAD)"
+# Serial retained and 0033 recovery, restricted roles and fresh/upgraded TLS.
+# Required ops uses one verified toolkit for both populated upgrade paths,
+# encrypted same-snapshot restore and receipt replay, and selected rollback.
+# The 0031 campaign remains available on its retained release source.
+python3 deploy/tests/run-portfolio-validation.py --phase 35 --suite recovery-successor --preflight
+sudo -- python3 deploy/tests/run-portfolio-validation.py --phase 35 --suite recovery-successor
+sudo -- python3 deploy/tests/run-portfolio-validation.py --phase 35 --suite recovery-successor --verify-successor-receipt "$(git rev-parse HEAD)"
 python3 deploy/tests/test-stock-recovery-contracts.py --postgres
 bash deploy/tests/test-db-operations.sh --all
 bash deploy/tests/test-db-operations.sh --image-transition
