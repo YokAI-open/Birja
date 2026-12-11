@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Run the exact metals recovery lanes on isolated PostgreSQL and Redis."""
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import subprocess
+import tarfile
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load(name):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, ROOT / "deploy/tests" / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def current_image(campaign, source):
+    sources = campaign.source
+    commit = source["commit"]
+    app_tree = source["app_tree"]
+    assert sources.git("rev-parse", commit + ":backend/app").decode().strip() == app_tree
+    payload = sources.git("archive", commit, "backend")
+    directory = campaign.root / "current-source"
+    directory.mkdir(mode=0o700)
+    with tarfile.open(fileobj=io.BytesIO(payload)) as archive:
+        archive.extractall(directory, filter="data")
+    sources.verify_source_tree(directory, payload)
+    tag = "birja-metal-recovery:" + campaign.fixture_id
+    campaign.docker(
+        "build", "--target", "runtime", "--label", f"org.opencontainers.image.revision={commit}",
+        "-t", tag, directory / "backend", timeout=600,
+    )
+    sources.verify_source_tree(directory, payload)
+    identity = sources.image_binding(
+        json.loads(campaign.docker("image", "inspect", tag)), source_commit=commit,
+        app_tree=app_tree, context_sha256=hashlib.sha256(payload).hexdigest(),
+    )
+    sources.verify_image(identity, json.loads(campaign.docker("image", "inspect", identity["id"])))
+    return directory, identity
+
+
+def execute(archive, archive_sha):
+    """Use one authenticated toolkit for both independent owned lanes."""
+    ops = load("ops-fixtures")
+    recovery = ops.r
+    witness = load("metal-recovery-fixture")
+    archive = Path(archive).absolute()
+    assert archive == archive.resolve(strict=True), "use the exact local recovery archive path"
+    inventory = recovery.bundle_verify(archive, archive_sha, required_profile="deploy-recovery-v12")
+    source = recovery.require_metal_source_binding(inventory)
+    with tempfile.TemporaryDirectory(prefix="birja-backup-test-metal-recovery-") as temporary:
+        root = Path(temporary)
+        campaign = witness.campaign(ops, root, archive, archive_sha)
+        try:
+            campaign.stage(source, current_image)
+            evidence = campaign.run()
+            assert recovery.digest(archive) == archive_sha
+            return {"archive_sha256": archive_sha, "source": source, **evidence}
+        finally:
+            campaign.close()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--upgrades", action="store_true")
+    parser.add_argument("--archive", type=Path)
+    parser.add_argument("--archive-sha256")
+    args = parser.parse_args(argv)
+    if not args.upgrades:
+        parser.error("select the populated upgrade lane")
+    if bool(args.archive) != bool(args.archive_sha256):
+        parser.error("supply the archive and its authenticated SHA-256 together")
+    with tempfile.TemporaryDirectory(prefix="birja-backup-test-metal-package-") as temporary:
+        archive = args.archive or (Path(temporary) / "recovery.tar.gz")
+        sha = args.archive_sha256
+        if args.archive is None:
+            subprocess.run(["bash", "deploy/recovery-bundle.sh", "package-v12", str(archive)],
+                           cwd=ROOT, check=True, timeout=360,
+                           env={"PATH": os.defpath + ":/usr/local/bin", "LANG": "C.UTF-8"})
+            with archive.open("rb") as stream:
+                sha = hashlib.file_digest(stream, "sha256").hexdigest()
+        result = execute(archive, sha)
+        print(json.dumps(result, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
