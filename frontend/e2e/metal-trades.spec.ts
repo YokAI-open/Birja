@@ -188,10 +188,13 @@ async function preview(
   const radio = page.getByRole("radio", { name: side === "buy" ? "Buy" : "Sell", exact: true });
   await radio.press("Space");
   await expect(radio).toBeChecked();
-  await amount(page).fill(quantity);
+  const input = amount(page);
+  await input.fill(quantity);
+  await expect(input).toHaveValue(quantity);
+  await expect(button(page, "Preview trade")).toBeEnabled();
   const response = watch(page, trade(portfolio, symbol) + "/preview");
   // Pressing Enter exercises the form's keyboard path.
-  await amount(page).press("Enter");
+  await input.press("Enter");
   return await response;
 }
 
