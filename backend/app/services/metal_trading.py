@@ -50,10 +50,16 @@ def _not_found() -> TradeRefused:
     return TradeRefused("metal_not_found", "This metal is unavailable.")
 
 
-def _eligible(market: metal_markets.MetalMarketState) -> tuple[MetalObservation, datetime]:
+def executable_mark(market: metal_markets.MetalMarketState) -> tuple[MetalObservation, datetime]:
+    """Return the retained mark and its exclusive trading deadline."""
     mark, deadline = market.mark, market.valid_until
     if mark is None or deadline is None:
         raise TradeRefused(market.state, "Trading is currently unavailable for this metal.")
+    return mark, deadline
+
+
+def _eligible(market: metal_markets.MetalMarketState) -> tuple[MetalObservation, datetime]:
+    mark, deadline = executable_mark(market)
     return mark, min(deadline, market.as_of + _PREVIEW_TTL)
 
 

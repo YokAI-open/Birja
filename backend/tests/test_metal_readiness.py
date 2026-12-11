@@ -86,7 +86,9 @@ async def test_readiness_refuses_withdrawn_authority_disabled_flag_and_wrong_rol
     await metal_db.review(1)
     await _publish(metal_db)
 
-    disabled = await read_status(metal_db.scheduler, collection_enabled=False, clock=ControlledClock())
+    disabled = await read_status(
+        metal_db.scheduler, collection_enabled=False, clock=ControlledClock()
+    )
     assert not disabled.ready and disabled.trade_valid_until is not None
     assert not disabled.collection.can_advance
     assert "collection_disabled" in disabled.refusals
