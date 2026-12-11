@@ -188,11 +188,11 @@ scheduler because the source's full-history CSV grows daily.
 3. An automated preflight on the actual production target applies the same acceptance rules as release CI. It verifies effective release configuration, admitted source, a usable quote for each metal, the collector's ability to advance and the applicable trading window. A failed preflight prevents rollout.
 4. After deployment, a real-source simulated buy and sell for each metal reconcile to the serving receipt, cash, holdings and private History. A subsequent collection cycle and an independent restore pass before milestone completion.
 
-**Plans**: 0 of 9 complete
+**Plans**: 1 of 9 complete
 
 **Wave 1**
 
-- [ ] [35-01-PLAN.md](phases/35-verify-recovery-and-production-metal-trading/35-01-PLAN.md) — Define exact schema `0033` recovery and preserve retained `0031`.
+- [x] [35-01-PLAN.md](phases/35-verify-recovery-and-production-metal-trading/35-01-PLAN.md) — Define exact schema `0033` recovery and preserve retained `0031`.
 - [ ] [35-03-PLAN.md](phases/35-verify-recovery-and-production-metal-trading/35-03-PLAN.md) — Share eligibility and slot checks across CI and production.
 
 **Wave 2** *(after Wave 1)*
@@ -237,7 +237,7 @@ scheduler because the source's full-history CSV grows daily.
 | 32. Qualify precious-metal sources and prices | 2/2 | Complete    | 2026-12-10 |
 | 33. Trade precious metals in existing portfolios | 7/7 | Complete    | 2026-12-10 |
 | 34. Reconcile metal holdings and History | 9/9 | Complete    | 2026-12-10 |
-| 35. Verify recovery and production metal trading | 0/9 | Planned     | — |
+| 35. Verify recovery and production metal trading | 1/9 | In Progress | — |
 
 All 17 v1.8 requirements map once. Phases 33 and 34 use `frontend-design` for
 interface work. [Traceability](REQUIREMENTS.md#traceability)
