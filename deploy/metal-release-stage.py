@@ -390,6 +390,7 @@ class MetalCutover(ops.ProductionCutover):
         return max(1, int((utc(self.request["maintenance_end"]) - now()).total_seconds()))
 
     def candidate_config(self):
+        require(ops.digest(ops.protected(ops.PROD_ENV, private=True)) == self.request["prod_env_sha256"])
         for path in (self.volume_overlay, self.network_overlay, self.new_images):
             ops.protected(path, private=True)
         require(self.network_overlay.read_bytes() == CANDIDATE_NETWORKS)
@@ -413,7 +414,8 @@ class MetalCutover(ops.ProductionCutover):
 
     def assert_candidate(self):
         self.writers_stopped()
-        require(self.candidate("ps", "--status", "running", "--services").decode().splitlines())
+        module = ops.load_module("metal_candidate_live", self.ops / "deploy/datastore-bindings.py")
+        selected_images = module.images()
         for logical, (service, destination) in ops.DATASTORES.items():
             # Inspect the exact container from the dedicated Compose project.
             container = self.candidate("ps", "-q", service).decode().strip()
@@ -421,7 +423,8 @@ class MetalCutover(ops.ProductionCutover):
             row, = ops.decode(ops.command([ops.DOCKER, "inspect", "--type", "container", container]))
             require(row["Config"]["Labels"]["com.docker.compose.project"] == PROJECT
                     and row["Config"]["Labels"]["com.docker.compose.service"] == service)
-            require(row["State"]["Running"] is True and not row["HostConfig"]["Privileged"]
+            require(row["Image"] == selected_images[service] and row["State"]["Running"] is True
+                    and not row["HostConfig"]["Privileged"]
                     and not row["HostConfig"]["PortBindings"])
             mounted, = (mount for mount in row["Mounts"] if mount["Destination"] == destination)
             require(mounted["Name"] == self.binding["volumes"][logical]["candidate"]["name"]
