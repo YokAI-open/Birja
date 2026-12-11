@@ -872,7 +872,7 @@ class MetalCutover(ops.ProductionCutover):
         mounts = self.mounted_datastores(record)
         if "cold_originals" in record and not record.get("recovery_start_intent"):
             for name, pair in ops.selected_paths(self.request, volumes).items():
-                require(ops.filesystem_evidence(pair[0], deadline=time.monotonic() + self.remaining(recovery=True))
+                require(ops.filesystem_evidence(pair[0], deadline=lambda: self.remaining(recovery=True))
                         == record["cold_originals"][name])
         if record.get("serving_candidate_intent") is not True:
             require(all(name == old_binding["volumes"][logical]["candidate"]["name"]

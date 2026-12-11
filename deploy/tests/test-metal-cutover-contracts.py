@@ -285,14 +285,22 @@ class ControllerContracts(unittest.TestCase):
         )
         driver.fence = fenced
         driver.copy_original = driver.migrate = lambda _: {}
+        frozen = root / "frozen"
+        frozen.mkdir()
+        (frozen / "ledger").write_bytes(b"checked original database bytes")
         if scenario == "deadline":
-            driver.verify_original = lambda _: driver.maintenance_command(
+            def copied(ledger):
+                ledger["cold_originals"] = {"pgdata": ops.filesystem_evidence(frozen)}
+                return {}
+
+            driver.copy_original = copied
+            driver.migrate = lambda _: driver.maintenance_command(
                 [sys.executable, "-c", "from time import sleep; sleep(3)"],
                 env={"PATH": os.defpath}, timeout=120)
         canonical = {"checked": "original ledger"}
         (root / "frontend").mkdir()
-        if scenario != "deadline":
-            driver.verify_original = lambda _: {"canonical_sha256": ops.hash_json(canonical)}
+        (root / "frontend" / "index.html").write_bytes(b"checked frontend")
+        driver.verify_original = lambda _: {"canonical_sha256": ops.hash_json(canonical)}
         driver.canonical_original = lambda *_, **__: canonical
         driver.verify_serving = lambda _: {"runtime_ready": True}
         driver.admit = lambda _: stage.admission(good, driver.request, NOW)
@@ -308,7 +316,7 @@ class ControllerContracts(unittest.TestCase):
               patch.object(ops, "protected", side_effect=lambda path, **_: path),
               patch.object(ops, "load_module", side_effect=module),
               patch.object(ops, "read_record", side_effect=lambda path: ops.decode(path.read_bytes())),
-              patch.object(ops, "filesystem_evidence", return_value={"files": 1}),
+              patch.object(ops, "selected_paths", return_value={"pgdata": (frozen, root / "candidate")}),
               patch.object(ops, "current_release", side_effect=lambda path: current[path.name]),
               patch.object(ops, "container_ids", return_value=[]), tempfile.TemporaryFile() as lock,
               patch.object(stage, "predecessor"), patch.object(current_backup, "private_file", side_effect=Path)):
@@ -316,7 +324,7 @@ class ControllerContracts(unittest.TestCase):
             driver.prepare = lambda _: {"original_binding": original,
                                         "original_config_sha256": current_backup.config_digest(config()),
                                         "frontend": str(root / "frontend"),
-                                        "frontend_sha256": ops.hash_json({"files": 1})}
+                                        "frontend_sha256": ops.hash_json(ops.filesystem_evidence(root / "frontend"))}
             if scenario != "complete":
                 with self.assertRaises((ValueError, subprocess.TimeoutExpired)):
                     ops.supervise(driver, record, budget=driver.stage_budget)
