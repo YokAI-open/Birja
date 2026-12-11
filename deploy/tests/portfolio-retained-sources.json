@@ -65,5 +65,22 @@
     "archive_sha256": "c98456565ef32d2f74170973232418223050791bed1e4f3e6e8c5c55f12686b2",
     "app_tree": "0ea5fbd61d6a6efe81cf6e4f389605e87d08ca60",
     "alembic_tree": "227c0f419906bea1aef7810af8cad44e7cfac8c6"
+  },
+  "portfolio0031": {
+    "revision": "0031",
+    "payload_version": 10,
+    "commit": "13282395af9888544911f512c0e032499e08accc",
+    "archive_sha256": "fbcbdf8e53aa51917c874b46323308aac0467867513ced60ff11c1a80e5c7924",
+    "app_tree": "a232a5311aa5c5d20bb22e0ccc8d190070709eb8",
+    "alembic_tree": "08f662b5fcdcbc533e4ce1c90f671fc5b32df46e",
+    "recovery_sha256": "5561317b50fd3eb63c63f48302aaeb165ac842a7299d8dc8d4658fc75b7a6b8f"
+  },
+  "portfolio0032": {
+    "revision": "0032",
+    "lane": "migration_only",
+    "commit": "05df1ca318834c0a4b3cb0244eb0cf9c2d48fb94",
+    "archive_sha256": "d848043d379d51eab0e3ebfbe5072e5e8fb0a001d91f742437f30e02ac89dae9",
+    "app_tree": "58798bed30e4faf254f72bcf68db6c35b586d995",
+    "alembic_tree": "44567c952adb29eea4de7e796a6b104211443f71"
   }
 }

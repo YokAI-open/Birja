@@ -81,12 +81,12 @@ def require(value):
         raise ValueError("guard")
 
 
-SUPPORTED_REVISIONS = ("0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0017", "0020", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0031")
-CLOSURE_REVISIONS = ('0023', '0024', '0025', '0026', '0027', '0028', '0029', '0031')
-CATALOG_REVISIONS = ('0025', '0026', '0027', '0028', '0029', '0031')
-CATALOG_FINANCE_REVISIONS = ('0026', '0027', '0028', '0029', '0031')
-DAILY_REVISIONS = ('0028', '0029', '0031')
-LAUNCH_REVISIONS = ('0029', '0031')
+SUPPORTED_REVISIONS = ("0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0017", "0020", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0031", "0033")
+CLOSURE_REVISIONS = ('0023', '0024', '0025', '0026', '0027', '0028', '0029', '0031', '0033')
+CATALOG_REVISIONS = ('0025', '0026', '0027', '0028', '0029', '0031', '0033')
+CATALOG_FINANCE_REVISIONS = ('0026', '0027', '0028', '0029', '0031', '0033')
+DAILY_REVISIONS = ('0028', '0029', '0031', '0033')
+LAUNCH_REVISIONS = ('0029', '0031', '0033')
 LAUNCH_COLUMNS = {'stock_dividend_launch_policy': 'singleton launch_date bound_at'}
 BOND_COLUMNS = {
     'bond_issues': 'id issue_key coin_id category issuer display_identifier active_input_version_id',
@@ -254,6 +254,23 @@ PORTFOLIO_PAYLOAD_V10 = PORTFOLIO_PAYLOAD_V9 + [
     'deploy/bond-release-stage.py',
     'deploy/tests/bond-release-fixture.py',
 ]
+PORTFOLIO_PAYLOAD_V11 = PORTFOLIO_PAYLOAD_V10 + [
+    'backend/alembic/sql/0032_metal_trading.sql',
+    'backend/alembic/sql/0033_portfolio_daily_metal_values.sql',
+    'backend/alembic/versions/0032_metal_trading.py',
+    'backend/alembic/versions/0033_portfolio_daily_metal_values.py',
+    'backend/app/db/metal_bootstrap.py',
+    'backend/app/models/metal.py',
+    'backend/app/services/metal_daily.py',
+    'backend/app/services/metal_markets.py',
+    'backend/app/services/metal_qualification.py',
+    'backend/app/services/metal_trade_math.py',
+    'backend/app/services/metal_trading.py',
+    'backend/app/services/metal_valuation.py',
+    'backend/app/tasks/metal_scheduler.py',
+    'docker-compose.prod.yml',
+    'deploy/metal-release-stage.py',
+]
 
 
 def portfolio_payload_inventory(root):
@@ -352,6 +369,17 @@ def bond_payload_inventory(root):
         require(path.is_file() and not path.is_symlink() and path.resolve() == path)
         hashes[name] = file_sha(path)
     return {'version': 10, 'revision': '0031', 'sha256': hashes}
+
+
+def metal_payload_inventory(root):
+    root = Path(root).resolve(strict=True)
+    require_closure_source(root, revision='0033', allow_successor=False)
+    hashes = {}
+    for name in PORTFOLIO_PAYLOAD_V11:
+        path = root / name
+        require(path.is_file() and not path.is_symlink() and path.resolve() == path)
+        hashes[name] = file_sha(path)
+    return {'version': 11, 'revision': '0033', 'sha256': hashes}
 
 
 def verify_halt_inventory(root, inventory):
@@ -1432,6 +1460,21 @@ BOND_SOURCE_SHA256 = {
     'backend/app/services/corporate_actions.py': 'adad17ab19a281a07cd330d1aa9862d3221d36fbacbcdaf4bda9b2d932eb0490',
 }
 BOND_SOURCE_PROFILES = (BOND_INITIAL_SOURCE_SHA256, BOND_SOURCE_SHA256)
+# The checked Git source binds the complete runtime. Pin the authority and
+# migration inputs independently before the restored schema can use them.
+METAL_SOURCE_SHA256 = {
+    'backend/alembic/sql/0032_metal_trading.sql': 'b6264ff733214f6f9f7d3a8e1ebfb7d45ebe1bff4d7560ec78fd15be1bed24b8',
+    'backend/alembic/sql/0033_portfolio_daily_metal_values.sql': 'ebc328c3b4fa3c87f3fd99dfa9720ea68a5720ebae0f6362f4f2e51623653a32',
+    'backend/alembic/versions/0032_metal_trading.py': '883c4e9a372a17b3dfa54478c9bfd98e0e20a2a44fe28072fcccc449f83af7fd',
+    'backend/alembic/versions/0033_portfolio_daily_metal_values.py': '91dc2fee38bbc08df2d2e647ddc2d4d154592ba90659f745c15228d56713ad30',
+    'backend/app/db/portfolio_bootstrap.py': '3b33b5652319e80742e95ebe818dc41d6e1baf3103b151bd7a8fd96f74bc0903',
+    'backend/app/db/portfolio_migrate.py': 'c5b906a85896a8996e8ac6e572676717a267b4a8a62c27fc058352d3e8984da0',
+    'backend/app/db/schema_contract.py': '9256475112c799f477cb16cfa27b61c886951adbe6acb3e4fd730c798ed4ec54',
+    'backend/app/models/metal.py': '910253a3b9a4f0b28a6f12b202ef11b579776c04d6f447b776369c2bf07e4c61',
+    'backend/app/models/portfolio_daily_value.py': '203ec81e0b29b4572b356822636443667408c0f4b6e15f6af703580247e6ab08',
+    'deploy/db/bootstrap-roles.sql': '98452eae59a0a8347b76cd1c7b4e5ed2d7171d7517c1f7ef8f1d33030b0000ed',
+}
+
 # Measured on the populated 0031 source and its independent no-ACL clone.
 BOND_SCHEMA_SHA256 = '60e5f4634be2730110d5768967955fe60acc9425962fb559b5b39ab73a491196'
 BOND_AUTHORITY_SHA256 = '53b81eceb6338dffc226a1271b8fd50d839f4e5cf12d986cbeed91870e3bb7c6'
@@ -1450,7 +1493,7 @@ def require_closure_source(root=None, *, revision='0023', allow_successor=True):
     require(revision in CLOSURE_REVISIONS)
     profiles = ((CLOSURE_SOURCE_SHA256,), (REPORTED_HALT_SOURCE_SHA256,), (CATALOG_SOURCE_SHA256,),
                 (CATALOG_FINANCE_SOURCE_SHA256,), (CATALOG_NYSE_SOURCE_SHA256,),
-                DAILY_VALUE_SOURCE_PROFILES, (DIVIDEND_LAUNCH_SOURCE_SHA256,), BOND_SOURCE_PROFILES)
+                DAILY_VALUE_SOURCE_PROFILES, (DIVIDEND_LAUNCH_SOURCE_SHA256,), BOND_SOURCE_PROFILES, (METAL_SOURCE_SHA256,))
     index = CLOSURE_REVISIONS.index(revision)
     profiles = profiles[index:] if allow_successor else profiles[index:index + 1]
 
@@ -2606,7 +2649,7 @@ class Job:
 
 def _bundle_package(output, *, recovery=None, payload_version):
     """Stage a finite reviewed family; transport mocks never prove recovery."""
-    require(type(payload_version) is int and payload_version in (2, 3, 4, 5, 6, 7, 8, 9, 10))
+    require(type(payload_version) is int and payload_version in range(2, 12))
     if payload_version >= 3:
         require_closure_source(revision=CLOSURE_REVISIONS[payload_version - 3], allow_successor=False)
     else:
@@ -2639,11 +2682,15 @@ def _bundle_package(output, *, recovery=None, payload_version):
     recovery_contract = recovery.recovery_contract
     output = synthetic_path(output, False)
     require(not output.exists())
+    source_binding = None
+    if payload_version == 11:
+        source_paths = CORE + UNITS + PORTFOLIO_PAYLOAD_V11 + [recovery.SUCCESSOR_COMPOSE]
+        source_binding = recovery.verified_metal_checkout(HERE.parent, source_paths)
     versions = runtime()
     tools = Path("/tmp/birja-test-tools/restic-0.19.1")
     require(digest(tools / "restic") == RESTIC_SHA)
     require(all(digest(tools / n) == h for n, h in PROVENANCE.items()))
-    successor = payload_version in (9, 10)
+    successor = payload_version in (9, 10, 11)
     if successor:
         image_ref = image_inspect(recovery.SUCCESSOR_POSTGRES_BUILD, successor=True)
         IMAGE_ID = recovery.SUCCESSOR_IMAGE_ID
@@ -2658,7 +2705,8 @@ def _bundle_package(output, *, recovery=None, payload_version):
                          4: PORTFOLIO_PAYLOAD_V4, 5: PORTFOLIO_PAYLOAD_V5,
                          6: PORTFOLIO_PAYLOAD_V6, 7: PORTFOLIO_PAYLOAD_V7,
                          8: PORTFOLIO_PAYLOAD_V8, 9: PORTFOLIO_PAYLOAD_V9,
-                         10: PORTFOLIO_PAYLOAD_V10}[payload_version]
+                         10: PORTFOLIO_PAYLOAD_V10,
+                         11: PORTFOLIO_PAYLOAD_V11}[payload_version]
         files = CORE + UNITS + payload_files
         if successor:
             files.append(recovery.SUCCESSOR_COMPOSE)
@@ -2670,8 +2718,10 @@ def _bundle_package(output, *, recovery=None, payload_version):
             dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             shutil.copyfile(src, dest)
         lanes = dict(include_0027=payload_version >= 8, include_0028=successor)
-        if payload_version == 10:
+        if payload_version >= 10:
             lanes['include_0029'] = True
+        if payload_version == 11:
+            lanes['include_metal_predecessors'] = True
         source_payloads = source_module.archive_payloads(**lanes)
         if payload_version == 2:
             source_payloads = {name: data for name, data in source_payloads.items()
@@ -2682,7 +2732,8 @@ def _bundle_package(output, *, recovery=None, payload_version):
                                         if (payload_version >= 3 or lane != 'portfolio0020')
                                         and (payload_version >= 8 or lane != 'portfolio0027')
                                         and (successor or lane != 'portfolio0028')
-                                        and (payload_version == 10 or lane != 'portfolio0029')}
+                                        and (payload_version >= 10 or lane != 'portfolio0029')
+                                        and (payload_version == 11 or lane not in ('portfolio0031', 'portfolio0032'))}
             require(set(source_payloads) == set(RETAINED_SOURCE_PAYLOADS))
             for name, data in source_payloads.items():
                 require(hashlib.sha256(data).hexdigest() == RETAINED_SOURCE_PAYLOADS[name])
@@ -2732,7 +2783,8 @@ def _bundle_package(output, *, recovery=None, payload_version):
                                   7: catalog_nyse_payload_inventory,
                                   8: daily_value_payload_inventory,
                                   9: dividend_launch_payload_inventory,
-                                  10: bond_payload_inventory}[payload_version](stage),
+                                  10: bond_payload_inventory,
+                                  11: metal_payload_inventory}[payload_version](stage),
             "recovery_profile": "deploy-recovery-v" + str(payload_version + 1),
             "files": files,
             "units": UNITS,
@@ -2758,6 +2810,11 @@ def _bundle_package(output, *, recovery=None, payload_version):
             tested_source = source_module.git("rev-parse", "--verify", "HEAD").decode("ascii").strip()
             require(re.fullmatch(r"[0-9a-f]{40}", tested_source) is not None)
             inventory["tested_source"] = tested_source
+        if source_binding is not None:
+            require(recovery.verified_metal_checkout(HERE.parent, source_paths) == source_binding)
+            require(all(digest(stage / name) == digest(HERE.parent / name) for name in source_paths))
+            inventory["tested_source"] = source_binding["commit"]
+            inventory["source_binding"] = source_binding
         (stage / "INVENTORY.json").write_text(json.dumps(inventory, sort_keys=True))
         files.append("INVENTORY.json")
         (stage / "SHA256SUMS").write_text(
@@ -2827,13 +2884,17 @@ def bundle_package_v10(output, *, recovery=None):
     return _bundle_package(output, recovery=recovery, payload_version=10)
 
 
+def bundle_package_v11(output, *, recovery=None):
+    return _bundle_package(output, recovery=recovery, payload_version=11)
+
+
 def main(argv, *, config=None):
     os.umask(0o077)
     bundles = {'bundle-v2': bundle_package_v2, 'bundle-v3': bundle_package_v3,
                'bundle-v4': bundle_package_v4, 'bundle-v5': bundle_package_v5,
                'bundle-v6': bundle_package_v6, 'bundle-v7': bundle_package_v7,
                'bundle-v8': bundle_package_v8, 'bundle-v9': bundle_package_v9,
-               'bundle-v10': bundle_package_v10}
+               'bundle-v10': bundle_package_v10, 'bundle-v11': bundle_package_v11}
     if argv and argv[0] in bundles:
         parser = argparse.ArgumentParser(allow_abbrev=False)
         parser.add_argument('--output', required=True)
