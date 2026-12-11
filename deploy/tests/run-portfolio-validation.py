@@ -158,8 +158,7 @@ def preflight(suite, *, phase=14, run=subprocess.run, fixture_tail=True):
         raise ValueError("exclusive new recovery archive directory must be absent")
     if fixture_tail:
         if phase in {31, 35}:
-            campaign = "dividend-recovery-phase31" if phase == 31 else "metal-recovery-phase35"
-            project = "birja-" + campaign + "-preflight-" + secrets.token_hex(8)
+            project = f"birja-dividend-recovery-phase{phase}-preflight-" + secrets.token_hex(8)
         else:
             project = "birja-p14-16-preflight" if phase == 14 else "birja-p15-01-preflight"
         run(["bash", "deploy/tests/test-db-config.sh"], cwd=ROOT,

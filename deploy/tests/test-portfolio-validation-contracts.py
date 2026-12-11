@@ -135,13 +135,13 @@ runpy.run_path(script, run_name='__main__')
         pattern = ast.literal_eval(call.args[0])
         for accepted in ("birja-test", "birja-p14-16-preflight", "birja-p15-01-preflight",
                          "birja-dividend-recovery-phase31-preflight-0123456789abcdef",
-                         "birja-metal-recovery-phase35-preflight-0123456789abcdef"):
+                         "birja-dividend-recovery-phase35-preflight-0123456789abcdef"):
             self.assertIsNotNone(re.fullmatch(pattern, accepted))
         for refused in ("birja-p15-02-preflight", "birja-p16-01-preflight", "birja-prod",
                         "birja-dividend-recovery-phase31-preflight-0123456789abcdeg",
                         "birja-dividend-recovery-phase31-preflight-0123456789abcde",
-                        "birja-metal-recovery-phase35-preflight-0123456789abcdeg",
-                        "birja-metal-recovery-phase34-preflight-0123456789abcdef"):
+                        "birja-dividend-recovery-phase35-preflight-0123456789abcdeg",
+                        "birja-dividend-recovery-phase34-preflight-0123456789abcdef"):
             self.assertIsNone(re.fullmatch(pattern, refused))
         self.assertIn('"birja-p15-01-preflight"', (ROOT / "deploy/tests/run-portfolio-validation.py").read_text())
 
