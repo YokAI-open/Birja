@@ -26,6 +26,15 @@ type Receipt = {
   quantity_after: string;
   mark: { price: string; price_date: string; source: string };
 };
+type Preview = { preview_token: string; cash_delta: string; cash_after: string };
+type LedgerEvent = {
+  id: string;
+  asset_type: string;
+  side: Side;
+  cash_delta: string;
+  quantity: string;
+  mark?: Receipt["mark"];
+};
 type Facts = {
   cash: string;
   untouched_cash: string;
@@ -71,6 +80,97 @@ async function csrf(page: Page) {
   const cookie = (await page.context().cookies()).find(({ name }) => name === "bj_csrf");
   expect(cookie).toBeDefined();
   return { "X-CSRF-Token": cookie!.value };
+}
+
+async function newStrategy(page: Page, name: string) {
+  const added = await page.request.post("/api/v2/portfolios", {
+    headers: { ...(await csrf(page)), "Idempotency-Key": crypto.randomUUID() },
+    data: { name, description: "" },
+  });
+  expect(added.status()).toBe(201);
+  return ((await added.json()) as { id: string }).id;
+}
+
+async function history(page: Page, portfolio: string, asset = "all") {
+  const result = await page.request.get(
+    `/api/v2/portfolios/${portfolio}/event-history?asset=${asset}`,
+  );
+  expect(result.status()).toBe(200);
+  return ((await result.json()) as { items: LedgerEvent[] }).items;
+}
+
+function cents(cash: string) {
+  expect(cash).toMatch(/^-?\d+\.\d{2}0*$/);
+  const [whole, fraction] = cash.split(".");
+  return BigInt(whole + fraction.slice(0, 2));
+}
+
+async function competeForCash(page: Page, portfolio: string, untouched: string) {
+  // Both confirmed debits fit alone and exceed the same root's cash together.
+  // The reviewed offline bond mark does not change while the requests race.
+  fixture("bond-clock", "open");
+  const bond = `/api/v2/portfolios/${portfolio}/bonds/us-treasury-note-2029-10-15-4875/trade`;
+  const metal = trade(portfolio, "XAU");
+  const metalOrder = { side: "buy", quantity: "1.5" };
+  const bondOrder = { side: "buy", face: "6000" };
+  const headers = await csrf(page);
+  const before = facts(portfolio, untouched);
+  const [metalReply, bondReply] = await Promise.all([
+    page.request.post(`${metal}/preview`, { headers, data: metalOrder }),
+    page.request.post(`${bond}/preview`, { headers, data: bondOrder }),
+  ]);
+  expect(metalReply.status()).toBe(200);
+  expect(bondReply.status()).toBe(200);
+  const metalQuote = (await metalReply.json()) as Preview;
+  const bondQuote = (await bondReply.json()) as Preview;
+  expect(metalQuote.cash_delta).toBe("-5748.70");
+  expect(cents(metalQuote.cash_delta) + cents(bondQuote.cash_delta)).toBeLessThan(
+    -cents(before.cash),
+  );
+  expect(cents(bondQuote.cash_delta)).toBeGreaterThan(-cents(before.cash));
+
+  const responses = await Promise.all([
+    page.request.post(`${metal}/confirm`, {
+      headers,
+      data: {
+        ...metalOrder,
+        preview_token: metalQuote.preview_token,
+        idempotency_key: crypto.randomUUID(),
+      },
+    }),
+    page.request.post(`${bond}/confirm`, {
+      headers,
+      data: {
+        ...bondOrder,
+        preview_token: bondQuote.preview_token,
+        idempotency_key: crypto.randomUUID(),
+      },
+    }),
+  ]);
+  const metalWon = responses[0].status() === 201;
+  expect(responses.map((response) => response.status())).toEqual(
+    metalWon ? [201, 422] : [409, 201],
+  );
+  const winner = await responses[metalWon ? 0 : 1].json();
+  const refusal = await responses[metalWon ? 1 : 0].json();
+  expect(refusal.detail).toMatchObject({
+    code: metalWon ? "insufficient_cash" : "preview_changed",
+    outcome: "not_filled",
+  });
+  const acceptedQuote = metalWon ? metalQuote : bondQuote;
+  const after = facts(portfolio, untouched);
+  expect(winner).toMatchObject({ portfolio_id: portfolio, cash_delta: acceptedQuote.cash_delta });
+  expect(cents(after.cash)).toBe(cents(before.cash) + cents(acceptedQuote.cash_delta));
+  expect(cents(after.cash)).toBeGreaterThanOrEqual(0n);
+  expect(after.untouched_cash).toBe(before.untouched_cash);
+  expect(after.untouched_writes).toBe(before.untouched_writes);
+  expect(after.trades).toHaveLength(metalWon ? 1 : 0);
+  const ledger = await history(page, portfolio);
+  expect(ledger).toHaveLength(1);
+  expect(ledger[0].asset_type).toBe(metalWon ? "metal" : "bond");
+  expect(cents(ledger[0].cash_delta)).toBe(cents(acceptedQuote.cash_delta));
+  expect(ledger[0].id.split(":")[1]).toBe(winner.trade_id);
+  return { before: before.cash, after: after.cash, winner: ledger[0], refusal: refusal.detail };
 }
 
 async function selectTrade(page: Page, portfolio: string, symbol: Symbol) {
@@ -173,12 +273,9 @@ test("six metal fills reconcile to the restricted ledger and survive price repla
   expect(evidence).toMatch(/^\/tmp\/birja-phase09-browser-/);
   await signInNewUser(page);
   const first = await portfolioId(page);
-  const added = await page.request.post("/api/v2/portfolios", {
-    headers: { ...(await csrf(page)), "Idempotency-Key": crypto.randomUUID() },
-    data: { name: "Untouched strategy", description: "" },
-  });
-  expect(added.status()).toBe(201);
-  const other = (await added.json()).id as string;
+  const other = await newStrategy(page, "Untouched strategy");
+  const competing = await newStrategy(page, "Concurrent strategy");
+  const competition = await competeForCash(page, competing, other);
 
   await page.reload();
   await button(page, "Metals").press("Enter");
@@ -259,6 +356,15 @@ test("six metal fills reconcile to the restricted ledger and survive price repla
     { symbol: "XPT", quantity: "0.00100000", cost_basis: "1.39000000" },
   ]);
   expect(bought.trades).toHaveLength(3);
+  const owned = await page.request.get(`/api/v2/portfolios/${first}`);
+  expect(owned.status()).toBe(200);
+  const book = await owned.json();
+  expect(book.cash).toBe("9994.73");
+  expect(book.holdings.map(({ symbol }: { symbol: string }) => symbol).sort()).toEqual([
+    "XAG",
+    "XAU",
+    "XPT",
+  ]);
   for (const { symbol } of roster) {
     await selectTrade(page, first, symbol);
     receipts.push(await fill(page, first, symbol, "sell"));
@@ -275,6 +381,8 @@ test("six metal fills reconcile to the restricted ledger and survive price repla
   ).toBe(true);
   expect(sold.trades).toHaveLength(6);
   expect(new Set(sold.trades.map(({ id }) => id)).size).toBe(6);
+  const ledger = await history(page, first, "metal");
+  expect(ledger).toHaveLength(6);
   for (const [index, receipt] of receipts.entries()) {
     const row = sold.trades[index];
     const metal = roster[index % 3];
@@ -297,6 +405,13 @@ test("six metal fills reconcile to the restricted ledger and survive price repla
       source: "worldspotrate",
       basis: "utc_daily_composite_close",
       executed_at: "2026-12-10 00:16:00+00",
+    });
+    expect(ledger.find(({ id }) => id === `metal_trade:${receipt.trade_id}`)).toMatchObject({
+      asset_type: "metal",
+      side: receipt.side,
+      quantity: receipt.quantity,
+      cash_delta: receipt.cash_delta,
+      mark: receipt.mark,
     });
     const [whole, fraction] = metal.unit.split(".");
     expect(row.price).toBe(`${whole}.${fraction.padEnd(8, "0")}`);
@@ -334,32 +449,63 @@ test("six metal fills reconcile to the restricted ledger and survive price repla
   await button(page, "Confirm buy").press("Enter");
   const rejection = await repricedResponse;
   expect(rejection.status()).toBe(409);
-  expect((await rejection.json()).detail.outcome).toBe("not_filled");
+  expect((await rejection.json()).detail).toEqual({
+    code: "preview_changed",
+    outcome: "not_filled",
+  });
   const replacement = await newPreview;
   expect(replacement.status()).toBe(200);
-  expect((await replacement.json()).cash_delta).toBe("-5.83");
+  const repriced = (await replacement.json()) as Preview;
+  expect(repriced.cash_delta).toBe("-5.83");
   await expect(button(page, "Confirm buy")).toBeEnabled();
-  expect(facts(first, other).trades).toEqual(sold.trades);
+  const rejectedLedger = facts(first, other);
+  expect(rejectedLedger).toMatchObject({
+    cash: sold.cash,
+    positions: sold.positions,
+    trades: sold.trades,
+  });
 
   fixture("metal-clock", "expired");
   await selectTrade(page, first, "XAU");
   await expect(page.getByText("Daily price expired.")).toBeVisible();
   await expect(button(page, "Preview trade")).toHaveCount(0);
+  const headers = await csrf(page);
+  const stalePreview = await page.request.post(`${trade(first, "XAU")}/preview`, {
+    headers,
+    data: { side: "buy", quantity: "0.001" },
+  });
+  expect(stalePreview.status()).toBe(409);
+  expect((await stalePreview.json()).detail.code).toBe("price_expired");
+  const staleConfirmation = await page.request.post(confirmPath, {
+    headers,
+    data: {
+      side: "buy",
+      quantity: "0.001",
+      preview_token: repriced.preview_token,
+      idempotency_key: crypto.randomUUID(),
+    },
+  });
+  expect(staleConfirmation.status()).toBe(409);
+  expect((await staleConfirmation.json()).detail).toEqual({
+    code: "preview_expired",
+    outcome: "not_filled",
+  });
   const originalReplay = await page.request.post(confirmPath, {
-    headers: await csrf(page),
+    headers,
     data: originalBody,
   });
   expect(originalReplay.status()).toBe(200);
   expect(await originalReplay.json()).toEqual(original);
   const final = facts(first, other);
-  expect(final.trades).toEqual(sold.trades);
+  expect(final).toMatchObject({ cash: sold.cash, positions: sold.positions, trades: sold.trades });
+  expect(await history(page, first, "metal")).toEqual(ledger);
   expect(final.slots).toEqual([
     { utc_day: "2026-12-10", slot: 1, state: "complete" },
     { utc_day: "2026-12-11", slot: 1, state: "complete" },
   ]);
   await writeFile(
     join(evidence!, "metal-settlement.json"),
-    JSON.stringify({ bought, sold, final }, null, 2),
+    JSON.stringify({ bought, sold, final, competition }, null, 2),
     { flag: "wx" },
   );
 });

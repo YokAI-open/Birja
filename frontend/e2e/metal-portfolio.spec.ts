@@ -398,7 +398,9 @@ test("owned metal valuation and daily observations reconcile with mixed History 
     fills.map(({ trade_id }) => trade_id),
   );
   await page.goto(`/portfolios/${selected}`);
-  await button(page, "Remove portfolio").press("Enter");
+  const remove = button(page, "Remove portfolio");
+  await expect(remove).toBeEnabled();
+  await remove.press("Enter");
   await expect(button(page, "Keep portfolio")).toBeFocused();
   const closed = page.waitForResponse(
     (response) =>
