@@ -445,9 +445,18 @@ def validate_bond_evidence(proof, expected):
 def validate_metal_evidence(proof, expected, source_binding, images):
     """Verify the measured upgrade graph and its separate encrypted snapshot."""
     if (set(proof) != {"archive_sha256", "source", "0031_through_0032", "direct_0032",
-                       "cold_restore", "tls_fresh"}
+                       "cold_restore", "tls_fresh", "retained0031", "cutover"}
             or proof["archive_sha256"] != expected or proof["source"] != source_binding):
         raise ValueError("exact current metals witness required")
+    retained = proof["retained0031"]
+    if (set(retained) != {"source", "profile", "archive_sha256"}
+            or retained["profile"] != "deploy-recovery-v11"
+            or retained["source"] != images["portfolio0031"]["source_commit"]
+            or retained["archive_sha256"] == expected
+            or not re.fullmatch(r"[a-f0-9]{64}", retained["archive_sha256"])):
+        raise ValueError("separate exact retained 0031 toolkit required")
+    if proof["cutover"] != metal_cutover_contract():
+        raise ValueError("exact metals controller and retained rollback rehearsal required")
     cold = proof["cold_restore"]
     if (set(cold) != {"archive_sha256", "snapshot_id", "manifest_sha256", "dump_sha256",
                       "canonical_sha256", "authority", "database_tables", "identity_sequences",
@@ -481,6 +490,24 @@ def validate_metal_evidence(proof, expected, source_binding, images):
                                           else "portfolio" + item["revision"]]
                for item in lane["transitions"]):
             raise ValueError("populated metals transition image differs: " + label)
+        inherit = lane["inherited"]
+        if (set(inherit) != {"tables", "sequences", "prior_assets", "metal_roster"}
+                or not {"users", "accounts", "holdings", "trades", "metal_observations",
+                        "metal_collection_slots", "metal_source_reviews", "metal_fill_facts",
+                        "stock_dividend_payments", "bond_payment_receipts"} <= set(inherit["tables"])
+                or any(set(table) != {"count", "sha256"} or type(table["count"]) is not int
+                       or table["count"] < 0 or not re.fullmatch(r"[a-f0-9]{64}", table["sha256"])
+                       for table in inherit["tables"].values())
+                or any(inherit["tables"][name]["count"] < 1
+                       for name in ("accounts", "trades", "metal_observations", "metal_fill_facts"))
+                or not {"coins_id_seq", "trades_id_seq", "metal_observations_id_seq"} <= set(inherit["sequences"])
+                or any(len(state) != 2 or type(state[0]) is not int or type(state[1]) is not bool
+                       for state in inherit["sequences"].values())
+                or not inherit["prior_assets"]
+                or any(not re.fullmatch(r"[a-f0-9]{64}", sha) for sha in inherit["prior_assets"].values())
+                or len(inherit["metal_roster"]) != 3
+                or {symbol for _, symbol in inherit["metal_roster"]} != {"XAU", "XAG", "XPT"}):
+            raise ValueError("measured inherited ledger and sequence state required: " + label)
         capture = lane["capture"]
         if (set(capture) != {"new_metal_daily_rows", "frozen_metal_daily_rows",
                             "rows_sha256", "portfolio_sha256"}
@@ -844,7 +871,13 @@ def execute_current_stage(operations, guard):
     return authority
 
 
-def metal_recovery_operations(ops, archive, expected, campaign, proof):
+def metal_cutover_contract():
+    return {path: hashlib.sha256((ROOT / path).read_bytes()).hexdigest() for path in
+            ("deploy/metal-release-stage.py", "deploy/tests/test-metal-cutover-contracts.py",
+             "deploy/tests/test-rollback-db-security.sh")}
+
+
+def metal_recovery_operations(ops, archive, expected, retained_archive, campaign, proof):
     direct = None
 
     def through():
@@ -862,16 +895,23 @@ def metal_recovery_operations(ops, archive, expected, campaign, proof):
         ops.tls(fresh_bootstrap=True)
         proof["tls_fresh"] = campaign.fresh_authority()
 
+    def retained():
+        try:
+            ops.roundtrip(retained_archive)
+        finally:
+            ops.bind_source_archive(archive, expected)
+
     def rollback():
         for argv in (
-            ["bash", "deploy/tests/test-rollback-db-security.sh", "--recovery-bundle", str(archive)],
+            ["bash", "deploy/tests/test-rollback-db-security.sh", "--recovery-bundle", str(retained_archive)],
             ["python3", "deploy/tests/test-metal-cutover-contracts.py"],
         ):
             subprocess.run(argv, cwd=ROOT, env=environment(), check=True, timeout=1200)
+        proof["cutover"] = metal_cutover_contract()
 
     return {
         "image-transition": ops.image_transition,
-        "retained-roundtrip": lambda: ops.roundtrip(archive),
+        "retained-roundtrip": retained,
         "populated0031-upgrade": through,
         "native0032-upgrade": native,
         "current0033-cold": cold,
@@ -917,6 +957,7 @@ def execute_recovery(*, phase=14, suite="recovery"):
               "archive": str(archive), "archive_sha256": expected, "stages": {},
               "whole7": False, "same_archive_final_ci": False}
     status_path = archive.parent / "status.json"
+    retained_archive = archive.parent / "retained-0031" / archive.name
     if successor:
         status.update(identity, recovery_profile=profile, payload_version=payload, revision=revision,
                       stage_order=list(stages))
@@ -939,6 +980,8 @@ def execute_recovery(*, phase=14, suite="recovery"):
             raise ValueError("preserved archive presence changed")
         if phase in {15, *SUCCESSORS} and preserved_phase14_archive() != prior14:
             raise ValueError("preserved Phase14 archive presence changed")
+        if phase == 35:
+            ops.portfolio_sources().verify_archive_binding(retained_archive, proof["retained0031"]["archive_sha256"])
         if successor:
             authenticate(ops, archive, expected, source, image_records, successor_identity=identity, phase=phase)
         else:
@@ -948,10 +991,11 @@ def execute_recovery(*, phase=14, suite="recovery"):
         if phase == 35:
             campaign, binding = fixtures.enter_context(load("test-metal-recovery").staged_campaign(
                 archive, expected))
-            proof = {"archive_sha256": expected, "source": binding}
+            historic = ops.package_retained_bond_archive(retained_archive, archive, expected)
+            proof = {"archive_sha256": expected, "source": binding, "retained0031": historic}
             status["current_image"] = campaign.image
             require_successor_image(campaign.image, identity)
-            operations = metal_recovery_operations(ops, archive, expected, campaign, proof)
+            operations = metal_recovery_operations(ops, archive, expected, retained_archive, campaign, proof)
         elif successor:
             operations = successor_recovery_operations(ops, archive, expected, phase=phase)
             smoke = load("portfolio-smoke")

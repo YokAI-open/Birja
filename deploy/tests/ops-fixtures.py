@@ -70,6 +70,26 @@ def archive_profile(archive, sha):
     return family[0]
 
 
+def package_retained_bond_archive(archive, current, current_sha):
+    """Build the legacy-compatible toolkit from the authenticated 0031 source."""
+    sources = portfolio_sources()
+    sources.source_archive("portfolio0031", archive=current, archive_sha=current_sha)
+    pinned = sources.PORTFOLIO0031["commit"]
+    archive.parent.mkdir(mode=0o700)
+    with tempfile.TemporaryDirectory(prefix="birja-backup-test-bond-source-") as directory:
+        checkout = Path(directory) / "retained"
+        r.call(["/usr/bin/git", "clone", "--shared", "--no-checkout", str(ROOT), str(checkout)])
+        r.call(["/usr/bin/git", "-C", str(checkout), "checkout", "--detach", pinned])
+        assert r.call(["/usr/bin/git", "-C", str(checkout), "rev-parse", "HEAD"]).decode().strip() == pinned
+        subprocess.run(["bash", "deploy/recovery-bundle.sh", "package-v11", str(archive)],
+                       cwd=checkout, env=r.ENV, check=True, timeout=360)
+    digest = r.digest(archive)
+    retained = r.bundle_verify(archive, digest, required_profile="deploy-recovery-v11")
+    if retained["tested_source"] != pinned:
+        raise ValueError("wrong retained 0031 toolkit source")
+    return {"archive_sha256": digest, "profile": "deploy-recovery-v11", "source": pinned}
+
+
 def load_fixture(name, path=None):
     spec = importlib.util.spec_from_file_location(name, path or ROOT / "deploy/tests" / (name + ".py"))
     module = importlib.util.module_from_spec(spec)

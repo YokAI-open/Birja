@@ -388,13 +388,21 @@ runpy.run_path(script, run_name='__main__')
         authority = dict(catalogue="c" * 64, acl="a" * 64, defaults="d" * 64)
         archive = "1" * 64
         source = {"commit": "f" * 40}
-        images = {"portfolio0031": {"id": "p31"}, "portfolio0032": {"id": "p32"},
+        images = {"portfolio0031": {"id": "p31", "source_commit": "a" * 40}, "portfolio0032": {"id": "p32"},
                   "current0033": {"id": "c33"}}
         capture = {"new_metal_daily_rows": 4, "frozen_metal_daily_rows": 1,
                    "rows_sha256": "e" * 64, "portfolio_sha256": "b" * 64}
 
+        ledger = {"tables": {name: {"count": 1, "sha256": "a" * 64}
+                             for name in ("users", "accounts", "holdings", "trades", "metal_observations",
+                                          "metal_collection_slots", "metal_source_reviews", "metal_fill_facts",
+                                          "stock_dividend_payments", "bond_payment_receipts")},
+                  "sequences": {name: [3, True] for name in
+                                ("coins_id_seq", "trades_id_seq", "metal_observations_id_seq")},
+                  "prior_assets": {"1": "a" * 64}, "metal_roster": [[1, "XAU"], [2, "XAG"], [3, "XPT"]]}
+
         def lane(*revisions):
-            return {"origin": revisions[0], "authority": authority, "inherited": {"verified": True},
+            return {"origin": revisions[0], "authority": authority, "inherited": ledger,
                     "capture": capture, "transitions": [
                         {"input_revision": previous, "revision": revision,
                          "runtime": images["current0033" if revision == "0033" else "portfolio" + revision]}
@@ -407,7 +415,9 @@ runpy.run_path(script, run_name='__main__')
                            "additional_ledger_effects": 0}}
         proof = {"archive_sha256": archive, "source": source, "tls_fresh": authority,
                  "0031_through_0032": lane("0031", "0032", "0033"), "direct_0032": lane("0032", "0033"),
-                 "cold_restore": cold}
+                 "cold_restore": cold, "cutover": runner.metal_cutover_contract(),
+                 "retained0031": {"archive_sha256": "7" * 64, "source": "a" * 40,
+                                  "profile": "deploy-recovery-v11"}}
         runner.validate_metal_evidence(proof, archive, source, images)
         for mutation in (
             {"archive_sha256": "0" * 64},
@@ -417,6 +427,9 @@ runpy.run_path(script, run_name='__main__')
             {"0031_through_0032": lane("0031", "0033")},
             {"direct_0032": lane("0031", "0032", "0033")},
             {"tls_fresh": authority | {"acl": "7" * 64}},
+            {"direct_0032": proof["direct_0032"] | {"inherited": {}}},
+            {"cutover": {}},
+            {"retained0031": proof["retained0031"] | {"archive_sha256": archive}},
         ):
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):
                 runner.validate_metal_evidence(proof | mutation, archive, source, images)
