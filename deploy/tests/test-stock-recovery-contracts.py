@@ -108,6 +108,7 @@ class RevisionContracts(unittest.TestCase):
             (8, '0028', producer.DIVIDEND_ELIGIBILITY_SOURCE_SHA256),
             (9, '0029', producer.DIVIDEND_LAUNCH_SOURCE_SHA256),
             (10, '0031', producer.BOND_SOURCE_SHA256),
+            (10, '0031', producer.BOND_STOCK_ACTION_TIMING_SOURCE_SHA256),
         ):
             with self.subTest(revision=revision):
                 profile = 'deploy-recovery-v' + str(version + 1)

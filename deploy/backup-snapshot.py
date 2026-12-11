@@ -1487,7 +1487,12 @@ BOND_SOURCE_SHA256 = {
     **BOND_INITIAL_SOURCE_SHA256,
     'backend/app/services/corporate_actions.py': 'adad17ab19a281a07cd330d1aa9862d3221d36fbacbcdaf4bda9b2d932eb0490',
 }
-BOND_SOURCE_PROFILES = (BOND_INITIAL_SOURCE_SHA256, BOND_SOURCE_SHA256)
+BOND_STOCK_ACTION_TIMING_SOURCE_SHA256 = {
+    **BOND_SOURCE_SHA256,
+    'backend/app/tasks/scheduler.py': 'a18c531a7055a9fecfa53577782a5f1afa0988420c49b855ebe1cb6e4cf69c94',
+}
+BOND_SOURCE_PROFILES = (BOND_INITIAL_SOURCE_SHA256, BOND_SOURCE_SHA256, BOND_STOCK_ACTION_TIMING_SOURCE_SHA256)
+
 # The checked Git source binds the complete runtime. Pin the authority and
 # migration inputs independently before the restored schema can use them.
 METAL_SOURCE_SHA256 = {
