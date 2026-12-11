@@ -2,17 +2,22 @@
 """Prepare and promote the reviewed metals release on the selected datastores."""
 
 import argparse
-from datetime import datetime, timedelta, timezone
+from contextlib import suppress
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_EVEN, localcontext
 import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
+import tempfile
+import time
 from uuid import UUID
 
 
@@ -23,6 +28,7 @@ PROJECT = "birja-prod-metal-candidate"
 OPERATION = "metal-0033-cutover"
 SYMBOLS = {"XAU", "XAG", "XPT"}
 PROVIDER = "worldspotrate"
+RECOVERY_RESERVE_SECONDS = 120
 GUARD_ERRORS = (ValueError, OSError, TypeError, KeyError, IndexError, subprocess.SubprocessError)
 
 
@@ -53,6 +59,41 @@ def utc(value):
 
 def now():
     return datetime.now(timezone.utc)
+
+
+def predecessor_configuration(current_backup, loaded, *, before, after, release, original_binding):
+    """Reconstruct only the two approved successor substitutions."""
+    config = dict(loaded)
+    if config["release"] == release:
+        require(config["recovery_files"].count(after) == 1 and before not in config["recovery_files"])
+        config["recovery_files"] = [before if item == after else item for item in config["recovery_files"]]
+    else:
+        require(config["release"] == original_binding["release"]
+                and config["recovery_files"].count(before) == 1 and after not in config["recovery_files"])
+    config["release"] = original_binding["release"]
+    material = current_backup.config_fingerprint(config)
+    require(str(ops.BINDINGS) in material["material"])
+    material["material"][str(ops.BINDINGS)] = original_binding["sha256"]
+    return current_backup.sha_bytes(json.dumps(material, sort_keys=True).encode())
+
+
+def restore_private_bytes(path, data):
+    """Reinstate the exact protected predecessor bytes before opening its writers."""
+    ops.protected(path, private=True)
+    fd, temporary = tempfile.mkstemp(prefix=".metal-route-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 def validate_request(value, tested_source, hostname):
@@ -371,6 +412,7 @@ class MetalCutover(ops.ProductionCutover):
         self.volume_overlay = self.root / "candidate-volumes.json"
         self.network_overlay = self.root / "candidate-network.yml"
         self.binding = {"format": 1, "project": "birja-prod", "volumes": request["volumes"]}
+        self.deadline = time.monotonic() + (utc(request["maintenance_end"]) - now()).total_seconds()
 
     def record(self):
         expected = {"format": 1, "scope": OPERATION, "hostname": self.request["approved_host"],
@@ -386,8 +428,29 @@ class MetalCutover(ops.ProductionCutover):
         return {**expected, "writes_may_have_started": False, "steps": {}}
 
     def remaining(self):
-        require(utc(self.request["maintenance_start"]) <= now() < utc(self.request["maintenance_end"]))
-        return max(1, int((utc(self.request["maintenance_end"]) - now()).total_seconds()))
+        checked = now()
+        deadline = utc(self.request["maintenance_end"])
+        remaining = min((deadline - checked).total_seconds(), self.deadline - time.monotonic())
+        require(utc(self.request["maintenance_start"]) <= checked and remaining > RECOVERY_RESERVE_SECONDS)
+        return remaining - RECOVERY_RESERVE_SECONDS
+
+    def maintenance_command(self, command, *, env, timeout):
+        """Stop the owned backup process group, including any inherited lock, at the deadline."""
+        self.assert_lock()
+        deadline = time.monotonic() + min(timeout, self.remaining())
+        with subprocess.Popen([str(arg) for arg in command], env=env, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, start_new_session=True,
+                              pass_fds=(self.lock.fileno(),)) as child:
+            try:
+                stdout, _ = child.communicate(timeout=deadline - time.monotonic())
+            except BaseException:
+                with suppress(ProcessLookupError):
+                    os.killpg(child.pid, signal.SIGKILL)
+                child.communicate()
+                raise
+        require(child.returncode == 0)
+        self.remaining()
+        return stdout
 
     def candidate_config(self):
         require(ops.digest(ops.protected(ops.PROD_ENV, private=True)) == self.request["prod_env_sha256"])
@@ -469,13 +532,15 @@ class MetalCutover(ops.ProductionCutover):
         require(ops.current_release(ops.OPS) == self.original_ops and ops.current_release(ops.RECOVERY) == self.original_recovery)
         epoch = int(now().timestamp())
         record["fence_intent"] = {"stopped_epoch": epoch, "writer_images": writer_images,
-                                  "datastore_ids": {name: item[1] for name, item in mounts.items()}}
+                                  "datastore_ids": {name: item[1] for name, item in mounts.items()},
+                                  "original_routes": {str(path): ops.protected(path, private=True).read_bytes().hex()
+                                                      for path in (ops.BINDINGS, ops.VOLUME_OVERLAY)}}
         self.save(record)
         self.dc(self.original_ops, "stop", *ops.WRITERS, timeout=min(120, self.remaining()))
         self.writers_stopped()
         return {"stopped_epoch": epoch}
 
-    def canonical_original(self, release, *, candidate=False):
+    def canonical_original(self, release, *, candidate=False, bounded=True):
         revision_value = self.request["previous_revision"]
         tables = self.backup.identity_tables(revision_value)
         sequences = "\n".join(f"SELECT json_build_array('{name}',last_value,is_called) "
@@ -484,12 +549,34 @@ class MetalCutover(ops.ProductionCutover):
                + self.backup.schema_guard_sql(revision_value) + self.backup.manifest_sql(revision_value)
                + "\n" + sequences + "\nROLLBACK;\n")
         argv = ("exec", "-T", "postgres", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "birja", "-d", "birja")
-        output = self.candidate(*argv, data=sql.encode()) if candidate else self.dc(release, *argv, data=sql.encode())
+        timeout = min(120, self.remaining()) if bounded else 120
+        output = (self.candidate(*argv, data=sql.encode(), timeout=timeout) if candidate
+                  else self.dc(release, *argv, data=sql.encode(), timeout=timeout))
         manifest, *rows = [ops.decode(row) for row in output.splitlines()]
         require(manifest["revision"] == revision_value and len(rows) == len(tables))
         manifest["identity_state"] = rows
         self.backup.validate_manifest(manifest)
         return manifest
+
+    def recover_snapshot(self, recovery, release, revision, since):
+        require(ops.current_release(ops.RECOVERY) == recovery)
+        env = ops.compose_environment(self.original_ops, self.lock)
+        self.maintenance_command(["/usr/local/sbin/birja-backup"], env=env, timeout=3600)
+        backup = self.backup.read_state(ops.STATE / "backup", "last-success.json")
+        require(backup["ok"] is True and backup["data_epoch"] >= since and ops.hex_id(backup["snapshot_id"]))
+        snapshot = backup["snapshot_id"]
+        self.maintenance_command(["/usr/local/sbin/birja-restore-check", "--snapshot", snapshot,
+                                  "--approved-clone"], env=env, timeout=3600)
+        output = self.maintenance_command(
+            ["/usr/bin/python3", "-I", recovery / "deploy/backup-snapshot.py", "recovery-gate",
+             "--snapshot", snapshot, "--source-release", release, "--source-revision", revision,
+             "--bundle-sha", recovery.name], env=env, timeout=240,
+        )
+        require(output.strip() == f"recovery_verified=true id={snapshot}".encode())
+        restored = self.backup.read_state(ops.STATE / "backup", "restore-last-success.json")
+        require(restored["snapshot_id"] == snapshot)
+        return {"snapshot_id": snapshot, "manifest_sha256": restored["manifest_sha256"],
+                "dump_sha256": restored["dump_sha256"], "restored_epoch": restored["completed_epoch"]}
 
     def verify_original(self, record):
         self.writers_stopped()
@@ -500,7 +587,8 @@ class MetalCutover(ops.ProductionCutover):
         self.remaining()
         config = self.backup.load_config([])
         require(self.backup.config_digest(config) == record["steps"]["prepare"]["original_config_sha256"])
-        raw = self.backup.Job(config).restic("dump", receipt["snapshot_id"], "/manifest.json")
+        bounded = config | {"timeout_seconds": min(config["timeout_seconds"], self.remaining())}
+        raw = self.backup.Job(bounded).restic("dump", receipt["snapshot_id"], "/manifest.json")
         require(hashlib.sha256(raw).hexdigest() == receipt["manifest_sha256"])
         saved = self.backup.strict_json(raw)
         require(all(saved[key] == value for key, value in canonical.items()))
@@ -514,18 +602,38 @@ class MetalCutover(ops.ProductionCutover):
         require(ops.hash_json(self.canonical_original(self.original_ops)) == expected)
         module = ops.load_module("metal_copy_bindings", self.original_ops / "deploy/datastore-bindings.py")
         volumes = module.inspect_volumes(self.binding)
-        self.dc(self.original_ops, "stop", "postgres", "redis")
+        self.dc(self.original_ops, "stop", "postgres", "redis", timeout=min(120, self.remaining()))
         for service, _ in ops.DATASTORES.values():
             ops.inspect_service(service, running=False)
         paths = ops.selected_paths(self.request, volumes)
-        record["cold_originals"] = {name: ops.filesystem_evidence(pair[0]) for name, pair in paths.items()}
+        record["cold_originals"] = {name: self.bounded_evidence(pair[0]) for name, pair in paths.items()}
         self.save(record)
-        copied = ops.cold_copy_pair(paths, module.images()["postgres"])
+        copied = ops.cold_copy_pair(paths, module.images()["postgres"], copy=self.copy_command,
+                                    evidence=self.bounded_evidence)
         require(copied == record["cold_originals"] and module.inspect_volumes(self.binding) == volumes)
         self.candidate("up", "-d", "--wait", "--no-build", "postgres", "redis", timeout=min(240, self.remaining()))
         self.assert_candidate()
         require(ops.hash_json(self.canonical_original(self.ops, candidate=True)) == expected)
         return {"canonical_verified": True, "contents": copied, "volumes": self.request["volumes"]}
+
+    def bounded_evidence(self, path):
+        return ops.filesystem_evidence(path, deadline=self.remaining)
+
+    def copy_command(self, command, *, timeout):
+        require(command[:2] == [ops.DOCKER, "run"])
+        name = f"{PROJECT}-copy-{self.owner[:16]}"
+        marker = "org.birja.metal.cutover"
+        try:
+            return self.maintenance_command(
+                [*command[:2], "--name", name, "--label", f"{marker}={self.owner}", *command[2:]],
+                env=ops.ENV, timeout=timeout,
+            )
+        finally:
+            inspected = ops.command([ops.DOCKER, "container", "inspect", name], accepted=(0, 1))
+            if inspected.strip() not in {b"", b"[]"}:
+                row, = ops.decode(inspected)
+                require(row["Config"]["Labels"][marker] == self.owner)
+                ops.command([ops.DOCKER, "container", "rm", "-f", row["Id"]], timeout=20)
 
     def migrate(self, _record):
         self.assert_candidate()
@@ -580,10 +688,36 @@ class MetalCutover(ops.ProductionCutover):
 
     def confirm_admission(self, record):
         self.assert_candidate()
-        self.remaining()
         value = admission(self.scheduler_status(), self.request, now())
         require(value == record["steps"]["admit"])
-        return value
+
+        # Journal recovery before changing either routing file. Keep the
+        # predecessor source and operations pointers intact while writers stop.
+        self.remaining()
+        record["serving_candidate_intent"] = True
+        self.save(record)
+        self.candidate("down", "--timeout", "10", timeout=min(20, self.remaining()))
+        require(not self.candidate("ps", "-a", "-q", timeout=min(30, self.remaining())))
+        self.select_binding(record, self.binding)
+        self.dc(self.ops, "up", "-d", "--wait", "--no-build", "postgres", "redis", images=self.new_images,
+                timeout=min(120, self.remaining()))
+        self.check_selected_posture(record)
+        checked = admission(self.scheduler_status(candidate=False), self.request, now())
+        require(checked == value)
+        self.remaining()
+
+        # The supervisor persists this intent and its marker together.
+        record["opening_intent"] = ops.hash_json(checked)
+        return checked
+
+    def check_selected_posture(self, record):
+        selected = ops.load_module("metal_serving_volumes", self.ops / "deploy/datastore-bindings.py")
+        require(selected.read_bindings() == self.binding)
+        selected.check_running(self.binding)
+        command, env, config = ops.render(self.ops, image_overlay=self.new_images, lock=self.lock)
+        require(ops.hash_json(projected_posture(config, self.binding, selected, runtime=self.runtime, collection=True))
+                == record["steps"]["prepare"]["posture_sha256"])
+        require(revision(command, env, self.lock) == "0033")
 
     def restore_context(self, record):
         prepared = record["steps"]["prepare"]
@@ -597,6 +731,7 @@ class MetalCutover(ops.ProductionCutover):
         require({"prepare", "fence", "verify_original", "copy_original", "migrate", "admit"}
                 <= record["steps"].keys())
         require(record["writer_admission"] == record["steps"]["admit"])
+        require(record["opening_intent"] == ops.hash_json(record["writer_admission"]))
         self.restore_context(record)
         require(ops.current_release(ops.OPS) in (self.original_ops, self.ops))
         require(ops.current_release(ops.RECOVERY) in (
@@ -621,43 +756,23 @@ class MetalCutover(ops.ProductionCutover):
 
     def start_writers(self, record):
         require(record["writes_may_have_started"] is True)
-        if "opening_intent" not in record:
-            # Candidate has no public writers. The sealed result justifies
-            # switching its storage into the serving project.
-            require(utc(record["writer_admission"]["trade_valid_until"]) > now())
-            self.writers_stopped()
-        self.candidate("down", "--timeout", "10")
+        require(record["opening_intent"] == ops.hash_json(record["writer_admission"]))
         require(not self.candidate("ps", "-a", "-q"))
         self.select_binding(record, self.binding)
-        selected = ops.load_module("metal_serving_volumes", self.ops / "deploy/datastore-bindings.py")
-        require(selected.read_bindings() == self.binding)
-        if "opening_intent" not in record:
-            self.dc(self.ops, "up", "-d", "--wait", "--no-build", "postgres", "redis", images=self.new_images)
-        selected.check_running(self.binding)
-        command, env, config = ops.render(self.ops, image_overlay=self.new_images, lock=self.lock)
-        require(ops.hash_json(projected_posture(config, self.binding, selected, runtime=self.runtime, collection=True))
-                == record["steps"]["prepare"]["posture_sha256"])
-        require(revision(command, env, self.lock) == "0033")
-        if "opening_intent" not in record:
-            value = admission(self.scheduler_status(candidate=False), self.request, now())
-            require(value == record["writer_admission"])
-        else:
-            require(record["opening_intent"] == ops.hash_json(record["writer_admission"]))
-            # A prior attempt may have opened a writer. Preserve that ledger.
-            for service in ops.WRITERS:
-                if ops.container_ids(service):
-                    writer = ops.inspect_service(service, running=None)
-                    if writer["State"]["Running"]:
-                        require(writer["Image"] == self.runtime)
+        # A host restart may have stopped these stores. Reopen only the
+        # selected volumes and verify them before resuming the same ledger.
+        self.dc(self.ops, "up", "-d", "--wait", "--no-build", "postgres", "redis", images=self.new_images)
+        self.check_selected_posture(record)
+        for service in ops.WRITERS:
+            if ops.container_ids(service):
+                writer = ops.inspect_service(service, running=None)
+                if writer["State"]["Running"]:
+                    require(writer["Image"] == self.runtime)
         self.switch_source(record)
         self.activate_ops(self.ops)
         # The old catalog cache is independent of the selected persistent data.
         self.dc(self.ops, "up", "-d", "--wait", "--no-build", "--no-deps", "catalog-quote-redis",
                 images=self.new_images)
-        if "opening_intent" not in record:
-            require(admission(self.scheduler_status(candidate=False), self.request, now()) == record["writer_admission"])
-            record["opening_intent"] = ops.hash_json(record["writer_admission"])
-            self.save(record)
         self.dc(self.ops, "up", "-d", "--wait", "--no-build", "--no-deps", *ops.WRITERS,
                 images=self.new_images, timeout=240)
         frontend = Path(record["steps"]["prepare"]["frontend"])
@@ -672,13 +787,19 @@ class MetalCutover(ops.ProductionCutover):
 
     def select_recovery(self, record):
         require(record["steps"]["verify_serving"]["runtime_ready"] is True)
+        self.check_selected_posture(record)
         config = ops.read_record(ops.BACKUP_CONFIG)
         old = str(self.original_ops / "MANIFEST.json")
         new = str(self.ops / "MANIFEST.json")
+        original_bytes = bytes.fromhex(record["fence_intent"]["original_routes"][str(ops.BINDINGS)])
+        require(ops.decode(original_bytes) == record["steps"]["prepare"]["original_binding"])
+        original = {"release": self.request["previous_release"],
+                    "sha256": hashlib.sha256(original_bytes).hexdigest()}
+        require(predecessor_configuration(self.restore.backup_module(), self.backup.load_config([]),
+                                          before=old, after=new, release=self.source, original_binding=original)
+                == record["steps"]["prepare"]["original_config_sha256"])
         if config["release"] == self.request["previous_release"]:
             require(config["recovery_files"].count(old) == 1)
-            require(self.backup.config_digest(self.backup.load_config([])) ==
-                    record["steps"]["prepare"]["original_config_sha256"])
             config["recovery_files"] = [new if path == old else path for path in config["recovery_files"]]
             config["release"] = self.source
             self.backup.atomic(ops.BACKUP_CONFIG, config)
@@ -708,6 +829,18 @@ class MetalCutover(ops.ProductionCutover):
         require(not self.candidate("ps", "-a", "-q"))
         old_binding = record["steps"]["prepare"]["original_binding"]
         module = ops.load_module("metal_frozen_bindings", self.original_ops / "deploy/datastore-bindings.py")
+        if record.get("serving_candidate_intent") is True:
+            self.writers_stopped()
+            mounts = self.mounted_datastores(record)
+            for name, (service, _) in ops.DATASTORES.items():
+                if name in mounts and mounts[name][0] == self.binding["volumes"][name]["candidate"]["name"]:
+                    self.dc(self.ops, "stop", service)
+            self.select_binding(record, old_binding)
+            original = record["fence_intent"]["original_routes"]
+            for path, value in ((ops.BINDINGS, old_binding), (ops.VOLUME_OVERLAY, module.overlay_value(old_binding))):
+                contents = bytes.fromhex(original[str(path)])
+                require(ops.decode(contents) == value)
+                restore_private_bytes(path, contents)
         require(module.read_bindings() == old_binding)
         require(ops.read_record(ops.VOLUME_OVERLAY) == module.overlay_value(old_binding))
         require(self.backup.config_digest(self.backup.load_config([])) == record["steps"]["prepare"]["original_config_sha256"])
@@ -716,15 +849,16 @@ class MetalCutover(ops.ProductionCutover):
         if "cold_originals" in record and not record.get("recovery_start_intent"):
             for name, pair in ops.selected_paths(self.request, volumes).items():
                 require(ops.filesystem_evidence(pair[0]) == record["cold_originals"][name])
-        require(all(name == old_binding["volumes"][logical]["candidate"]["name"]
-                    for logical, (name, _, _) in mounts.items()))
+        if record.get("serving_candidate_intent") is not True:
+            require(all(name == old_binding["volumes"][logical]["candidate"]["name"]
+                        for logical, (name, _, _) in mounts.items()))
         record["recovery_start_intent"] = True
         self.save(record)
         self.dc(self.original_ops, "up", "-d", "--wait", "--no-build", "postgres", "redis")
         module.check_running(old_binding)
         verified = record["steps"].get("verify_original")
         if verified is not None and not record.get("original_writers_reopen_pending"):
-            require(ops.hash_json(self.canonical_original(self.original_ops)) == verified["canonical_sha256"])
+            require(ops.hash_json(self.canonical_original(self.original_ops, bounded=False)) == verified["canonical_sha256"])
         record["original_writers_reopen_pending"] = True
         self.save(record)
         self.dc(self.original_ops, "up", "-d", "--wait", "--no-build", "--no-deps", *ops.WRITERS,
@@ -980,15 +1114,29 @@ ROLLBACK;"""
     require((ops.money_value(account["cash"]), current, account["trade_count"]) == position_state(value["after"]))
 
 
-def later_collection(value, report):
+def later_collection(value, lock):
     require(value.keys() == {"utc_day", "slot", "review_revision", "finished_at", "results"})
     day, slot = value["utc_day"], value["slot"]
-    matches = [row for row in report["metals"]["collection"]["slots"]
-               if row["utc_day"] == day and row["slot"] == slot and row["state"] == "complete"]
-    require(len(matches) == 1 and all(matches[0][key] == item for key, item in value.items()))
+    require(date.fromisoformat(day).isoformat() == day and type(slot) is int and slot in (1, 2))
+    require(type(value["review_revision"]) is int and value["review_revision"] > 0)
     require(value["results"].keys() == SYMBOLS and "advanced" in value["results"].values())
     finished = utc(value["finished_at"])
     require(finished.date().isoformat() == day)
+    query = """BEGIN READ ONLY;
+SET LOCAL statement_timeout = '10s';
+SET LOCAL TIME ZONE 'UTC';
+SELECT json_build_object('review_revision', review_revision, 'finished_at', finished_at, 'results', results)
+FROM public.metal_collection_slots
+WHERE utc_day = :'collection_day'::date AND slot = :'collection_slot'::smallint AND state = 'complete';
+ROLLBACK;"""
+    postgres = ops.inspect_service("postgres")["Id"]
+    row, = [ops.decode(line) for line in ops.command(
+        [ops.DOCKER, "exec", "-i", postgres, "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
+         "-v", f"collection_day={day}", "-v", f"collection_slot={slot}", "-U", "birja", "-d", "birja"],
+        data=query.encode(), lock=lock,
+    ).splitlines()]
+    require(row["review_revision"] == value["review_revision"] and row["results"] == value["results"]
+            and utc(row["finished_at"]) == finished)
     return finished
 
 
@@ -1010,7 +1158,7 @@ def verify_serving(file, stage):
         require(first.timestamp() >= record["steps"]["start_writers"]["started_epoch"] and last <= now())
         reconcile_database(value, trades, lock)
         if stage == "complete":
-            later = later_collection(value["later_collection"], report)
+            later = later_collection(value["later_collection"], lock)
             require(later.date() > last.date() and later <= now())
             snapshot = value["snapshot_id"]
             require(ops.hex_id(snapshot))

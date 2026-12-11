@@ -13,6 +13,8 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -172,6 +174,165 @@ class AdmissionContracts(unittest.TestCase):
         self.assertEqual(stage.claim_slot(report, NOW.replace(hour=3, minute=54, second=59)), ("2026-12-08", 1))
         with self.assertRaises(ValueError):
             stage.claim_slot(report, NOW.replace(hour=3, minute=55))
+
+
+class ControllerContracts(unittest.TestCase):
+    def test_selected_route_rolls_back_before_intent_and_preserves_writes_after_intent(self):
+        for scenario in ("complete", "refused", "interrupted"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as temporary:
+                self.rehearse(Path(temporary), scenario)
+
+    def rehearse(self, root, scenario):
+        stage = load_stage()
+        ops = stage.ops
+        driver = stage.MetalCutover.__new__(stage.MetalCutover)
+        driver.request = request()
+        driver.source = SOURCE
+        driver.runtime = "sha256:" + "1" * 64
+        driver.original_recovery = root / ("b" * 64)
+        driver.original_ops = root / "prior-ops"
+        driver.ops = root / "next-ops"
+        successor = root / driver.request["archive_sha256"]
+        driver.archive = root / "recovery.tar.gz"
+        driver.binding = {"format": 1, "project": "birja-prod", "volumes": driver.request["volumes"]}
+        original = copy.deepcopy(driver.binding)
+        for volumes in original["volumes"].values():
+            volumes["candidate"], volumes["original"] = volumes["original"], volumes["candidate"]
+        bindings, overlay, config_path = (root / name for name in ("bindings", "overlay", "backup"))
+        raw_binding = (json.dumps(original, indent=2) + "\n").encode()
+        bindings.write_bytes(raw_binding)
+        overlay.write_bytes(ops.encode(original))
+        old_manifest, new_manifest = (path / "MANIFEST.json" for path in (driver.original_ops, driver.ops))
+        for manifest in (old_manifest, new_manifest):
+            manifest.parent.mkdir()
+            manifest.write_bytes(ops.encode({"ops": manifest.parent.name}))
+        material = root / "stable"
+        material.write_bytes(b"fixture recovery input")
+        previous_config = {"release": driver.request["previous_release"], "quota": {},
+                           "recovery_files": list(map(str, (bindings, old_manifest, material)))}
+        config_path.write_bytes(ops.encode(previous_config))
+        config = lambda: ops.decode(config_path.read_bytes())
+        with patch.object(ops, "protected", side_effect=lambda path, **_: path):
+            current_backup = ops.load_module("fixture_metals_backup", ROOT / "deploy/backup-snapshot.py")
+        volume_module = SimpleNamespace(
+            read_bindings=lambda: ops.decode(bindings.read_bytes()),
+            overlay_value=lambda binding: binding,
+            check_running=Mock(), inspect_volumes=lambda _: {},
+        )
+        current = {"ops": driver.original_ops, "recovery": driver.original_recovery}
+        writers = {"opened": False}
+        active = []
+        record = {"writes_may_have_started": False, "steps": {}}
+        driver.lock = SimpleNamespace(fileno=lambda: 9)
+
+        def dc(release, *argv, **options):
+            if argv[0] == "up" and set(ops.WRITERS) <= set(argv):
+                active.append((release, driver.resume_marker, volume_module.read_bindings()))
+                writers["opened"] = True
+                if scenario == "interrupted" and len(active) == 1:
+                    raise ValueError("owned signal after writer launch")
+            return b""
+
+        def activate(*_, **kwargs):
+            self.assertTrue(writers["opened"])
+            self.assertEqual(config()["release"], driver.source)
+            self.assertEqual(config()["recovery_files"], list(map(str, (bindings, new_manifest, material))))
+            self.assertEqual(kwargs["transition"]["backup_config_sha256"], current_backup.config_digest(config()))
+            current["recovery"] = successor
+            return successor
+
+        def fenced(_):
+            record["fence_intent"] = {"original_routes": {str(path): path.read_bytes().hex()
+                                                          for path in (bindings, overlay)}}
+            return {}
+
+        def save(value):
+            if value["writes_may_have_started"]:
+                self.assertEqual(value["opening_intent"], ops.hash_json(value["writer_admission"]))
+            driver.resume_marker = value["writes_may_have_started"]
+
+        driver.save = save
+        driver.assert_lock = lambda: None
+        driver.remaining = lambda: 60
+        driver.candidate = lambda *_, **__: b""
+        driver.assert_candidate = lambda: None
+        driver.writers_stopped = lambda: self.assertFalse(writers["opened"])
+        driver.dc = dc
+        driver.mounted_datastores = lambda _: {}
+        driver.check_selected_posture = lambda _: self.assertEqual(volume_module.read_bindings(), driver.binding)
+        driver.new_images = driver.old_images = root / "images"
+        driver.restore_context = lambda _: None
+        driver.switch_source = lambda _: None
+        driver.activate_ops = lambda target: current.update(ops=target)
+        driver.shell_control = lambda *_, **__: b""
+        driver.backup = SimpleNamespace(load_config=lambda _: config(), config_digest=current_backup.config_digest,
+                                        atomic=lambda path, value: path.write_bytes(ops.encode(value)))
+        driver.restore = SimpleNamespace(backup_module=lambda: current_backup, activate_staged=activate)
+        good = stage_report()
+        driver.scheduler_status = lambda *, candidate=True: (
+            good if candidate or scenario != "refused" else good | {"ready": False}
+        )
+        driver.fence = fenced
+        driver.copy_original = driver.migrate = lambda _: {}
+        canonical = {"checked": "original ledger"}
+        (root / "frontend").mkdir()
+        driver.verify_original = lambda _: {"canonical_sha256": ops.hash_json(canonical)}
+        driver.canonical_original = lambda *_, **__: canonical
+        driver.verify_serving = lambda _: {"runtime_ready": True}
+        driver.admit = lambda _: stage.admission(good, driver.request, NOW)
+
+        def module(name, _):
+            if name == "metal_successor_backup":
+                return SimpleNamespace(recovery_binding=lambda *_, **__: {"bundle_sha256": successor.name},
+                                       load_config=lambda _: config())
+            return volume_module
+
+        with (patch.object(ops, "BINDINGS", bindings), patch.object(ops, "VOLUME_OVERLAY", overlay),
+              patch.object(ops, "BACKUP_CONFIG", config_path), patch.object(stage, "now", return_value=NOW),
+              patch.object(ops, "protected", side_effect=lambda path, **_: path),
+              patch.object(ops, "load_module", side_effect=module),
+              patch.object(ops, "read_record", side_effect=lambda path: ops.decode(path.read_bytes())),
+              patch.object(ops, "filesystem_evidence", return_value={"files": 1}),
+              patch.object(ops, "current_release", side_effect=lambda path: current[path.name]),
+              patch.object(ops, "container_ids", return_value=[]),
+              patch.object(stage, "predecessor"), patch.object(current_backup, "private_file", side_effect=Path)):
+            driver.prepare = lambda _: {"original_binding": original,
+                                        "original_config_sha256": current_backup.config_digest(config()),
+                                        "frontend": str(root / "frontend"),
+                                        "frontend_sha256": ops.hash_json({"files": 1})}
+            if scenario != "complete":
+                with self.assertRaises(ValueError):
+                    ops.supervise(driver, record)
+            else:
+                ops.supervise(driver, record)
+            if scenario == "refused":
+                self.assertEqual(bindings.read_bytes(), raw_binding)
+                self.assertEqual(config(), previous_config)
+                self.assertEqual(active, [(driver.original_ops, False, original)])
+                self.assertFalse(record["writes_may_have_started"])
+                self.assertEqual(current["recovery"], driver.original_recovery)
+                return
+            if scenario == "interrupted":
+                self.assertEqual(current["recovery"], driver.original_recovery)
+                with patch.object(stage, "now", return_value=NOW + timedelta(days=3)):
+                    ops.supervise(driver, record)
+            self.assertTrue(all(entry == (driver.ops, True, driver.binding) for entry in active))
+            self.assertEqual(current["recovery"], successor)
+            self.assertEqual(record["steps"]["select_recovery"]["archive_sha256"], successor.name)
+            material.write_bytes(b"changed input")
+            with self.assertRaises(ValueError):
+                driver.select_recovery(record)
+
+    def test_maintenance_deadline_stops_the_owned_child(self):
+        stage = load_stage()
+        driver = stage.MetalCutover.__new__(stage.MetalCutover)
+        driver.assert_lock = lambda: None
+        driver.remaining = lambda: 0.05
+        with tempfile.TemporaryFile() as lock:
+            driver.lock = lock
+            with self.assertRaises(subprocess.TimeoutExpired):
+                driver.maintenance_command([sys.executable, "-c", "from time import sleep; sleep(3)"],
+                                           env={"PATH": os.defpath}, timeout=120)
 
 
 def sample_fills():

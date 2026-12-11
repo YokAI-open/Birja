@@ -2011,7 +2011,7 @@ def file_sha(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def config_digest(c):
+def config_fingerprint(c):
     stable = {k: v for k, v in c.items() if not k.startswith("_") and k != "quota"}
     stable["quota_policy"] = {
         k: c["quota"].get(k)
@@ -2032,7 +2032,11 @@ def config_digest(c):
             stable[k] = {"path": c[k], "sha256": file_sha(private_file(c[k]))}
     if "source_compose" in c:
         stable["source_compose_sha256"] = file_sha(c["source_compose"])
-    return sha_bytes(json.dumps(stable, sort_keys=True).encode())
+    return stable
+
+
+def config_digest(c):
+    return sha_bytes(json.dumps(config_fingerprint(c), sort_keys=True).encode())
 
 
 def recovery_binding(c, *, revision=None):
