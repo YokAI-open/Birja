@@ -7,6 +7,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
+BACKUP = runpy.run_path(str(ROOT / "deploy/backup-snapshot.py"))
 TOOLS = runpy.run_path(str(ROOT / "deploy/verify-restore.py"))
 SOURCES = runpy.run_path(str(ROOT / "deploy/tests/portfolio-sources.py"))
 
@@ -40,6 +41,40 @@ class MetalProfileContract(unittest.TestCase):
                 TOOLS["successor_postgres"]({
                     **inventory, "portfolio_payload": {"version": 11, "revision": revision},
                 })
+
+
+class MetalSnapshotContract(unittest.TestCase):
+    def test_collection_and_typed_daily_rows_have_total_order(self):
+        manifest = BACKUP["manifest_sql"]("0033")
+        for table in (
+            "metal_source_reviews", "metal_observations", "metal_collection_slots",
+            "metal_fill_facts", "portfolio_daily_metal_values",
+        ):
+            self.assertIn(f"('{table}')", manifest)
+            self.assertIn(f"FROM {table}", manifest)
+            self.assertIn(table, BACKUP["contract_columns"]("0033"))
+            self.assertNotIn(table, BACKUP["contract_columns"]("0031"))
+        self.assertIn('ORDER BY row_key,body COLLATE "C"', manifest)
+        self.assertIn("valuation_review_revision::text", manifest)
+        self.assertIn("to_char(reserved_at,", manifest)
+        self.assertIn("to_char(price_date,", manifest)
+        self.assertEqual(
+            set(BACKUP["identity_tables"]("0033")) - set(BACKUP["identity_tables"]("0031")),
+            {"metal_observations"},
+        )
+        with self.assertRaises(ValueError):
+            BACKUP["manifest_sql"]("0032")
+
+    def test_clone_projection_requires_metal_integrity_and_exact_evidence(self):
+        expected = dict.fromkeys((
+            "tables", "identity_state", "financial", "schema", "portfolio_state",
+            "management_state", "closure_state", "stock_invalid", "catalog_active_generation",
+            "catalog_finance_invalid", "daily_value_state", "dividend_launch_policy", "bond_invalid",
+        ))
+        expected.update(revision="0033", metal_invalid=0)
+        TOOLS["closure_evidence_matches"](expected, expected)
+        with self.assertRaises(ValueError):
+            TOOLS["closure_evidence_matches"]({**expected, "metal_invalid": 1}, expected)
 
 
 if __name__ == "__main__":
