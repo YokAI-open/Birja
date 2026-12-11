@@ -289,6 +289,7 @@ async def test_mixed_history_openapi_has_no_owner_parameter(running_app):
         "bond_trade",
         "coupon",
         "principal",
+        "metal_trade",
     }
 
 

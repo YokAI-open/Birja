@@ -81,6 +81,43 @@ def test_allocation_denominator_includes_cash():
     assert p.holdings[0].allocation_percent == D("10.00")
 
 
+def test_metal_values_share_the_exact_portfolio_denominator():
+    metals = [
+        replace(position("0.001", basis, mid, symbol), asset_class="metal")
+        for symbol, basis, mid in (
+            ("XAU", "3.83", "3900.005"),
+            ("XAG", "0.05", "51.25"),
+            ("XPT", "1.39", "1450.005"),
+        )
+    ]
+    priced = calculate_portfolio(D("9994.73"), D("10000"), metals)
+    assert (priced.total_value, priced.total_pl) == (D("10000.13"), D("0.13"))
+    assert priced.class_values.metals == D("5.40")
+    assert priced.class_allocation_percent.metals == D("0.05")
+    assert [(p.symbol, p.unrealized_pl, p.unrealized_pl_percent) for p in priced.holdings] == [
+        ("XAG", D("0.00"), D("2.50")),
+        ("XAU", D("0.07"), D("1.83")),
+        ("XPT", D("0.06"), D("4.32")),
+    ]
+    incomplete = calculate_portfolio(
+        D("9994.73"), D("10000"), [metals[0], replace(metals[1], mid=None, as_of=None), metals[2]]
+    )
+    assert incomplete.known_value == D("10000.08") and incomplete.unvalued_holding_count == 1
+    assert incomplete.total_pl is incomplete.total_value is incomplete.class_values.metals is None
+    assert incomplete.class_allocation_percent.metals is None
+    assert incomplete.holdings[0].cost_basis == D("0.05")
+    assert incomplete.holdings[1].unrealized_pl == D("0.07")
+
+
+def test_metal_half_even_tie_and_same_symbol_in_another_class():
+    metal = replace(position("0.001", "0.01", "125", "XAU"), asset_class="metal", coin_id="2")
+    crypto = replace(position("1", "1", "1.001", "XAU"), coin_id="1")
+    p = calculate_portfolio(D("0"), D("1.01"), [metal, crypto])
+    assert p.total_value == D("1.13")
+    assert p.class_values.metals == D("0.12") and p.class_values.crypto == D("1.00")
+    assert [holding.coin_id for holding in p.holdings] == ["1", "2"]
+
+
 def test_full_bond_precision_survives_multiplication_and_portfolio_rounding():
     mid = "0.9900025" + "0" * 56 + "1"
     for price, expected in (("0.9900025", D("1980.00")), (mid, D("1980.01"))):

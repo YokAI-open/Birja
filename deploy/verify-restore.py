@@ -176,13 +176,38 @@ PORTFOLIO_PAYLOAD_V10 = PORTFOLIO_PAYLOAD_V9 + [
     'deploy/bond-release-stage.py',
     'deploy/tests/bond-release-fixture.py',
 ]
-CLOSURE_REVISIONS = ('0023', '0024', '0025', '0026', '0027', '0028', '0029', '0031')
-CATALOG_REVISIONS = ('0025', '0026', '0027', '0028', '0029', '0031')
-CATALOG_FINANCE_REVISIONS = ('0026', '0027', '0028', '0029', '0031')
-DAILY_REVISIONS = ('0028', '0029', '0031')
-LAUNCH_REVISIONS = ('0029', '0031')
+PORTFOLIO_PAYLOAD_V11 = PORTFOLIO_PAYLOAD_V10 + [
+    'backend/alembic/sql/0032_metal_trading.sql',
+    'backend/alembic/sql/0033_portfolio_daily_metal_values.sql',
+    'backend/alembic/versions/0032_metal_trading.py',
+    'backend/alembic/versions/0033_portfolio_daily_metal_values.py',
+    'backend/app/db/metal_bootstrap.py',
+    'backend/app/models/metal.py',
+    'backend/app/services/metal_daily.py',
+    'backend/app/services/metal_markets.py',
+    'backend/app/services/metal_qualification.py',
+    'backend/app/services/metal_trade_math.py',
+    'backend/app/services/metal_trading.py',
+    'backend/app/services/metal_valuation.py',
+    'backend/app/tasks/metal_readiness.py',
+    'backend/app/tasks/metal_scheduler.py',
+    'docker-compose.prod.yml',
+    'deploy/deploy-entrypoint.sh',
+    'deploy/deploy.sh',
+    'deploy/metal-release-stage.py',
+]
+CLOSURE_REVISIONS = ('0023', '0024', '0025', '0026', '0027', '0028', '0029', '0031', '0033')
+CATALOG_REVISIONS = ('0025', '0026', '0027', '0028', '0029', '0031', '0033')
+CATALOG_FINANCE_REVISIONS = ('0026', '0027', '0028', '0029', '0031', '0033')
+DAILY_REVISIONS = ('0028', '0029', '0031', '0033')
+LAUNCH_REVISIONS = ('0029', '0031', '0033')
 BOND_RECOVERY_PROFILE = 'deploy-recovery-v11'
-RECOVERY_PROFILES = tuple('deploy-recovery-v' + str(number) for number in range(2, 12))
+METAL_RECOVERY_PROFILE = 'deploy-recovery-v12'
+STAGED_PROFILES = {
+    BOND_RECOVERY_PROFILE: (10, '0031', 'deploy-recovery-v10', 9, '0029'),
+    METAL_RECOVERY_PROFILE: (11, '0033', BOND_RECOVERY_PROFILE, 10, '0031'),
+}
+RECOVERY_PROFILES = tuple('deploy-recovery-v' + str(number) for number in range(2, 13))
 CLOSURE_SOURCE_SHA256 = {
     'backend/app/db/portfolio_bootstrap.py': '15d84249e11bad99c8e259c54680fdc5303e6771c63b501c71f79601ab0bc071',
     'backend/app/db/portfolio_migrate.py': 'bfc2990eca9e70993b228b7ca52ab7c47fb17610719944779ad97b94dd57cd17',
@@ -215,7 +240,7 @@ REPORTED_HALT_SOURCE_SHA256 = {
 
 def closure_source(root=None, *, revision='0023', allow_successor=True):
     """Authenticate successor code before importing authority helpers."""
-    contract = recovery_contract(revision if root is None and revision == '0029' else None)
+    contract = recovery_contract(revision if root is None else None)
     contract.require_closure_source(root, revision=revision, allow_successor=allow_successor)
 
 
@@ -231,11 +256,12 @@ def management_source(root=None):
 def portfolio_payload_files(inventory):
     payload = inventory['portfolio_payload']
     version = payload.get('version')
-    require(type(version) is int and version in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10))
+    require(type(version) is int and version in range(1, 12))
     return {1: PORTFOLIO_PAYLOAD_V1, 2: PORTFOLIO_PAYLOAD_V2,
             3: PORTFOLIO_PAYLOAD_V3, 4: PORTFOLIO_PAYLOAD_V4, 5: PORTFOLIO_PAYLOAD_V5,
             6: PORTFOLIO_PAYLOAD_V6, 7: PORTFOLIO_PAYLOAD_V7, 8: PORTFOLIO_PAYLOAD_V8,
-            9: PORTFOLIO_PAYLOAD_V9, 10: PORTFOLIO_PAYLOAD_V10}[version]
+            9: PORTFOLIO_PAYLOAD_V9, 10: PORTFOLIO_PAYLOAD_V10,
+            11: PORTFOLIO_PAYLOAD_V11}[version]
 
 
 def require(value):
@@ -584,9 +610,10 @@ def registry_manifests():
 def successor_postgres(inventory):
     profile = inventory.get("recovery_profile")
     payload = inventory.get("portfolio_payload", {})
-    if profile == BOND_RECOVERY_PROFILE or payload.get("version") == 10:
-        require(profile == BOND_RECOVERY_PROFILE and payload.get("version") == 10)
-        require(payload.get("revision") == "0031")
+    if profile in STAGED_PROFILES or payload.get("version") in (10, 11):
+        require(profile in STAGED_PROFILES)
+        version, revision, *_ = STAGED_PROFILES[profile]
+        require((payload.get("version"), payload.get("revision")) == (version, revision))
         require(inventory.get("postgres_profile") == SUCCESSOR_POSTGRES_PROFILE)
         return True
     if "postgres_profile" not in inventory:
@@ -595,6 +622,41 @@ def successor_postgres(inventory):
     require(profile == "deploy-recovery-v10")
     require(payload.get("version") == 9)
     return True
+
+
+def require_metal_source_binding(inventory):
+    source = inventory['source_binding']
+    require(set(source) == {'commit', 'app_tree', 'alembic_tree', 'compose_sha256'})
+    require(all(re.fullmatch(r"[a-f0-9]{40}", source[key])
+                for key in ('commit', 'app_tree', 'alembic_tree')))
+    require(re.fullmatch(r"[a-f0-9]{64}", source['compose_sha256']))
+    require(source['commit'] == inventory.get('tested_source'))
+    return source
+
+
+def verified_metal_checkout(root, paths):
+    """Bind the staged recovery payload and sealed runtime trees to Git."""
+    root = Path(root).resolve(strict=True)
+
+    def git(*args):
+        return call(["/usr/bin/git", "-c", "safe.directory=" + str(root),
+                     "-C", str(root), *args])
+
+    commit = git("rev-parse", "--verify", "HEAD").decode("ascii").strip()
+    require(re.fullmatch(r"[a-f0-9]{40}", commit))
+    require(not git("status", "--porcelain", "--untracked-files=all", "--",
+                    "backend/app", "backend/alembic", *paths))
+    for name in paths:
+        path = root / name
+        require(path.is_file() and not path.is_symlink() and path.resolve() == path)
+        require(path.read_bytes() == git("show", commit + ":" + name))
+    source = {
+        'commit': commit,
+        'app_tree': git("rev-parse", commit + ":backend/app").decode("ascii").strip(),
+        'alembic_tree': git("rev-parse", commit + ":backend/alembic").decode("ascii").strip(),
+        'compose_sha256': digest(root / "docker-compose.prod.yml"),
+    }
+    return require_metal_source_binding({'source_binding': source, 'tested_source': commit})
 
 
 def bundle_verify(archive, sha, required_profile=None):
@@ -612,10 +674,14 @@ def bundle_verify(archive, sha, required_profile=None):
         if "tested_source" in inventory:
             source = inventory["tested_source"]
             require(
-                version == 10 and isinstance(source, str)
+                version in (10, 11) and isinstance(source, str)
                 and re.fullmatch(r"[0-9a-f]{40}", source) is not None
             )
-        if version in (3, 4, 5, 6, 7, 8, 9, 10):
+        if version == 11:
+            require_metal_source_binding(inventory)
+        else:
+            require('source_binding' not in inventory)
+        if version in (3, 4, 5, 6, 7, 8, 9, 10, 11):
             require({'schema_contract', 'retained_source_payloads'} <= inventory.keys())
             require(inventory['recovery_profile'] == 'deploy-recovery-v' + str(version + 1))
             require(inventory['retained_source_payloads'] == retained_closure_sources(version))
@@ -653,7 +719,7 @@ def bundle_verify(archive, sha, required_profile=None):
             retained = dict(RETAINED_SOURCE_PAYLOADS)
             if inventory.get('portfolio_payload', {}).get('version') == 2:
                 retained['sources/portfolio0017.tar'] = '361a0fafbb6f1645d7beb9caeadb8bd46c85abc739d957dce7fc439b64eba248'
-            elif version in (3, 4, 5, 6, 7, 8, 9, 10):
+            elif version in (3, 4, 5, 6, 7, 8, 9, 10, 11):
                 retained = retained_closure_sources(version)
             require(inventory["retained_source_payloads"] == retained)
             allowed.update(retained)
@@ -723,6 +789,7 @@ def bundle_verify(archive, sha, required_profile=None):
             require((required_profile == 'deploy-recovery-v9') == (version == 8))
             require((required_profile == 'deploy-recovery-v10') == (version == 9))
             require((required_profile == BOND_RECOVERY_PROFILE) == (version == 10))
+            require((required_profile == METAL_RECOVERY_PROFILE) == (version == 11))
     runtime()
     return inventory
 
@@ -747,6 +814,12 @@ RETAINED_CLOSURE_SOURCE_PAYLOADS = {
 
 
 def retained_closure_sources(version):
+    if version == 11:
+        return {
+            **retained_closure_sources(10),
+            'sources/portfolio0031.tar': 'fbcbdf8e53aa51917c874b46323308aac0467867513ced60ff11c1a80e5c7924',
+            'sources/portfolio0032.tar': 'd848043d379d51eab0e3ebfbe5072e5e8fb0a001d91f742437f30e02ac89dae9',
+        }
     if version == 10:
         return {**retained_closure_sources(9),
                 'sources/portfolio0029.tar': '840cbc2837ca25eb225205569da3e940f9c90e083bd1c5104324ad34c67569c4'}
@@ -763,7 +836,7 @@ def verify_contract_inventory(inventory, expected):
     if "schema_contract" in inventory:
         revisions = inventory["schema_contract"].get("revisions")
         version = inventory.get('portfolio_payload', {}).get('version')
-        if version in (3, 4, 5, 6, 7, 8, 9, 10):
+        if version in (3, 4, 5, 6, 7, 8, 9, 10, 11):
             exact_revisions = ['0007','0008','0009','0010','0011','0012','0013','0014','0017','0020']
             exact_revisions.extend(CLOSURE_REVISIONS[:version - 2])
             require(inventory['schema_contract'] == {
@@ -827,6 +900,12 @@ def verify_portfolio_inventory(inventory, expected):
             payload['revision'] = '0031'
             profiles = recovery_contract().BOND_SOURCE_PROFILES
             require(any(all(expected[name] == value for name, value in pins.items()) for pins in profiles))
+        elif payload['version'] == 11:
+            payload['revision'] = '0033'
+            pins = recovery_contract().METAL_SOURCE_SHA256
+            require(all(expected[name] == value for name, value in pins.items()))
+            source = require_metal_source_binding(inventory)
+            require(source['compose_sha256'] == expected['docker-compose.prod.yml'])
         require(inventory['portfolio_payload'] == payload)
 
 
@@ -1061,30 +1140,31 @@ def _extract_verified_release(archive, sha, root, inventory, *, staged=False):
     return release
 
 
-def bundle_stage(archive, sha, synthetic_root=None):
-    """Verify and stage a v11 release without changing the active path."""
+def bundle_stage(archive, sha, synthetic_root=None, *, required_profile=BOND_RECOVERY_PROFILE):
+    """Verify and stage an explicit successor without changing the active path."""
+    require(required_profile in STAGED_PROFILES)
     root = recovery_root(synthetic_root)
-    inventory = bundle_verify(archive, sha, BOND_RECOVERY_PROFILE)
-    require(inventory.get("recovery_profile") == BOND_RECOVERY_PROFILE)
+    inventory = bundle_verify(archive, sha, required_profile)
     return _extract_verified_release(archive, sha, root, inventory, staged=True)
 
 
 def activate_staged(archive, sha, *, previous_sha, source_root, transition,
-                    inherited_fd, synthetic_root=None):
+                    inherited_fd, synthetic_root=None, required_profile=BOND_RECOVERY_PROFILE):
     """Private activation for the supervisor that verified the serving target.
 
     The supervisor supplies actual selected volume identities and readiness
     from this maintenance operation. No activation command accepts operator
     input directly. Both backup workers and the supervisor use the same lock.
     """
+    require(required_profile in STAGED_PROFILES)
+    _, revision, previous_profile, previous_version, previous_revision = STAGED_PROFILES[required_profile]
     root = recovery_root(synthetic_root)
     producer = backup_module()
     require(type(inherited_fd) is str)
     lock = root.parent / 'operation.lock' if synthetic_root else Path('/var/lock/birja-deploy.lock')
     with producer.acquire_operation_lock(lock, inherited_fd):
         require(re.fullmatch(r"[a-f0-9]{64}", previous_sha) and previous_sha != sha)
-        inventory = bundle_verify(archive, sha, BOND_RECOVERY_PROFILE)
-        require(inventory.get("recovery_profile") == BOND_RECOVERY_PROFILE)
+        inventory = bundle_verify(archive, sha, required_profile)
         base = private(root / "var/lib/birja/recovery", True)
         releases = private(base / "releases", True)
         release = releases / sha
@@ -1096,15 +1176,21 @@ def activate_staged(archive, sha, *, previous_sha, source_root, transition,
         require(pointer.readlink() in (previous, release))
         private(previous, True)
         previous_inventory = json.loads(private(previous / "INVENTORY.json").read_text())
-        require(previous_inventory.get("recovery_profile") == "deploy-recovery-v10")
+        require(previous_inventory.get("recovery_profile") == previous_profile)
         payload = previous_inventory.get("portfolio_payload", {})
-        require((payload.get("version"), payload.get("revision")) == (9, "0029"))
+        require((payload.get("version"), payload.get("revision")) == (previous_version, previous_revision))
         require(set(transition) == {"source_release", "source_revision", "serving_ready",
                                     "writes_may_have_started", "volumes", "backup_config_sha256"})
-        require(transition["source_revision"] == "0031" and transition["serving_ready"] is True)
+        require(transition["source_revision"] == revision and transition["serving_ready"] is True)
         require(transition["writes_may_have_started"] is True)
         require(re.fullmatch(r"[a-f0-9]{40}", transition["source_release"]))
-        closure_source(Path(source_root).resolve(strict=True), revision="0031", allow_successor=False)
+        closure_source(Path(source_root).resolve(strict=True), revision=revision, allow_successor=False)
+        if required_profile == METAL_RECOVERY_PROFILE:
+            expected_source = require_metal_source_binding(inventory)
+            require(expected_source['commit'] == transition["source_release"])
+            paths = CORE + UNITS + PORTFOLIO_PAYLOAD_V11 + [SUCCESSOR_COMPOSE]
+            require(verified_metal_checkout(source_root, paths) == expected_source)
+            require(all(digest(Path(source_root) / name) == digest(release / name) for name in paths))
         bindings_path = private(root / "etc/birja/datastore-bindings.json")
         require(bindings_path.stat().st_size <= 8192)
         bindings = producer.strict_json(bindings_path.read_text())
@@ -1128,7 +1214,7 @@ def activate_staged(archive, sha, *, previous_sha, source_root, transition,
 def bundle_install(archive, sha, synthetic_root=None, required_profile=None):
     root = recovery_root(synthetic_root)
     inventory = bundle_verify(archive, sha, required_profile)
-    require(inventory.get("recovery_profile") != BOND_RECOVERY_PROFILE)
+    require(inventory.get("recovery_profile") not in STAGED_PROFILES)
     release = _extract_verified_release(archive, sha, root, inventory)
     base = release.parent.parent
     bindir = root / "usr/local/sbin"
@@ -1180,8 +1266,8 @@ def bundle(args):
             bundle_verify(a.archive, a.sha, a.require_profile)
             print("bundle_verified=true")
         elif a.mode == "stage":
-            require(a.require_profile == BOND_RECOVERY_PROFILE)
-            release = bundle_stage(a.archive, a.sha, a.synthetic_root)
+            require(a.require_profile in STAGED_PROFILES)
+            release = bundle_stage(a.archive, a.sha, a.synthetic_root, required_profile=a.require_profile)
             print(f"staged=true archive_sha256={release.name}")
         else:
             bundle_install(a.archive, a.sha, a.synthetic_root, a.require_profile)
@@ -1320,12 +1406,13 @@ _RETAINED_CONTRACTS = {}
 
 def recovery_contract(revision=None):
     """Retained authority is imported only from its complete fixed source."""
-    lane = {'0017': 'portfolio0017', '0020': 'portfolio0020', '0029': 'portfolio0029'}.get(revision)
+    lane = {'0017': 'portfolio0017', '0020': 'portfolio0020', '0029': 'portfolio0029',
+            '0031': 'portfolio0031'}.get(revision)
     if lane:
         archive = HERE.parent / ('sources/' + lane + '.tar')
         if archive.exists():
             require(archive.is_file() and not archive.is_symlink())
-            require(digest(archive) == retained_closure_sources(10)['sources/' + lane + '.tar'])
+            require(digest(archive) == retained_closure_sources(11)['sources/' + lane + '.tar'])
             if lane not in _RETAINED_CONTRACTS:
                 directory = tempfile.TemporaryDirectory(prefix='birja-retained-contract-')
                 with tarfile.open(archive, 'r:') as source:
@@ -1344,12 +1431,13 @@ def recovery_contract(revision=None):
                 module._retained_directory = directory
                 _RETAINED_CONTRACTS[lane] = module
             return _RETAINED_CONTRACTS[lane]
-    if revision == '0029':
-        # A v11 installation must carry the authenticated original authority.
-        # v10 and source-only historical fixtures still use their own program.
+    if revision in ('0029', '0031'):
+        # A successor installation must carry the applicable original authority.
         inventory = HERE.parent / 'INVENTORY.json'
         if inventory.is_file():
-            require(json.loads(private(inventory).read_text()).get('recovery_profile') != BOND_RECOVERY_PROFILE)
+            profile = json.loads(private(inventory).read_text()).get('recovery_profile')
+            require(profile != METAL_RECOVERY_PROFILE)
+            require(revision != '0029' or profile != BOND_RECOVERY_PROFILE)
     spec = importlib.util.spec_from_file_location("recovery_contract", HERE / "backup-snapshot.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -1694,8 +1782,10 @@ def closure_evidence_matches(actual, expected):
         require(actual['daily_value_state'] == expected['daily_value_state'])
     if revision in LAUNCH_REVISIONS:
         require(actual['dividend_launch_policy'] == expected['dividend_launch_policy'])
-    if revision == '0031':
+    if revision in ('0031', '0033'):
         require(actual['bond_invalid'] == expected['bond_invalid'])
+    if revision == '0033':
+        require(actual['metal_invalid'] == expected['metal_invalid'])
 
 
 def restore_closure_authority(dc, manifest):
@@ -1715,7 +1805,8 @@ def restore_closure_authority(dc, manifest):
     privilege_query = "SELECT coalesce(json_agg(v ORDER BY v::text),'[]'::json) FROM ("
     grants = json.loads(sql(dc, privilege_query + bootstrap.ACL_SQL.split('FROM (', 1)[1]))
     signatures = {r['signature'] for r in manifest['portfolio_authority']['functions']}
-    expected_functions = {'0026': 26, '0027': 26, '0028': 28, '0029': 31, '0031': 39}.get(revision, 21)
+    expected_functions = {'0026': 26, '0027': 26, '0028': 28, '0029': 31,
+                          '0031': 39, '0033': 44}.get(revision, 21)
     require(len(signatures) == expected_functions)
     require(all(row in [['routine', signature, 'PUBLIC', 'EXECUTE', False]
                         for signature in signatures] for row in grants))
@@ -1730,6 +1821,13 @@ def restore_closure_authority(dc, manifest):
     normalized['management_contract']['acl'] = contract.CLOSURE_EMPTY_ACL_SHA256
     contract.validate_manifest(normalized, quarantined=True)
     closure_evidence_matches(normalized, manifest)
+    if revision == '0033':
+        # Only the already authenticated clone may use the normalized empty
+        # pair. Normal runtime and migration admission remain unchanged.
+        active = f"('{bootstrap.ACL_0033_SHA256}','{bootstrap.DEFAULT_ACL_0023_SHA256}')"
+        empty = contract.CLOSURE_EMPTY_ACL_SHA256
+        require(preflight.count(active) == 1)
+        preflight = preflight.replace(active, f"{active},\n  ('{empty}','{empty}')", 1)
     defaults = ''.join('ALTER DEFAULT PRIVILEGES FOR ROLE birja_migrator' + scope +
                        ' REVOKE ALL ON ' + kind +
                        ' FROM PUBLIC,birja_app,birja_scheduler,birja_action_operator;\n'
@@ -1740,7 +1838,9 @@ def restore_closure_authority(dc, manifest):
     quarantined = canonical(dc)
     contract.validate_manifest(quarantined, quarantined=True)
     closure_evidence_matches(quarantined, manifest)
-    if revision == '0031':
+    if revision == '0033':
+        grants_sql = bootstrap.GRANTS_0033_SQL
+    elif revision == '0031':
         grants_sql = bootstrap.GRANTS_0031_SQL
     elif revision == '0029':
         grants_sql = bootstrap.GRANTS_0029_SQL
@@ -1935,6 +2035,10 @@ def restore(args):
                 manifest = json.loads((target / "manifest.json").read_text())
                 recovery_contract(manifest['revision']).validate_manifest(manifest)
                 require(digest(target / "database.dump") == manifest["archive_sha256"])
+                if manifest['revision'] == '0033':
+                    require(manifest["release"] == c["release"])
+                    require(manifest["source_binding"] == binding)
+                    require(manifest["recovery_sha256"] == digest(target / "recovery.tar"))
                 with restored(dc, (target / "database.dump").read_bytes(), manifest=manifest):
                     verify(dc, manifest, quarantined=manifest['revision'] not in CLOSURE_REVISIONS)
                 attempt.update(

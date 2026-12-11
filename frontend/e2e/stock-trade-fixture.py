@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import re
+import runpy
 import secrets
 import sys
 from contextlib import asynccontextmanager, suppress
@@ -666,7 +667,7 @@ async def enrolled_fixture_migrator(admin, *, revisions):
 @asynccontextmanager
 async def enrolled_catalog_migrator(admin):
     catalog_guard()
-    async with enrolled_fixture_migrator(admin, revisions=["0029", "0031"]) as migrator:
+    async with enrolled_fixture_migrator(admin, revisions=["0029", "0031", "0032", "0033"]) as migrator:
         yield migrator
 
 
@@ -736,9 +737,10 @@ async def prepare_bonds(*, reprice):
     }
     engine = create_async_engine(os.environ["DATABASE_URL"])
     try:
-        async with enrolled_fixture_migrator(engine, revisions=["0031"]) as owner, owner.begin() as db:
+        async with enrolled_fixture_migrator(engine, revisions=["0031", "0032", "0033"]) as owner, owner.begin() as db:
             identity = (await db.execute(text("SELECT session_user, current_user"))).one()
             assert tuple(identity) == ("birja_migrator", "birja_migrator")
+            revision = (await db.scalars(text("SELECT version_num FROM alembic_version"))).one()
             observed_at = await db.scalar(text("SELECT clock_timestamp()"))
             publications = []
             for issue in archive["issues"]:
@@ -781,7 +783,7 @@ async def prepare_bonds(*, reprice):
             runtime_session_user = await conn.scalar(text("SELECT session_user"))
         print(json.dumps({
             "publisher": identity[0], "browser_db_session_user": runtime_session_user,
-            "revision": "0031", "as_of": order_at.isoformat(),
+            "revision": revision, "as_of": order_at.isoformat(),
             "publications": publications,
         }))
     finally:
@@ -911,7 +913,7 @@ async def prepare_bond_settlement(selected, closing):
         trading = async_sessionmaker(admin)
         settings = Settings()
         results = {}
-        async with enrolled_fixture_migrator(admin, revisions=["0031"]) as operator:
+        async with enrolled_fixture_migrator(admin, revisions=["0031", "0032", "0033"]) as operator:
             for cohort, face in (("treasury", "100"), ("corporate", "2000")):
                 base = controlled_bond(cohort, clock, mature=cohort == "corporate", archive=BOND_INPUTS)
                 key = BOND_PAYMENT_ISSUES[cohort][0]
@@ -1632,10 +1634,22 @@ if __name__ == "__main__":
 
             register_bond_payment_issues()
             bond_markets.bond_clock = bond_clock
-        if os.environ.get("BIRJA_E2E_CATALOG") == "1":
-            uvicorn.run(catalog_app(), host="0.0.0.0", port=8000)
+        from app.main import create_app
+
+        app = catalog_app() if os.environ.get("BIRJA_E2E_CATALOG") == "1" else create_app()
+        if os.environ.get("BIRJA_E2E_METALS") == "1":
+            app = runpy.run_path("/e2e/metal-price-fixture.py")["capture_metal_requests"](app)
+        uvicorn.run(app, host="0.0.0.0", port=8000)
+    elif sys.argv[1].startswith("metal-"):
+        fixture = runpy.run_path("/e2e/metal-price-fixture.py")
+        if sys.argv[1] == "metal-prepare":
+            asyncio.run(fixture["prepare"](enrolled_fixture_migrator))
+        elif sys.argv[1] == "metal-clock":
+            fixture["set_clock"](sys.argv[2])
+        elif sys.argv[1] == "metal-facts":
+            asyncio.run(fixture["facts"](*sys.argv[2:]))
         else:
-            uvicorn.run("app.main:create_app", factory=True, host="0.0.0.0", port=8000)
+            raise ValueError("Invalid isolated metal fixture command")
     elif sys.argv[1] in {"bond-publish", "bond-reprice"}:
         asyncio.run(prepare_bonds(reprice=sys.argv[1] == "bond-reprice"))
     elif sys.argv[1] == "bond-clock":

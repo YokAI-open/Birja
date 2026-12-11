@@ -2,6 +2,7 @@
 """Verify and promote the reviewed 0031 release on the selected datastores."""
 
 import argparse
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_EVEN, localcontext
 import hashlib
@@ -565,17 +566,21 @@ def preflight(request):
             "ready": True}
 
 
-def supervise(driver, record):
+def supervise(driver, record, *, budget=None):
     """The same writer boundary controls production and the owned rehearsal."""
+    def stage(name):
+        return nullcontext() if budget is None else budget(name, record)
+
     def perform(name):
         driver.assert_lock()
         try:
-            record["steps"][name] = getattr(driver, name)(record)
+            with stage(name):
+                record["steps"][name] = getattr(driver, name)(record)
+                driver.assert_lock()
+                driver.save(record)
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             print(f"bond_cutover_step={name} refused=true diagnostics=redacted", file=sys.stderr)
             raise
-        driver.assert_lock()
-        driver.save(record)
 
     if record["writes_may_have_started"]:
         driver.assert_lock()
@@ -586,20 +591,22 @@ def supervise(driver, record):
             for name in ("prepare", "fence", "verify_original", "copy_original", "migrate", "admit"):
                 perform(name)
             driver.assert_lock()
-            record["writer_admission"] = driver.confirm_admission(record)
-            record["writes_may_have_started"] = True
-            driver.save(record)
+            with stage("confirm_admission"):
+                record["writer_admission"] = driver.confirm_admission(record)
+                record["writes_may_have_started"] = True
+                driver.save(record)
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             driver.assert_lock()
             if not record["writes_may_have_started"]:
-                driver.recover_original(record)
+                with stage("recover_original"):
+                    driver.recover_original(record)
             raise
 
     for name in ("start_writers", "verify_serving", "select_recovery"):
         perform(name)
 
 
-def filesystem_evidence(path):
+def filesystem_evidence(path, *, deadline=None):
     accumulator = hashlib.sha256()
     count = 0
 
@@ -610,18 +617,32 @@ def filesystem_evidence(path):
         dirs.sort()
         files.sort()
         for item in (Path(root), *(Path(root) / name for name in files)):
+            if deadline is not None:
+                deadline()
             info = item.lstat()
             is_file = stat.S_ISREG(info.st_mode)
             require(is_file or stat.S_ISDIR(info.st_mode))
+            sha = None
+            if is_file and deadline is not None:
+                file_hash = hashlib.sha256()
+                with item.open("rb") as stream:
+                    while chunk := stream.read(1024 * 1024):
+                        deadline()
+                        file_hash.update(chunk)
+                sha = file_hash.hexdigest()
+            elif is_file:
+                sha = digest(item)
             accumulator.update(encode([str(item.relative_to(path)), info.st_mode, info.st_uid,
-                                       info.st_gid, digest(item) if is_file else None]))
+                                       info.st_gid, sha]))
             count += is_file
         require(all(not (Path(root) / directory).is_symlink() for directory in dirs))
     require(count > 0)
     return {"files": count, "sha256": accumulator.hexdigest()}
 
 
-def cold_copy_pair(volumes, pinned_copy_image):
+def cold_copy_pair(volumes, pinned_copy_image, *, copy=None, evidence=None):
+    copy = command if copy is None else copy
+    evidence = filesystem_evidence if evidence is None else evidence
     require(set(volumes) == DATASTORES.keys() and pinned_copy_image.startswith("sha256:")
             and hex_id(pinned_copy_image[7:]))
     paths = [path for pair in volumes.values() for path in pair]
@@ -630,15 +651,15 @@ def cold_copy_pair(volumes, pinned_copy_image):
     require(all(not any(candidate.iterdir()) for _, candidate in volumes.values()))
     result = {}
     for logical, (original, candidate) in sorted(volumes.items()):
-        before = filesystem_evidence(original)
-        command([
+        before = evidence(original)
+        copy([
             DOCKER, "run", "--rm", "--pull", "never", "--network", "none", "--read-only",
             "--user", "0:0", "--security-opt", "no-new-privileges",
             "--mount", f"type=bind,source={original},target=/original,readonly",
             "--mount", f"type=bind,source={candidate},target=/candidate",
             "--entrypoint", "sh", pinned_copy_image, "-ec", "cp -a /original/. /candidate/",
         ], timeout=900)
-        require(before == filesystem_evidence(original) == filesystem_evidence(candidate))
+        require(before == evidence(original) == evidence(candidate))
         result[logical] = before
     return result
 

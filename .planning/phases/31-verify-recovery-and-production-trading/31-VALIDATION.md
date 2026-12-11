@@ -1,7 +1,7 @@
 ---
 phase: 31
 slug: verify-recovery-and-production-trading
-status: local-complete-ci-pending
+status: release-verified-production-pending
 nyquist_compliant: false
 wave_0_complete: true
 created: 2026-12-07
@@ -74,11 +74,11 @@ transition.
 | 31-06-01 Integrate 0031 into the existing recovery runner and child lanes | 4 | BOND-18, BOND-19 | `python3 deploy/tests/test-portfolio-validation-contracts.py`<br>`python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --dry-run && python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --preflight` | Passed locally |
 | 31-06-02 Keep all required release gates and verify the uploaded proof | 4 | BOND-18, BOND-19 | `python3 deploy/tests/test-ci-ops.py`<br>`python3 deploy/tests/test-bond-snapshot-contracts.py && python3 deploy/tests/test-bond-release-fixture-contracts.py`<br>`python3 deploy/tests/test-portfolio-validation-contracts.py && git diff --check` | Passed locally |
 | 31-06-03 Qualify and record the clean exact local candidate | 4 | BOND-18, BOND-19 | `python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor`<br>`python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --verify-successor-receipt "$(git rev-parse HEAD)"` | Passed locally |
-| 31-07-01 Confirm the exact publication and merge scope | 5 | BOND-19, BOND-20 | `python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --verify-successor-receipt "$BIRJA_TESTED_SOURCE"` | Pending |
-| 31-07-02 Require actual green checks before proving the main artifact | 5 | BOND-19, BOND-20 | `gh pr view "$BIRJA_RELEASE_PR" --json headRefOid,mergeCommit,state && gh pr checks "$BIRJA_RELEASE_PR" --required && gh run watch "$BIRJA_RELEASE_CI_RUN" --exit-status && gh run view "$BIRJA_RELEASE_CI_RUN" --json headSha,status,conclusion,jobs,workflowName,event`<br>`python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --verify-successor-receipt "$BIRJA_RELEASE_SHA"` | Pending |
-| 31-08-01 Confirm the authorized exact release and host operation | 6 | BOND-18, BOND-19, BOND-20 | `python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --verify-successor-receipt "$BIRJA_RELEASE_SHA"` | Pending |
-| 31-08-02 Qualify both real sources and measure the serving host before downtime | 6 | BOND-18, BOND-19, BOND-20 | `cd backend && uv run --offline --locked --no-sync python -m app.tasks.bond_qualification collect --review "$BIRJA_BOND_REVIEW" --output-dir "$BIRJA_BOND_COLLECTION"`<br>`python3 deploy/bond-release-stage.py --bond-preflight --tested-source "$BIRJA_RELEASE_SHA"`<br>`/usr/local/sbin/birja-backup-status` | Pending |
-| 31-08-03 Run one locked cutover and independently recover the new live state | 6 | BOND-18, BOND-19, BOND-20 | `bash deploy/deploy-entrypoint.sh --bond-cutover --approved-operation bond-0031-cutover --tested-source "$BIRJA_RELEASE_SHA"`<br>`python3 /var/lib/birja/ops/current/deploy/bond-release-stage.py --verify-maintenance-receipt "$BIRJA_BOND_MAINTENANCE_RECEIPT"`<br>`bash /var/lib/birja/ops/current/deploy/smoke-prod.sh && bash /var/lib/birja/ops/current/deploy/smoke-prod.sh --public && /usr/local/sbin/birja-deploy --bond-status`<br>`/usr/local/sbin/birja-backup && /usr/local/sbin/birja-backup-status`<br>`/usr/local/sbin/birja-restore-check --snapshot "$BIRJA_POSTROLLOUT_SNAPSHOT_ID" --approved-clone` | Pending |
+| 31-07-01 Confirm the exact publication and merge scope | 5 | BOND-19, BOND-20 | `python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --verify-successor-receipt "$BIRJA_TESTED_SOURCE"` | Passed |
+| 31-07-02 Require actual green checks before proving the main artifact | 5 | BOND-19, BOND-20 | `gh pr view "$BIRJA_RELEASE_PR" --json headRefOid,mergeCommit,state && gh pr checks "$BIRJA_RELEASE_PR" --required && gh run watch "$BIRJA_RELEASE_CI_RUN" --exit-status && gh run view "$BIRJA_RELEASE_CI_RUN" --json headSha,status,conclusion,jobs,workflowName,event`<br>`python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --verify-successor-receipt "$BIRJA_RELEASE_SHA"` | Passed |
+| 31-08-01 Confirm the authorized exact release and host operation | 6 | BOND-18, BOND-19, BOND-20 | `python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor --verify-successor-receipt "$BIRJA_RELEASE_SHA"` | Verified exact main and host scope |
+| 31-08-02 Qualify both real sources and measure the serving host before downtime | 6 | BOND-18, BOND-19, BOND-20 | `cd backend && uv run --offline --locked --no-sync python -m app.tasks.bond_qualification collect --review "$BIRJA_BOND_REVIEW" --output-dir "$BIRJA_BOND_COLLECTION"`<br>`python3 deploy/bond-release-stage.py --bond-preflight --tested-source "$BIRJA_RELEASE_SHA"`<br>`/usr/local/sbin/birja-backup-status` | Passed actual VDS preflight and source review |
+| 31-08-03 Run one locked cutover and independently recover the new live state | 6 | BOND-18, BOND-19, BOND-20 | `bash deploy/deploy-entrypoint.sh --bond-cutover --approved-operation bond-0031-cutover --tested-source "$BIRJA_RELEASE_SHA"`<br>`python3 /var/lib/birja/ops/current/deploy/bond-release-stage.py --verify-maintenance-receipt "$BIRJA_BOND_MAINTENANCE_RECEIPT"`<br>`bash /var/lib/birja/ops/current/deploy/smoke-prod.sh && bash /var/lib/birja/ops/current/deploy/smoke-prod.sh --public && /usr/local/sbin/birja-deploy --bond-status`<br>`/usr/local/sbin/birja-backup && /usr/local/sbin/birja-backup-status`<br>`/usr/local/sbin/birja-restore-check --snapshot "$BIRJA_POSTROLLOUT_SNAPSHOT_ID" --approved-clone` | Verified on production. Public 9/9. Origin 38/41 with [targeted checks and host attribution](31-PRODUCTION.md#smoke-results-and-follow-up). Exact encrypted restores passed. |
 | 31-09-01 Confirm any outstanding authority for the owned acceptance portfolio | 7 | BOND-18, BOND-19, BOND-20 | `/usr/local/sbin/birja-deploy --bond-status`<br>`gh run view "$BIRJA_RELEASE_CI_RUN" --json headSha,status,conclusion,jobs` | Pending |
 | 31-09-02 Execute and reconcile the four real-source simulated fills | 7 | BOND-18, BOND-19, BOND-20 | `/usr/local/sbin/birja-deploy --bond-status`<br>`bash /var/lib/birja/ops/current/deploy/smoke-prod.sh --public` | Pending |
 | 31-09-03 Verify recurring readiness and record the naturally due outcome | 7 | BOND-18, BOND-19, BOND-20 | `systemctl show birja-backup.timer -p LastTriggerUSec -p NextElapseUSecRealtime && systemctl show birja-backup.service -p Result -p ExecMainStatus -p ExecMainStartTimestamp && /usr/local/sbin/birja-deploy --bond-status`<br>`/usr/local/sbin/birja-backup-status && /usr/local/sbin/birja-restore-check --snapshot "$BIRJA_ACCEPTANCE_SNAPSHOT_ID" --approved-clone`<br>`python3 /var/lib/birja/ops/current/deploy/bond-release-stage.py --verify-live-receipt "$BIRJA_LIVE_BOND_RECEIPT"` | Pending |
@@ -119,12 +119,12 @@ decisions. Both initial blockers and three warnings were resolved. The
 recheck verified one continuously locked copy/cutover, side-by-side v11
 staging and guarded activation, exact host build provenance, required CI
 contract commands and a witnessed daily readiness review. The local execution receipts are recorded in the plan summaries and the
-[reviewed candidate](31-CANDIDATE.md). Hosted CI and serving outcomes remain pending.
+[reviewed candidate](31-CANDIDATE.md). Hosted CI and the exact release archive are verified. Serving outcomes remain pending.
 
 ## Validation sign-off
 
 - [ ] Every automated task has a bounded command and its inputs exist by its execution wave.
 - [x] Encrypted restore and complete-state replay use the same locally qualified archive.
-- [ ] Hosted all-job evidence binds to the published source and exact release artifacts.
+- [x] Hosted all-job evidence binds to the published source and exact release artifacts.
 - [ ] The actual host's readiness and four production receipts reconcile.
 - [ ] Verification distinguishes simulated due-date tests and a naturally due production coupon.

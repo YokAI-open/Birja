@@ -21,6 +21,7 @@ from sqlalchemy.orm import aliased
 
 from app.db.connection import database_connect_args
 from app.db.portfolio_migrate import require_migrator, require_source
+from app.db.schema_contract import SUPPORTED
 from app.models.stock_catalog import StockCatalogAdmission, StockCatalogAlias, StockCatalogListing
 from app.services.dividend_source_evidence import MAX_DIVIDEND_EVIDENCE, ReviewedDividend
 from app.services.stock_admission import catalog_action_policy
@@ -198,9 +199,9 @@ async def _check_connection(
         ).scalar_one()
     else:
         revision = await require_migrator(conn)
-    allowed = {"0026", "0027", "0028", "0029", "0030", "0031"}
+    allowed = SUPPORTED["portfolio"]
     if not for_finance:
-        allowed.add("0025")
+        allowed = allowed | SUPPORTED["retained0025"]
     if revision not in allowed:
         raise CatalogPublishError("Catalog import requires the admitted catalog migration")
 

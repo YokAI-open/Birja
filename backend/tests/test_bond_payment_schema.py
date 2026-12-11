@@ -37,6 +37,7 @@ from tests.portfolio_fixtures import (
 from tests.test_bond_schema import _seed_input
 from tests.test_dividend_launch_recovery import recovery_module
 from tests.test_dividend_launch_recovery import recovery_stack as recovery_stack
+from tests.test_dividend_launch_recovery import retained_recovery_source as retained_recovery_source
 from tests.test_migrations import (
     install_runtime_grants_for_revision,
     run_test_migration,
@@ -45,12 +46,12 @@ from tests.test_migrations import (
 from tests.test_migrations import retained_migration_db as retained_migration_db
 
 
-def _capture_recovery_evidence(recovery_stack, output: Path):
+def _capture_recovery_evidence(recovery_stack, output: Path, recovery_source: Path):
     """Measure the producer and one isolated logical clone with no runtime grants."""
     docker, source, project = recovery_stack
     test_migration_url()
-    backup = recovery_module("backup-snapshot")
-    restore = recovery_module("verify-restore")
+    backup = recovery_module("backup-snapshot", recovery_source)
+    restore = recovery_module("verify-restore", recovery_source)
     pg = docker + ["exec", "-T", "postgres"]
 
     def sql(database, statement):
@@ -138,6 +139,7 @@ def _capture_recovery_evidence(recovery_stack, output: Path):
 async def test_populated_0031_snapshot_retains_launch_bond_and_quarantine_facts(
     retained_migration_db: AsyncEngine,
     recovery_stack,
+    retained_recovery_source: Path,
     tmp_path: Path,
 ) -> None:
     db = retained_migration_db
@@ -233,7 +235,7 @@ async def test_populated_0031_snapshot_retains_launch_bond_and_quarantine_facts(
             ).one() == ("posted", Decimal("100.00"))
 
         manifest, cloned = await asyncio.to_thread(
-            _capture_recovery_evidence, recovery_stack, tmp_path
+            _capture_recovery_evidence, recovery_stack, tmp_path, retained_recovery_source
         )
         assert manifest["revision"] == "0031"
         assert manifest["dividend_launch_policy"]["launch_date"] == launch.isoformat()
@@ -250,7 +252,7 @@ async def test_populated_0031_snapshot_retains_launch_bond_and_quarantine_facts(
         for key in ("schema", "identity_state", "tables", "financial", "dividend_launch_policy"):
             assert manifest[key] == cloned[key]
 
-        backup = recovery_module("backup-snapshot")
+        backup = recovery_module("backup-snapshot", retained_recovery_source)
         incomplete = deepcopy(manifest)
         incomplete["tables"]["bond_payment_receipts"]["count"] = 0
         missing_identity = {

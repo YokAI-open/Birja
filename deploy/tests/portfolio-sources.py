@@ -30,6 +30,8 @@ FIXED_FILES = {
     'deploy/tests/dividend-execution-fixture.py': '74c3fda06e53b141cfcecfa92b082419d208fd95',
 }
 FIXED_RELEASES = {
+    "portfolio0031": ("13282395af9888544911f512c0e032499e08accc", "fbcbdf8e53aa51917c874b46323308aac0467867513ced60ff11c1a80e5c7924"),
+    "portfolio0032": ("05df1ca318834c0a4b3cb0244eb0cf9c2d48fb94", "d848043d379d51eab0e3ebfbe5072e5e8fb0a001d91f742437f30e02ac89dae9"),
     "portfolio0029": ("c558d7d4deb2e13d005013033c6ae74d3ddffe4e", "840cbc2837ca25eb225205569da3e940f9c90e083bd1c5104324ad34c67569c4"),
     "portfolio0028": ("ad67c345da074258e3907082331c44721bece68a", "c98456565ef32d2f74170973232418223050791bed1e4f3e6e8c5c55f12686b2"),
     "portfolio0027": ("0c26810fb0bcb15323705a38aae63b531d69b992", "c97958efd402c26a4e81452bda8019c066d977625ff12e5507dcf1d1fa3f9daf"),
@@ -74,6 +76,23 @@ PORTFOLIO0029 = {
     "app_tree": "40945d8611bda2ca3fb2a1097e21cd4b14d8e456",
     "alembic_tree": "6adf5f15afc817e08aeeca08034ba70c1d631ad7",
 }
+PORTFOLIO0031 = {
+    "revision": "0031",
+    "payload_version": 10,
+    "commit": FIXED_RELEASES["portfolio0031"][0],
+    "archive_sha256": FIXED_RELEASES["portfolio0031"][1],
+    "app_tree": "a232a5311aa5c5d20bb22e0ccc8d190070709eb8",
+    "alembic_tree": "08f662b5fcdcbc533e4ce1c90f671fc5b32df46e",
+    "recovery_sha256": "5561317b50fd3eb63c63f48302aaeb165ac842a7299d8dc8d4658fc75b7a6b8f",
+}
+PORTFOLIO0032 = {
+    "revision": "0032",
+    "lane": "migration_only",
+    "commit": FIXED_RELEASES["portfolio0032"][0],
+    "archive_sha256": FIXED_RELEASES["portfolio0032"][1],
+    "app_tree": "58798bed30e4faf254f72bcf68db6c35b586d995",
+    "alembic_tree": "44567c952adb29eea4de7e796a6b104211443f71",
+}
 CATALOG_FINANCE = {
     "revision": "0026", "payload_version": 6, "profile": "deploy-recovery-v7",
 }
@@ -90,7 +109,9 @@ def profile_for(revision):
     if revision == "0026":
         return dict(CATALOG_FINANCE)
     if revision == "0031":
-        return {"revision": "0031", "payload_version": 10, "profile": "deploy-recovery-v11"}
+        return {**PORTFOLIO0031, "profile": "deploy-recovery-v11"}
+    if revision == "0033":
+        return {"revision": "0033", "payload_version": 11, "profile": "deploy-recovery-v12"}
     if revision == "0029":
         return {"revision": "0029", "payload_version": 9, "profile": "deploy-recovery-v10"}
     if revision == "0028":
@@ -117,6 +138,8 @@ def validate_matrix(matrix=MATRIX):
             or matrix.get("portfolio0027") != PORTFOLIO0027
             or matrix.get("portfolio0028") != PORTFOLIO0028
             or matrix.get("portfolio0029") != PORTFOLIO0029
+            or matrix.get("portfolio0031") != PORTFOLIO0031
+            or matrix.get("portfolio0032") != PORTFOLIO0032
             or retained["commit"] != FIXED_COMMIT or retained["app_tree"] != FIXED_APP
             or retained["alembic_tree"] != FIXED_ALEMBIC
             or retained['files'] != FIXED_FILES):
@@ -124,7 +147,8 @@ def validate_matrix(matrix=MATRIX):
     if any((matrix[lane]["commit"], matrix[lane]["archive_sha256"]) != identity
            for lane, identity in FIXED_RELEASES.items()):
         raise ValueError("immutable source release substituted")
-    for profile in (PORTFOLIO0017, PORTFOLIO0020, PORTFOLIO0027, PORTFOLIO0028, PORTFOLIO0029):
+    for profile in (PORTFOLIO0017, PORTFOLIO0020, PORTFOLIO0027, PORTFOLIO0028, PORTFOLIO0029,
+                    PORTFOLIO0031, PORTFOLIO0032):
         for key, path in (("app_tree", "backend/app"), ("alembic_tree", "backend/alembic")):
             if git("rev-parse", profile["commit"] + ":" + path).decode().strip() != profile[key]:
                 raise ValueError("retained complete tree substitution")
@@ -156,7 +180,7 @@ def source_archive(lane="retained", *, archive=None, archive_sha=None):
     return data
 
 
-def archive_payloads(*, include_0027=False, include_0028=False, include_0029=False):
+def archive_payloads(*, include_0027=False, include_0028=False, include_0029=False, include_metal_predecessors=False):
     lanes = ("retained", "legacy0008", "legacy0007", "portfolio0017", "portfolio0020")
     if include_0027:
         lanes += ("portfolio0027",)
@@ -164,6 +188,8 @@ def archive_payloads(*, include_0027=False, include_0028=False, include_0029=Fal
         lanes += ("portfolio0028",)
     if include_0029:
         lanes += ("portfolio0029",)
+    if include_metal_predecessors:
+        lanes += ("portfolio0031", "portfolio0032")
     return {"sources/" + lane + ".tar": source_archive(lane) for lane in lanes}
 
 

@@ -10,7 +10,7 @@ from typing import Literal
 from sqlalchemy import Select, and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.schema_contract import SchemaAdmissionError
+from app.db.schema_contract import SUPPORTED, SchemaAdmissionError
 from app.models.bond import BondInputVersion, BondIssue
 from app.models.bond_payment import BondContractHead, BondContractReview
 from app.services.bond_authority import (
@@ -273,7 +273,7 @@ async def _market_states(
     if versions == ["0030"]:
         rows = (await db.execute(stmt)).tuples()
         return [bond_market_state(issue, version, as_of) for issue, version in rows]
-    if versions != ["0031"]:
+    if len(versions) != 1 or versions[0] not in SUPPORTED["bond_payment"]:
         raise SchemaAdmissionError("incompatible_schema")
     current = (
         stmt.add_columns(BondContractHead, BondContractReview)

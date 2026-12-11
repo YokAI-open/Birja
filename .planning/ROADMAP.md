@@ -9,207 +9,235 @@
 - [ ] **v1.4 Searchable Stock Trading** · Closeout pending. [Closeout handoff](milestones/v1.4-OPEN-HANDOFF.md)
 - [ ] **v1.5 Market Charts and Workspace Redesign** · Phases 22–25 verified. [Roadmap](milestones/v1.5-ROADMAP.md) · [State](milestones/v1.5-STATE.md) · [Approved prototype](ui-reviews/v1.5/README.md)
 - [ ] **v1.6 Live Stock Dividends** · v0.11.0 deployed. Phases 26 and 27 live acceptance stays open. [Open handoff](milestones/v1.6-OPEN-HANDOFF.md)
-- [ ] **v1.7 U.S. Bond Trading** · Active. [Requirements](REQUIREMENTS.md)
+- [ ] **v1.7 U.S. Bond Trading** · v0.12.0 deployed. Phase 31 Plan 09 stays open. [Open handoff](milestones/v1.7-OPEN-HANDOFF.md)
+- [ ] **v1.8 Precious Metals Trading** · Active. [Requirements](REQUIREMENTS.md)
 
 ## Overview
 
-Birja users can search selected nominal USD Treasury and U.S. corporate
-bonds, buy and sell them in their private USD portfolios, and reconcile
-coupons and principal in Portfolio and History. The catalog starts with
-one or more qualified issues in each category and admits free price inputs
-with verified scope and reproducible prices. Production acceptance requires
-a real-source simulated buy and sell in each category after an automated
-check of the actual rollout target. [Requirements](REQUIREMENTS.md) ·
-[Research](research/v1.7/SUMMARY.md)
+Birja users will buy and sell fractional troy ounces of gold, silver and
+platinum using their existing private USD portfolios. The milestone starts by
+qualifying free price data and defining which observations are eligible for
+orders. The serving release must reconcile a real-source simulated buy and sell
+for each metal and pass independent recovery. [Requirements](REQUIREMENTS.md) ·
+[Research](research/v1.8/SUMMARY.md)
 
 ## Phases
 
-- [x] **Phase 28: Qualify bond sources and prices** - Qualify real terms, affordable issues and reproducible prices for Treasuries and U.S. corporate bonds. (completed 2026-12-06)
-- [x] **Phase 29: Trade bonds in existing portfolios** - Find supported issues and buy or sell with exact virtual USD previews and receipts. (completed 2026-12-07)
-- [x] **Phase 30: Settle coupons and redemption** - Credit contractual cash and show bond holdings and payments in Portfolio and History. (completed 2026-12-07)
-- [ ] **Phase 31: Verify recovery and production trading** - Prove exact upgrade and recovery in release CI and reconcile both categories on the serving release.
+- [x] **Phase 32: Qualify precious-metal sources and prices** - Verify affordable, permitted price inputs and define executable price rules for XAU, XAG and XPT. (completed 2026-12-10)
+- [x] **Phase 33: Trade precious metals in existing portfolios** - Find all three metals and complete fractional buys and sells against shared USD cash. (completed 2026-12-10)
+- [x] **Phase 34: Reconcile metal holdings and History** - Reconcile positions, valuation, returns and trades in the owning portfolio. (completed 2026-12-10)
+- [ ] **Phase 35: Verify recovery and production metal trading** - Prove exact upgrade and recovery in release CI and reconcile each metal on the serving release.
 
 ## Phase Details
 
-### Phase 28: Qualify bond sources and prices
+### Phase 32: Qualify precious-metal sources and prices
 
-**Goal**: Birja can qualify affordable real Treasury and corporate issues using complete terms and independently reproducible prices.
+**Goal**: Birja can determine whether a measured free observation for each of XAU, XAG and XPT is permitted and current enough for simulated execution.
 
-**Depends on**: The v0.11.0 portfolio and schema `0029` baseline. Open v1.6 live dividend acceptance is tracked in its [handoff](milestones/v1.6-OPEN-HANDOFF.md).
+**Depends on**: The shared USD portfolio baseline. The open Phase 31 acceptance is tracked in the [bond handoff](milestones/v1.7-OPEN-HANDOFF.md).
 
-**Requirements**: BOND-01, BOND-02
+**Requirements**: METAL-01, METAL-02
 
 **Success Criteria** (what must be TRUE):
 
-1. A qualification record identifies at least one outstanding nominal USD Treasury note or bond and one reviewed outstanding U.S. corporate bond. It records each stable issue identity, eligibility and restrictions, coupon and entitlement conventions, payment dates, maturity and applicable denomination. Both categories have an issue whose minimum buy fits the cash in a newly funded portfolio.
-2. A bounded real-source check obtains complete issue terms and dated price inputs for both categories. The check records accepted source versions, observed publication cadence, and documented scope for free collection, display, price derivation and retention for each input as applicable.
-3. A rerun with the accepted observations reproduces each issue's clean price per $100 face. The qualification identifies whether it uses an issue quote or a model and records the model version when applicable. It defines separate age limits and grace intervals from each source's observation dates and publication calendar, with examples of inputs that qualify and inputs that have expired.
+1. A bounded real-source qualification provides samples for all three metals with observed coverage, quota headroom, price basis and each metal's source observation time. It records the permitted scope for display, valuation, simulated execution and retention of the minimum receipt evidence in encrypted backups.
+2. The price policy reproduces exact USD per troy ounce from eligible observations and prefers qualified intraday prices with delay up to 15 minutes. Examples distinguish acceptable from expired observations using source time.
+3. If suitable free intraday coverage is unavailable, an independent dated daily observation qualifies only under its own verified publication schedule and age limit. Examples cover weekend or holiday gaps when applicable and show that an expired intraday quote cannot serve as a daily observation.
+4. Sample prices for all three metals show how the proposed `0.001` troy-ounce increment interacts with affordability and cent rounding.
 
 **Plans**: 2 of 2 complete
 
 **Wave 1**
 
-- [x] [28-01-PLAN.md](phases/28-qualify-bond-sources-and-prices/28-01-PLAN.md) — Validate issue terms, model prices and apply source-specific freshness rules.
+- [x] [32-01-PLAN.md](phases/32-qualify-precious-metal-sources-and-prices/32-01-PLAN.md) — Define exact price normalization, minimum cash and source eligibility.
 
 **Wave 2** *(after Wave 1)*
 
-- [x] [28-02-PLAN.md](phases/28-qualify-bond-sources-and-prices/28-02-PLAN.md) — Qualify real public inputs for both issues and reproduce both prices offline.
+- [x] [32-02-PLAN.md](phases/32-qualify-precious-metal-sources-and-prices/32-02-PLAN.md) — Qualify all three metals with bounded public sampling and independently reproducible results.
 
-[Phase 28 verification](phases/28-qualify-bond-sources-and-prices/28-VERIFICATION.md) · [Qualification evidence](phases/28-qualify-bond-sources-and-prices/28-QUALIFICATION.md)
+[Phase 32 research](phases/32-qualify-precious-metal-sources-and-prices/32-RESEARCH.md) ·
+[Qualification](phases/32-qualify-precious-metal-sources-and-prices/32-QUALIFICATION.md) ·
+[Verification](phases/32-qualify-precious-metal-sources-and-prices/32-VERIFICATION.md)
 
-### Phase 29: Trade bonds in existing portfolios
+### Phase 33: Trade precious metals in existing portfolios
 
-**Goal**: Users can find qualified issues and complete a simulated buy or sell in their selected portfolio with a reproducible price and an exact USD receipt.
+**Goal**: Users can find the three qualified metals and complete fractional purchases and sales in their selected active USD portfolios with exact receipts.
 
-**Depends on**: Phase 28
+**Depends on**: Phase 32
 
-**Requirements**: BOND-03, BOND-04, BOND-05, BOND-06, BOND-07, BOND-08, BOND-09, BOND-10, BOND-11
+Use the qualified WorldSpotRate dated USD close for all three metals. Choose a
+bounded production transport and test oversized responses before enabling the
+scheduler because the source's full-history CSV grows daily.
+[Collection handoff](phases/32-qualify-precious-metal-sources-and-prices/32-QUALIFICATION.md)
+
+**Requirements**: METAL-03, METAL-04, METAL-05, METAL-06, METAL-07, METAL-08, METAL-09, METAL-10
 
 **Success Criteria** (what must be TRUE):
 
-1. Users can find supported bonds in Markets by issuer or issue identifier and distinguish them by category, coupon and maturity. Each selected issue shows the verified next coupon date, applicable lot, clean price per $100 face, source, observation date and price type. A price calculated from market yields is labelled as modeled wherever it can authorize a trade.
-2. Users can preview and complete a buy and a sell in each category in their selected owned portfolio on the candidate runtime. The preview accepts valid face lots and shows the clean amount, accrued interest, any applicable coupon adjustment and exact USD debit or credit. The simulator makes sale proceeds available immediately in that portfolio and applies zero bond commission, other bond fees or added spread.
-3. An order outside the published availability rules or with stale, missing or contradictory price or terms evidence is blocked with a reason. Changes to applicable price, terms, target or eligibility invalidate a prior preview. When eligible again, users can review and separately confirm a fresh preview.
-4. Concurrent orders across bonds, stock and crypto share the selected portfolio's cash limit. Each authorized fill commits exactly one cash and position change within available cash and face. Invalid lot, insufficient funds or face, closed portfolio or wrong owner leaves those records unchanged.
-5. The receipt shows issue, face, cash change and resulting cash and bond position. After later source or terms updates, the retained execution evidence still reproduces the fill price from the exact terms, source observation and applicable model version. Retrying the same authorized payload returns the original receipt without changing cash or face again. Reusing an order key for a different payload or portfolio is refused.
+1. Users can select gold, silver and platinum in Markets. Each shows its latest permitted USD price per troy ounce, basis, observation time and availability. Required attribution and delay or daily pricing appear in context. Affected metals explain unavailable trading.
+2. The collector refreshes all three metals within one bounded request and retry budget and reports whether observations are advancing and when source eligibility or review is nearing expiry. A compatible release or restart preserves eligible collection configuration and state.
+3. The selected portfolio can preview and confirm a fractional buy and sell for each metal. The preview shows exact quantity, unit price, pricing mode, signed USD amount and available cash or position. Execution uses the qualified ask or bid, or the approved single reference for either side. Added commission and spread are zero, and proceeds are immediately available in the same portfolio.
+4. Confirmation rechecks the quote identity, age, eligibility, side, quantity and portfolio after acquiring the ledger lock. Material changes require a fresh preview and separate confirmation. Valid fills update shared cash, quantity and basis once. Invalid, zero-cent, unaffordable, oversized or unauthorized orders leave the ledger unchanged.
+5. Repeating an authorized order returns the original receipt. Changing the payload or portfolio invalidates its key. The receipt gives exact ounces, USD per ounce, source and basis, observation time, settled USD, resulting cash and ounces. Retained fill facts reproduce it after the price source changes.
 
-**Plans**: 8 of 8 complete
+**Plans**: 7 of 7 complete
 
 **Wave 1**
 
-- [x] [29-01-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-01-PLAN.md) — Add the shared ledger schema and restricted migration to 0030.
+- [x] [33-01-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-01-PLAN.md) — Add schema `0032`, restricted roles and idempotent enrollment.
 
 **Wave 2** *(after Wave 1)*
 
-- [x] [29-02-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-02-PLAN.md) — Preserve stock, dividend and portfolio startup and behavior on 0030.
-- [x] [29-03-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-03-PLAN.md) — Publish current pricing inputs and expose search and trading availability.
-- [x] [29-04-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-04-PLAN.md) — Protect legacy Portfolio and History reads on the shared ledger.
-
-**Wave 3** *(after the corresponding Wave 2 plans)*
-
-- [x] [29-05-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-05-PLAN.md) — Show accurate incomplete valuation in existing Portfolio views.
-- [x] [29-06-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-06-PLAN.md) — Confirm exact trades atomically and recover immutable receipts.
-
-**Wave 4** *(after Wave 3)*
-
-- [x] [29-07-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-07-PLAN.md) — Connect Bonds in Markets to the owned portfolio ticket and receipt.
-
-**Wave 5** *(after Wave 4)*
-
-- [x] [29-08-PLAN.md](phases/29-trade-bonds-in-existing-portfolios/29-08-PLAN.md) — Verify both round trips on the built isolated candidate.
-
-[Phase 29 verification](phases/29-trade-bonds-in-existing-portfolios/29-VERIFICATION.md) · [Candidate evidence](phases/29-trade-bonds-in-existing-portfolios/29-CANDIDATE.md) · [UI specification](phases/29-trade-bonds-in-existing-portfolios/29-UI-SPEC.md)
-
-**UI hint**: yes
-
-### Phase 30: Settle coupons and redemption
-
-**Goal**: Users receive exact contractual bond cash in eligible portfolios and can reconcile it alongside their other assets in Portfolio and History.
-
-**Depends on**: Phase 29
-
-**Requirements**: BOND-12, BOND-13, BOND-14, BOND-15, BOND-16, BOND-17
-
-**Success Criteria** (what must be TRUE):
-
-1. On or after the verified payment date, the coupon credits exact USD for the face settled at the contractual cutoff. A qualifying seller keeps the entitlement. Orders between cutoff and payment include the verified settlement adjustment or are held during that interval.
-2. At verified maturity, the remaining eligible face and cost basis retire and principal is credited exactly once. When the final coupon and principal fall due together, both amounts appear as separate History entries.
-3. The restricted scheduler catches up after interruption, even during a quote outage for verified coupons. Concurrent processing, retries after a lost response and replay after restore leave one credit or retirement per obligation. Deleted portfolios stay frozen, and unresolved contract events hold affected actions with evidence retained for review.
-4. Portfolio and new daily observations include bond holdings, value, cost and allocation alongside stocks and crypto. Accrued interest, earned unpaid coupons and paid cash each count once. Missing price marks leave known cash and holdings visible and the total marked incomplete.
-5. In the selected private portfolio, users can filter bond trades, coupons and principal payments alongside existing History entries. Each bond event shows its issue, effective date and exact cash amount. Existing entries and pagination remain readable after upgrade.
-
-**Plans**: 10 plans
-
-**Wave 1**
-
-- [x] [30-01-PLAN.md](phases/30-settle-coupons-and-redemption/30-01-PLAN.md) — Add schema 0031 and restricted coupon and principal posting.
-
-**Wave 2** *(after Wave 1)*
-
-- [x] [30-02-PLAN.md](phases/30-settle-coupons-and-redemption/30-02-PLAN.md) — Keep existing operations and tests working on 0031.
-- [x] [30-03-PLAN.md](phases/30-settle-coupons-and-redemption/30-03-PLAN.md) — Publish reviewed contract terms separately from prices and retain unresolved holds.
-
-**Wave 3** *(after the reviewed terms plan)*
-
-- [x] [30-04-PLAN.md](phases/30-settle-coupons-and-redemption/30-04-PLAN.md) — Schedule due payments and prove durable replay.
-- [x] [30-05-PLAN.md](phases/30-settle-coupons-and-redemption/30-05-PLAN.md) — Calculate owned bond values, unpaid cash and new daily observations.
-- [x] [30-06-PLAN.md](phases/30-settle-coupons-and-redemption/30-06-PLAN.md) — Add scoped bond activity to v2 History and preserve paging.
-
-**Wave 4** *(after the corresponding Wave 3 plans)*
-
-- [x] [30-07-PLAN.md](phases/30-settle-coupons-and-redemption/30-07-PLAN.md) — Decode bond portfolio data and preserve it during refreshes.
-- [x] [30-09-PLAN.md](phases/30-settle-coupons-and-redemption/30-09-PLAN.md) — Add bond activity and filters to the existing History interface.
-
-**Wave 5** *(after 30-07)*
-
-- [x] [30-08-PLAN.md](phases/30-settle-coupons-and-redemption/30-08-PLAN.md) — Show bond holdings, pending cash and valuations in Portfolio.
-
-**Wave 6** *(after schema compatibility, scheduler and both UI paths)*
-
-- [x] [30-10-PLAN.md](phases/30-settle-coupons-and-redemption/30-10-PLAN.md) — Verify both categories on the isolated 0031 candidate and record the Phase 31 handoff.
-
-[UI specification](phases/30-settle-coupons-and-redemption/30-UI-SPEC.md) · [Validation strategy](phases/30-settle-coupons-and-redemption/30-VALIDATION.md) · [Verification](phases/30-settle-coupons-and-redemption/30-VERIFICATION.md)
-
-**UI hint**: yes
-
-### Phase 31: Verify recovery and production trading
-
-**Goal**: The serving release supports real-source simulated trades for both bond categories, with exact contractual cash and recovery proven on the release candidate.
-
-**Depends on**: Phase 30
-
-**Requirements**: BOND-18, BOND-19, BOND-20
-
-**Success Criteria** (what must be TRUE):
-
-1. An isolated PostgreSQL upgrade from schema `0029` preserves existing portfolios, trades and stock dividend behavior. Encrypted restore reproduces bond terms, price evidence, positions, balances, payments and History. Replaying a fill or a payment after restore makes no second ledger change.
-2. Required release CI runs the production-shaped runtime and admission configuration. It proves exact previews, fills in both categories, order refusals and recovery. With controlled due dates in the isolated stack, it proves coupon and maturity cash, face retirement and distinct History entries, including when coupon and principal fall due together.
-3. An automated preflight on the actual production target applies the same acceptance rules as release CI. Before rollout it records the effective admission configuration, usable qualified terms and current price inputs for both categories, and runtime readiness. Failed checks prevent rollout.
-4. The serving production release reports scheduler readiness. A real-source simulated buy and sell of a qualified Treasury and a qualified corporate bond each reconcile to the recorded price basis, owned cash, position and History. Any first naturally due production coupon can be recorded when it occurs, alongside the isolated due-date results.
-
-**Plans**: 9 plans
-
-**Wave 1**
-
-- [x] [31-01-PLAN.md](phases/31-verify-recovery-and-production-trading/31-01-PLAN.md) — Define the exact 0031 snapshot and retained ledger inventory.
-- [x] [31-02-PLAN.md](phases/31-verify-recovery-and-production-trading/31-02-PLAN.md) — Verify shared order admission and the bond scheduler's own readiness.
-
-**Wave 2** *(after the corresponding Wave 1 plans)*
-
-- [x] [31-03-PLAN.md](phases/31-verify-recovery-and-production-trading/31-03-PLAN.md) — Seal the 0031 recovery package while retaining exact 0029 authority.
-- [x] [31-04-PLAN.md](phases/31-verify-recovery-and-production-trading/31-04-PLAN.md) — Prove both bond categories and due cash with the production-shaped isolated runtime.
+- [x] [33-02-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-02-PLAN.md) — Collect, admit and serve qualified daily prices.
+- [x] [33-04-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-04-PLAN.md) — Preserve earlier asset behavior and keep unpriced metal holdings visible in portfolio completeness.
 
 **Wave 3** *(after Wave 2)*
 
-- [x] [31-05-PLAN.md](phases/31-verify-recovery-and-production-trading/31-05-PLAN.md) — Implement and test the locked rollout, candidate copy and recovery activation.
+- [x] [33-03-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-03-PLAN.md) — Preview, settle and recover exact trades in one owned USD portfolio.
+- [x] [33-07-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-07-PLAN.md) — Verify current-schema finance fixtures and authenticated predecessor recovery fixtures.
 
-**Wave 4** *(after the protected rollout path)*
+**Wave 4** *(after Plan 33-03)*
 
-- [x] [31-06-PLAN.md](phases/31-verify-recovery-and-production-trading/31-06-PLAN.md) — Qualify the same recovery archive in the required release workflow.
+- [x] [33-05-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-05-PLAN.md) — Add Metals to Markets and integrate the trade ticket and receipt.
 
-**Wave 5** *(after the source-bound local campaign)*
+**Wave 5** *(after Waves 3 and 4)*
 
-- [ ] [31-07-PLAN.md](phases/31-verify-recovery-and-production-trading/31-07-PLAN.md) — Publish through approved GitHub gates and verify the exact main artifact.
+- [x] [33-06-PLAN.md](phases/33-trade-precious-metals-in-existing-portfolios/33-06-PLAN.md) — Run all six trade cases in the compiled application and wire the scenarios into existing browser CI.
 
-**Wave 6** *(after hosted main CI and authorization)*
+**Cross-cutting constraints**
 
-- [ ] [31-08-PLAN.md](phases/31-verify-recovery-and-production-trading/31-08-PLAN.md) — Qualify real source inputs and execute the protected VDS rollout and restore.
+- Price collection and execution share the qualified daily WorldSpotRate observation rules and preserve the original order deadline after restart.
+- Metal orders share the existing USD cash lock with other assets. Retained receipts reproduce the original fill after the market state changes.
+- Phase 33 targets an isolated candidate. Merging and releasing the successor require Phase 35's current-source recovery profile and required hosted ops proof.
 
-**Wave 7** *(after the verified serving release)*
+[Research](phases/33-trade-precious-metals-in-existing-portfolios/33-RESEARCH.md) ·
+[UI contract](phases/33-trade-precious-metals-in-existing-portfolios/33-UI-SPEC.md) ·
+[Validation](phases/33-trade-precious-metals-in-existing-portfolios/33-VALIDATION.md) ·
+[Verification](phases/33-trade-precious-metals-in-existing-portfolios/33-VERIFICATION.md)
 
-- [ ] [31-09-PLAN.md](phases/31-verify-recovery-and-production-trading/31-09-PLAN.md) — Reconcile four real-source simulated fills and verify daily readiness and renewal.
+**UI hint**: yes
 
-[Context](phases/31-verify-recovery-and-production-trading/31-CONTEXT.md) · [Research](phases/31-verify-recovery-and-production-trading/31-RESEARCH.md) · [Validation strategy](phases/31-verify-recovery-and-production-trading/31-VALIDATION.md)
+### Phase 34: Reconcile metal holdings and History
+
+**Goal**: Users can reconcile metal holdings, returns and fills in the existing Portfolio and private History of the owning strategy.
+
+**Depends on**: Phase 33
+
+**Requirements**: METAL-11, METAL-12, METAL-13
+
+**Success Criteria** (what must be TRUE):
+
+1. Portfolio and its new daily observations include metal quantity, basis, value, allocation and return. A qualified two-sided valuation uses the midpoint. When eligible marks are missing, known values remain visible and the total is marked incomplete.
+2. The owner can filter metal fills in private History and see metal, side, quantity, execution time and settled USD. Existing asset history remains readable and retains its pagination after upgrade.
+3. Metal positions, cash and History remain scoped to the owning strategy. A portfolio with metal holdings can be deleted under the existing closure rules and its retained records remain frozen.
+
+**Plans**: 9 of 9 complete
+
+**Wave 1**
+
+- [x] [34-01-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-01-PLAN.md) — Add typed daily metal records and an atomic first-capture append.
+
+**Wave 2** *(after Wave 1)*
+
+- [x] [34-07-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-07-PLAN.md) — Verify exact `0033` catalogue, restricted roles, startup and predecessor compatibility.
+
+**Wave 3** *(after Wave 2)*
+
+- [x] [34-02-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-02-PLAN.md) — Reconcile current holdings and totals from permitted metal prices in owned portfolios.
+- [x] [34-04-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-04-PLAN.md) — Add original metal fills to mixed private History with compatible pagination.
+- [x] [34-08-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-08-PLAN.md) — Carry the exact successor through existing financial fixtures and startup diagnostics.
+
+**Wave 4** *(after the valuation and History plans in Wave 3)*
+
+- [x] [34-03-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-03-PLAN.md) — Capture and read exact daily holdings and prove that closure freezes retained records.
+- [x] [34-09-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-09-PLAN.md) — Add Metals to the existing History filters and disclosure.
+
+**Wave 5** *(after Plan 34-03)*
+
+- [x] [34-05-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-05-PLAN.md) — Show exact metal value and allocation in Portfolio and expire cached marks on time.
+
+**Wave 6** *(after Plans 34-05, 34-08 and 34-09)*
+
+- [x] [34-06-PLAN.md](phases/34-reconcile-metal-holdings-and-history/34-06-PLAN.md) — Reconcile the compiled successor in one affected browser and PostgreSQL campaign.
+
+**Cross-cutting constraints**
+
+- Use licensed daily prices before the effective exclusive deadline. Missing marks preserve exact known values and make dependent totals unavailable.
+- Keep owning portfolio scope across valuation, capture, pagination and closure. Preserve earlier aggregate points and cursor formats.
+- Phase 35 qualifies the exact serving successor, current-source hosted recovery and production operation.
+
+[Research](phases/34-reconcile-metal-holdings-and-history/34-RESEARCH.md) ·
+[UI contract](phases/34-reconcile-metal-holdings-and-history/34-UI-SPEC.md) ·
+[Validation](phases/34-reconcile-metal-holdings-and-history/34-VALIDATION.md) ·
+[Verification](phases/34-reconcile-metal-holdings-and-history/34-VERIFICATION.md)
+
+**UI hint**: yes
+
+### Phase 35: Verify recovery and production metal trading
+
+**Goal**: The serving release completes and reconciles buys and sells for all three metals using real qualified observations, with exact upgrade and recovery verified.
+
+**Depends on**: Phase 34
+
+**Requirements**: METAL-14, METAL-15, METAL-16, METAL-17
+
+**Success Criteria** (what must be TRUE):
+
+1. Required release CI proves all six buy and sell cases against the built application, including exact cash, stale and repriced refusal, cross-asset contention, original receipt replay and a compatible collector restart.
+2. The release proves both the populated `0031 → 0032 → 0033` path and the direct populated `0032 → 0033` path. The required hosted ops job qualifies exact current `0033` source with its own recovery profile. The same verified encrypted archive reproduces metal holdings, balances, daily records, receipts and History. Retrying an original order makes no second ledger change. The historical `0031` profile remains bound to its retained source.
+3. An automated preflight on the actual production target applies the same acceptance rules as release CI. It verifies effective release configuration, admitted source, a usable quote for each metal, the collector's ability to advance and the applicable trading window. A failed preflight prevents rollout.
+4. After deployment, a real-source simulated buy and sell for each metal reconcile to the serving receipt, cash, holdings and private History. A subsequent collection cycle and an independent restore pass before milestone completion.
+
+**Plans**: 2 of 9 complete
+
+**Wave 1**
+
+- [x] [35-01-PLAN.md](phases/35-verify-recovery-and-production-metal-trading/35-01-PLAN.md) — Define exact schema `0033` recovery and preserve retained `0031`.
+- [x] [35-03-PLAN.md](phases/35-verify-recovery-and-production-metal-trading/35-03-PLAN.md) — Share eligibility and slot checks across CI and production.
+
+**Wave 2** *(after Wave 1)*
+
+- [x] [35-04-PLAN.md](phases/35-verify-recovery-and-production-metal-trading/35-04-PLAN.md) — Prove six built orders, exact money, refusals, contention and scheduler restart.
+- [x] [35-05-PLAN.md](phases/35-verify-recovery-and-production-metal-trading/35-05-PLAN.md) — Complete the retained package and rehearse protected cutover and recovery.
+
+**Wave 3** *(after Wave 2)*
+
+- [x] [35-02-PLAN.md](phases/35-verify-recovery-and-production-metal-trading/35-02-PLAN.md) — Prove both populated upgrades, encrypted restore and original receipt replay.
+
+**Wave 4** *(after Wave 3)*
+
+- [x] [35-06-PLAN.md](phases/35-verify-recovery-and-production-metal-trading/35-06-PLAN.md) — Require built trading and exact current recovery in hosted CI.
+
+**Wave 5** *(after Wave 4)*
+
+- [ ] [35-07-PLAN.md](phases/35-verify-recovery-and-production-metal-trading/35-07-PLAN.md) — Verify GitHub release checks and publish the qualified artifacts.
+
+**Wave 6** *(after Wave 5)*
+
+- [ ] [35-08-PLAN.md](phases/35-verify-recovery-and-production-metal-trading/35-08-PLAN.md) — Check the actual host, complete real candidate preflight and verify cutover.
+
+**Wave 7** *(after Wave 6)*
+
+- [ ] [35-09-PLAN.md](phases/35-verify-recovery-and-production-metal-trading/35-09-PLAN.md) — Reconcile six serving fills, a later collection cycle and an independent restore.
+
+**Cross-cutting constraints**
+
+- Separate the exact retained tooling archive from the encrypted data snapshot. Preserve the historical `0031` source and qualify the complete `0033` profile before restore.
+- Keep one durable collector attempt history across staging, failure and retry. Require three usable real marks on the actual candidate before switching serving routes.
+- Close the phase after all four requirements have measured evidence, including the serving round trips, later collection and independent restore.
+
+[Research](phases/35-verify-recovery-and-production-metal-trading/35-RESEARCH.md) ·
+[UI contract](phases/35-verify-recovery-and-production-metal-trading/35-UI-SPEC.md) ·
+[Validation](phases/35-verify-recovery-and-production-metal-trading/35-VALIDATION.md)
 
 ## Progress
 
 | Phase | Plans Complete | Status | Completed |
-|---|---|---|---|
-| 28. Qualify bond sources and prices | 2/2 | Complete    | 2026-12-06 |
-| 29. Trade bonds in existing portfolios | 8/8 | Complete    | 2026-12-07 |
-| 30. Settle coupons and redemption | 10/10 | Complete    | 2026-12-07 |
-| 31. Verify recovery and production trading | 6/9 | In progress | — |
+| --- | --- | --- | --- |
+| 32. Qualify precious-metal sources and prices | 2/2 | Complete    | 2026-12-10 |
+| 33. Trade precious metals in existing portfolios | 7/7 | Complete    | 2026-12-10 |
+| 34. Reconcile metal holdings and History | 9/9 | Complete    | 2026-12-10 |
+| 35. Verify recovery and production metal trading | 6/9 | In Progress|  |
 
-The roadmap is approved. All 20 v1.7 requirements map once
-in [REQUIREMENTS.md](REQUIREMENTS.md). Phases 29 and 30 use
-`frontend-design` as the sole frontend and design skill.
+All 17 v1.8 requirements map once. Phases 33 and 34 use `frontend-design` for
+interface work. [Traceability](REQUIREMENTS.md#traceability)

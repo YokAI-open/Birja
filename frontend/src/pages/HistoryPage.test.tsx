@@ -12,6 +12,7 @@ import type {
   EventDividend,
   EventDividendCorrection,
   EventHistoryItem,
+  EventMetalTrade,
   EventTrade,
 } from "@/api/eventHistory";
 import { useQueryClient } from "@tanstack/react-query";
@@ -80,6 +81,121 @@ const ok = (items: EventHistoryItem[] = [item], next_cursor: string | null = nul
       }),
     ),
   );
+
+it("reconciles exact metal settlements through the owned History controls and continuation", async () => {
+  const fill: EventMetalTrade = {
+    kind: "metal_trade",
+    asset_type: "metal",
+    id: "metal_trade:9007199254740993",
+    recorded_at: "2026-12-10T00:16:00.000001Z",
+    filled_at: "2026-12-10T00:16:00.000001Z",
+    symbol: "XAU",
+    name: "Gold",
+    side: "buy",
+    quantity: "0.001",
+    cash_delta: "-3.83",
+    mark: {
+      quote_id: "1",
+      price: "3829.9999900000000000",
+      price_date: "2026-12-09",
+      observed_at: "2026-12-09T00:00:00Z",
+      published_at: "2026-12-10T00:15:00Z",
+      source: "worldspotrate",
+      mode: "daily_reference",
+      basis: "utc_daily_composite_close",
+    },
+  };
+  const sell: EventMetalTrade = {
+    ...fill,
+    id: "metal_trade:2",
+    recorded_at: "2026-12-10T00:15:05.000000Z",
+    filled_at: "2026-12-10T00:15:05.000000Z",
+    side: "sell",
+    quantity: "0.002",
+    cash_delta: "7.66",
+  };
+  const continuation = btoa(
+    JSON.stringify({
+      v: 6,
+      portfolio_id: "1",
+      recorded_at: fill.recorded_at,
+      kind_rank: 8,
+      source_id: fill.id.split(":")[1],
+      activity: "all",
+      asset: "metal",
+    }),
+  )
+    .replace(/=/g, "")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_");
+  const base = "/api/v2/portfolios/1/event-history";
+  const fetch = vi.fn((input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === base) return ok([fill, item]);
+    if (url === `${base}?asset=metal`)
+      return Promise.resolve(
+        new Response(JSON.stringify({ items: [fill], next_cursor: continuation })),
+      );
+    if (
+      url === `${base}?cursor=${continuation}&asset=metal` ||
+      url === `${base}?activity=sell&asset=metal`
+    )
+      return ok([sell]);
+    return ok([]);
+  });
+  historyFetch(fetch, [
+    { id: "1", name: "My portfolio" },
+    { id: "2", name: "Sibling" },
+  ]);
+  const { user } = renderWithClient(<HistoryPage />);
+  const list = await screen.findByRole("list", { name: "Account activity" });
+  expect(list).toHaveTextContent("Bitcoin");
+  const summary = within(list).getAllByRole("listitem")[0].querySelector("summary")!;
+  expect(summary).toHaveTextContent("Bought Gold");
+  expect(within(summary).getByText("0.001 oz t")).toBeVisible();
+  expect(within(summary).getByText("0.001 troy ounces")).toBeInTheDocument();
+  expect(within(summary).getByText("−$3.83")).toBeVisible();
+  expect(summary.querySelector("time")).toHaveAttribute("datetime", fill.filled_at);
+  expect(summary.querySelector("time")).toHaveTextContent(
+    new Intl.DateTimeFormat(undefined, { timeStyle: "short" }).format(new Date(fill.filled_at)),
+  );
+  const activity = screen.getByRole("combobox", { name: "Filter activity" });
+  const assets = screen.getByRole("combobox", { name: "Filter assets" });
+  activity.focus();
+  await user.tab();
+  expect(assets).toHaveFocus();
+  await user.selectOptions(assets, "metal");
+  const filtered = await screen.findByRole("list", { name: "Account activity" });
+  expect(filtered).not.toHaveTextContent("Bitcoin");
+  expect(assets).toHaveFocus();
+  const filteredSummary = within(filtered).getByRole("listitem").querySelector("summary")!;
+  await user.tab();
+  expect(filteredSummary).toHaveFocus();
+  await user.click(filteredSummary);
+  expect(within(filtered).getByRole("link", { name: "WorldSpotRate" })).toBeVisible();
+  expect(within(activity).getByRole("option", { name: "Buy" })).toBeEnabled();
+  expect(within(activity).getByRole("option", { name: "Sell" })).toBeEnabled();
+  expect(within(activity).getByRole("option", { name: "Dividend" })).toBeDisabled();
+  const more = screen.getByRole("button", { name: "Load more" });
+  more.focus();
+  await user.keyboard("{Enter}");
+  expect(await within(filtered).findByText("+$7.66")).toBeVisible();
+  expect(filtered).toHaveTextContent("Sold Gold");
+  await user.selectOptions(activity, "sell");
+  const soldOnly = await screen.findByRole("list", { name: "Account activity" });
+  expect(soldOnly).toHaveTextContent("Sold Gold");
+  expect(soldOnly).not.toHaveTextContent("Bought Gold");
+  await user.click(screen.getByRole("link", { name: "Open sibling" }));
+  expect(await screen.findByText("No activity yet")).toBeVisible();
+  expect(screen.queryByText("Gold")).not.toBeInTheDocument();
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    base,
+    `${base}?asset=metal`,
+    `${base}?cursor=${continuation}&asset=metal`,
+    `${base}?activity=sell&asset=metal`,
+    "/api/v2/portfolios/2/event-history",
+  ]);
+});
 
 it("keeps co-due bond payments separate and scopes compact filters to the open portfolio", async () => {
   const facts = {

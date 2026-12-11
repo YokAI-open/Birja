@@ -96,7 +96,7 @@ def install(source, args):
     print('retained_deploy_installed=true tested_source_attested=true')
 
 
-def stage_ops(source, tested, *, bond=False, runtime_update=False):
+def stage_ops(source, tested, *, bond=False, runtime_update=False, metal=False):
     base = Path('/var/lib/birja/ops')
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
     private(base, True)
@@ -111,8 +111,10 @@ def stage_ops(source, tested, *, bond=False, runtime_update=False):
              'deploy/backup-snapshot.py','deploy/db/bootstrap-roles.sql',
              'frontend/Dockerfile','deploy/datastore-bindings.py',
              'deploy/datastores/Dockerfile','deploy/datastores/build.sh']
-    if bond or runtime_update:
+    if bond or runtime_update or metal:
         names.append('deploy/bond-release-stage.py')
+    if metal:
+        names.append('deploy/metal-release-stage.py')
     if runtime_update or (bond and (source/'deploy/bond-runtime-update.py').is_file()):
         names.append('deploy/bond-runtime-update.py')
     names += call(['git','-C',str(source),'ls-files','deploy/nginx']).splitlines()
@@ -178,9 +180,9 @@ def configure_launcher():
     os.replace(temp, launcher)
 
 
-def bond_stage(source):
+def selected_stage(source):
     private(source)
-    spec = importlib.util.spec_from_file_location('bond_release_stage', source)
+    spec = importlib.util.spec_from_file_location('selected_release_stage', source)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -193,30 +195,41 @@ def main():
     if args and args[0] == '--install':
         install(source, args)
         return
+    if args and args[0] == '--metal-cutover':
+        require(len(args) == 5 and args[1:4] ==
+                ['--approved-operation', 'metal-0033-cutover', '--tested-source'])
+        require(os.environ.get('BIRJA_BACKUP_LOCK_FD') is None)
+        selected_stage(source.parent/'metal-release-stage.py').cutover(args[4], stage_ops, activate_ops)
+        return
     if args and args[0] == '--bond-cutover':
         require(len(args) == 5 and args[1:4] ==
                 ['--approved-operation', 'bond-0031-cutover', '--tested-source'])
         require(os.environ.get('BIRJA_BACKUP_LOCK_FD') is None)
-        bond_stage(source.parent/'bond-release-stage.py').cutover(args[4], stage_ops, activate_ops)
+        selected_stage(source.parent/'bond-release-stage.py').cutover(args[4], stage_ops, activate_ops)
         return
     if args and args[0] == '--bond-runtime-update':
         require(len(args) == 5 and args[1:4] ==
                 ['--approved-operation', 'bond-0031-runtime-update', '--tested-source'])
         require(os.environ.get('BIRJA_BACKUP_LOCK_FD') is None)
-        stage = bond_stage(source.parent/'bond-release-stage.py')
+        stage = selected_stage(source.parent/'bond-release-stage.py')
         runner = stage.load_module('bond_runtime_update', source.parent/'bond-runtime-update.py')
         print(json.dumps(runner.update(args[4], stage, stage_ops, activate_ops), sort_keys=True))
         return
     require(args in [[], ['--rollback'], ['--start-selected-datastores'], ['--dividend-status'],
-                     ['--bond-status'], ['--help'], ['-h']])
+                     ['--bond-status'], ['--metal-status'], ['--help'], ['-h']])
     release = source.parent.parent
     require(release.parent == Path('/var/lib/birja/ops/releases'))
     manifest = verify(release)
     require(Path('/var/lib/birja/ops/current').resolve() == release)
     has_bonds = 'deploy/bond-release-stage.py' in manifest['files']
+    has_metals = 'deploy/metal-release-stage.py' in manifest['files']
+    if args == ['--metal-status'] or (has_metals and args in [['--bond-status'], ['--dividend-status']]):
+        require(has_metals and has_bonds)
+        selected_stage(release/'deploy/metal-release-stage.py').status(args[0])
+        return
     if args == ['--bond-status'] or (has_bonds and args == ['--dividend-status']):
         require(has_bonds)
-        bond_stage(release/'deploy/bond-release-stage.py').status(dividend=args == ['--dividend-status'])
+        selected_stage(release/'deploy/bond-release-stage.py').status(dividend=args == ['--dividend-status'])
         return
     require(os.environ.get('DEPLOY_REF','main') in {'main','v0.3.1',verify(release)['tested_source']})
     # No caller-controlled bundle/Compose/service routing. Only the supported

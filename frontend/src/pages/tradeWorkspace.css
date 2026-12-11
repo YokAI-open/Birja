@@ -178,16 +178,16 @@ main:has(.trade-chooser-shell) {
   }
 }
 
-.bond-trade-face {
+:is(.bond-trade-face, .metal-trade-quantity) {
   position: relative;
 }
 
-.bond-trade-face input {
+:is(.bond-trade-face, .metal-trade-quantity) input {
   padding-inline-end: 4rem;
   font-variant-numeric: tabular-nums;
 }
 
-.bond-trade-face span {
+:is(.bond-trade-face, .metal-trade-quantity) span {
   position: absolute;
   inset-inline-end: 0.875rem;
   top: 50%;
@@ -195,30 +195,35 @@ main:has(.trade-chooser-shell) {
   pointer-events: none;
 }
 
-.bond-trade-facts {
+:is(.bond-trade-facts, .metal-trade-facts) {
   display: grid;
   min-width: 0;
   gap: 0.625rem;
 }
 
-.bond-trade-facts > div {
+:is(.bond-trade-facts, .metal-trade-facts) > div {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
   column-gap: 1rem;
 }
 
-.bond-trade-facts dt {
+:is(.bond-trade-facts, .metal-trade-facts) dt {
   color: var(--muted-foreground);
 }
 
-.bond-trade-facts dd {
+:is(.bond-trade-facts, .metal-trade-facts) dd {
   min-width: 0;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
 
-.bond-trade-facts > div:has(+ div) {
+:is(.bond-trade-facts, .metal-trade-facts) > div:has(+ div) {
   padding-bottom: 0.625rem;
   border-bottom: 1px solid var(--border);
+}
+
+.metal-trade-credit a {
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
 }
