@@ -924,6 +924,12 @@ main() {
   BIRJA_TESTED_SOURCE=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["tested_source"])' "$BIRJA_RETAINED_DIR/MANIFEST.json")
   supported_ref "$REF" || { echo "unsupported deployment ref" >&2; exit 2; }
   SCRIPT_ARGS=("$@")
+  if [ -f "$BIRJA_RETAINED_DIR/deploy/metal-release-stage.py" ]; then
+    case "${1:-}" in
+      -h|--help) ;;
+      *) echo "Use the protected metals release stage or birja-deploy --metal-status." >&2; exit 2 ;;
+    esac
+  fi
   if [ -f "$BIRJA_RETAINED_DIR/deploy/bond-release-stage.py" ]; then
     case "${1:-}" in
       -h|--help) ;;
