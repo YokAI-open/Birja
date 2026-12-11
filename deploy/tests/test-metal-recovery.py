@@ -48,7 +48,7 @@ def current_image(campaign, source):
     return directory, identity
 
 
-def execute(archive, archive_sha):
+def execute(archive, archive_sha, *, upgrades, cold_restore, expected_snapshot=None):
     """Use one authenticated toolkit for both independent owned lanes."""
     ops = load("ops-fixtures")
     recovery = ops.r
@@ -62,7 +62,8 @@ def execute(archive, archive_sha):
         campaign = witness.campaign(ops, root, archive, archive_sha)
         try:
             campaign.stage(source, current_image)
-            evidence = campaign.run()
+            evidence = campaign.run(upgrades=upgrades, cold_restore=cold_restore,
+                                    expected_snapshot=expected_snapshot)
             assert recovery.digest(archive) == archive_sha
             return {"archive_sha256": archive_sha, "source": source, **evidence}
         finally:
@@ -72,13 +73,17 @@ def execute(archive, archive_sha):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--upgrades", action="store_true")
+    parser.add_argument("--cold-restore", action="store_true")
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--archive-sha256")
+    parser.add_argument("--expected-snapshot")
     args = parser.parse_args(argv)
-    if not args.upgrades:
-        parser.error("select the populated upgrade lane")
+    if not (args.upgrades or args.cold_restore):
+        parser.error("select at least one recovery lane")
     if bool(args.archive) != bool(args.archive_sha256):
         parser.error("supply the archive and its authenticated SHA-256 together")
+    if args.expected_snapshot and not args.cold_restore:
+        parser.error("snapshot matching requires the encrypted restore lane")
     with tempfile.TemporaryDirectory(prefix="birja-backup-test-metal-package-") as temporary:
         archive = args.archive or (Path(temporary) / "recovery.tar.gz")
         sha = args.archive_sha256
@@ -88,7 +93,8 @@ def main(argv=None):
                            env={"PATH": os.defpath + ":/usr/local/bin", "LANG": "C.UTF-8"})
             with archive.open("rb") as stream:
                 sha = hashlib.file_digest(stream, "sha256").hexdigest()
-        result = execute(archive, sha)
+        result = execute(archive, sha, upgrades=args.upgrades, cold_restore=args.cold_restore,
+                         expected_snapshot=args.expected_snapshot)
         print(json.dumps(result, sort_keys=True))
 
 

@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 from datetime import UTC, datetime, timedelta
@@ -170,10 +171,106 @@ def campaign(ops, root, archive, archive_sha):
             result = {"origin": origin, "transitions": transitions, "inherited": before, "capture": proof["check"]}
             return network, postgres, proof, result
 
-        def run(self):
-            through = self.lane("0031")[3]
-            direct = self.lane("0032")[3]
-            return {"0031_through_0032": through, "direct_0032": direct}
+        def restore_metals(self, postgres, expected_snapshot):
+            from types import SimpleNamespace
+
+            self.assert_lock()
+            self.owned("container", postgres)
+            producer = self.contracts.load("backup-snapshot", self.staged)
+            consumer = self.contracts.load("verify-restore", self.staged)
+            restic = self.staged / "tools/restic"
+            assert recovery.digest(restic) == recovery.RESTIC_SHA
+            repo = self.root / "restic"
+            stage = self.root / "snapshot-0033"
+            stage.mkdir(mode=0o700)
+            job = producer.Job({
+                "_synthetic": True, "state_dir": str(self.root), "password_file": str(self.password),
+                "repository": str(repo), "source_project": "birja-ops-test", "docker_binary": "/usr/bin/docker",
+                "restic_binary": str(restic), "db_user": "birja_test", "db_name": DATABASE,
+                "release": self.image["source_commit"], "timeout_seconds": 120,
+                "max_stage_bytes": 64 * 1024 * 1024,
+            })
+            job.dc = ["/usr/bin/docker", "exec", "-i", postgres]
+            job.bundle, job.start_utc, job.data_epoch = stage, producer.utc(), int(time.time())
+            job.snapshot()
+            expected = json.loads((stage / "manifest.json").read_text())
+            assert expected["revision"] == "0033"
+            shutil.copyfile(self.archive, stage / "recovery.tar.gz")
+            files = ("database.dump", "manifest.json", "recovery.tar.gz")
+            flags = [restic, "--repo", repo, "--password-file", self.password, "--no-cache"]
+            self.command(*flags, "init")
+            output = subprocess.run(
+                list(map(str, flags)) + ["backup", "--json", *files], cwd=stage, env=recovery.ENV,
+                check=True, capture_output=True, timeout=180,
+            ).stdout
+            snapshot, = [line["snapshot_id"] for line in map(json.loads, output.splitlines())
+                         if line.get("message_type") == "summary"]
+            require_snapshot(snapshot, expected_snapshot)
+            try:
+                require_snapshot(snapshot, "0" * 64)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("different encrypted snapshot accepted")
+            restored = self.root / "restored-0033"
+            self.command(*flags, "restore", "--verify", snapshot, "--target", restored, timeout=180)
+            self.command(*flags, "check", "--read-data", timeout=180)
+            for name in files:
+                assert recovery.digest(restored / name) == recovery.digest(stage / name), name
+            assert recovery.digest(restored / "recovery.tar.gz") == self.archive_sha
+            network = self.network("restore-0033")
+            clone = self.postgres(network, self.volume("restore-pg"))
+            redis = self.redis(network, self.volume("restore-redis"))
+            assert self.redis_cmd(redis, "DBSIZE") == b"0"
+            self.docker("exec", clone, "createdb", "-U", "birja_test", DATABASE)
+            self.roles(clone)
+            self.docker("exec", clone, "createdb", "-U", "birja_test", CLONE)
+            self.sql(clone, f"REVOKE CONNECT ON DATABASE {CLONE} FROM PUBLIC,birja_app,birja_scheduler;"
+                     "REVOKE CREATE ON SCHEMA public FROM PUBLIC;"
+                     "GRANT USAGE,CREATE ON SCHEMA public TO birja_migrator;", CLONE)
+            self.docker(
+                "exec", "-i", clone, "pg_restore", "-U", "birja_test", "-d", CLONE,
+                "--role=birja_migrator", "--no-acl", "--no-owner", "--exit-on-error", "--single-transaction",
+                data=(restored / "database.dump").read_bytes(),
+            )
+            with patch.object(consumer, "sql", lambda _, query, db=CLONE: self.sql(clone, query, db)):
+                consumer.restore_closure_authority([], expected)
+                consumer.verify([], expected, quarantined=False)
+            # Only the quarantined and independently authenticated fixture can
+            # now serve the restricted private API. The source remains untouched.
+            self.sql(clone, f"GRANT CONNECT ON DATABASE {CLONE} TO birja_app,birja_scheduler;", CLONE)
+            canonical = self.canonical(clone, self.staged, CLONE)
+            consumer.closure_evidence_matches(canonical, expected)
+            assert canonical["closure_contract"] == expected["closure_contract"]
+            self.assert_lock()
+            print("metal_recovery_isolated_clone=regranted", file=sys.stderr, flush=True)
+            return SimpleNamespace(postgres=clone, network=network, canonical=canonical, proof={
+                "snapshot_id": snapshot, "archive_sha256": self.archive_sha,
+                "manifest_sha256": recovery.digest(restored / "manifest.json"),
+                "dump_sha256": recovery.digest(restored / "database.dump"),
+                "canonical_sha256": fingerprint(canonical), "identity_sequences": len(canonical["identity_state"]),
+                "database_tables": len(canonical["tables"]), "quarantine_regranted": True,
+            })
+
+        def run(self, *, upgrades, cold_restore, expected_snapshot):
+            report = {}
+            if upgrades:
+                report["0031_through_0032"] = self.lane("0031")[3]
+            if upgrades or cold_restore:
+                network, postgres, source, direct = self.lane("0032")
+                if upgrades:
+                    report["direct_0032"] = direct
+            if cold_restore:
+                with self.producer.acquire_operation_lock(self.root / "operation.lock") as lock:
+                    self.descriptor = lock.fileno()
+                    clone = self.restore_metals(postgres, expected_snapshot)
+                    source_before = self.canonical(postgres, self.staged, DATABASE)
+                    assert clone.canonical == source_before
+                    replay = self.witness_run(clone.network, "0033", "replay", source, database=CLONE)
+                    assert self.canonical(clone.postgres, self.staged, CLONE) == clone.canonical
+                    assert self.canonical(postgres, self.staged, DATABASE) == source_before
+                    report["cold_restore"] = clone.proof | {"replay": replay}
+            return report
 
     return MetalRecovery()
 
@@ -190,6 +287,11 @@ def compare_inherited(before, after):
         assert after["metal_roster"] == before["metal_roster"]
     else:
         assert {symbol for _, symbol in after["metal_roster"]} == set(SYMBOLS)
+
+
+def require_snapshot(snapshot, expected):
+    if not re.fullmatch(r"[a-f0-9]{64}", snapshot) or (expected is not None and snapshot != expected):
+        raise ValueError("exact encrypted snapshot identity required")
 
 
 def checked_child(revision, database):
@@ -453,6 +555,22 @@ async def capture(witness, client, owner, scheduler, prior, database):
                     "portfolio_sha256": fingerprint(views), "frozen_metal_daily_rows": 1}}
 
 
+async def replay(witness, client, prior):
+    assert await private_views(witness, client, prior["root"]) == prior["views"]
+    await witness.request(client, "GET", f"/api/v2/portfolios/{prior['frozen_metal']}", 404)
+    await witness.request(client, "GET", f"/api/v2/portfolios/{prior['foreign']}", 404)
+    for trade in prior["originals"]:
+        request = trade["request"]
+        original = await witness.request(client, "GET", trade["path"] + "/receipts/" + request["idempotency_key"], 200)
+        assert original == trade["receipt"], "restored immutable receipt lookup differs from the original"
+        same = await witness.request(client, "POST", trade["path"] + "/confirm", 200,
+                                    headers=witness.csrf(client), json=request)
+        assert same == trade["receipt"], "original receipt changed after the encrypted restore"
+    assert await private_views(witness, client, prior["root"]) == prior["views"]
+    return {"preserved_originals": len(prior["originals"]), "private_views_sha256": fingerprint(prior["views"]),
+            "additional_ledger_effects": 0}
+
+
 async def run_child(name, revision, database, prior):
     import bond_witness as witness
     from sqlalchemy import text
@@ -466,7 +584,7 @@ async def run_child(name, revision, database, prior):
     checked_child(revision, database)
     witness.database_url = role_url
     settings = get_settings()
-    roles = ("birja_migrator", "birja_app", "birja_scheduler")
+    roles = ("birja_app", "birja_scheduler") if name == "replay" else ("birja_migrator", "birja_app", "birja_scheduler")
     engines = {role: create_async_engine(role_url(role, database), connect_args=database_connect_args(settings))
                for role in roles}
     try:
@@ -477,6 +595,10 @@ async def run_child(name, revision, database, prior):
                     assert await require_migrator(conn) == revision
                 elif role != "birja_migrator":
                     assert await require_schema(conn, consumer="portfolio_daily" if role == "birja_scheduler" else "portfolio") == revision
+        if name == "replay":
+            async with witness.app_clients(database) as (client, _, __):
+                client.cookies.update(prior["cookies"])
+                return await replay(witness, client, prior)
         owner = async_sessionmaker(engines["birja_migrator"], expire_on_commit=False)
         scheduler = async_sessionmaker(engines["birja_scheduler"], expire_on_commit=False)
         if name == "inspect":
