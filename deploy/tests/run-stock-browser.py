@@ -32,6 +32,7 @@ METAL_INPUTS = ROOT / (
 METAL_INPUT_TARGET = "/phase32-metal-inputs.json"
 METAL_INPUT_SHA256 = "e84f4c438b2e5aa5fbb140ff8062d4bce06be929a135198c6c0efe108dc72e70"
 METAL_APP_URL = "postgresql+asyncpg://birja_app:syntheticAppE2E@postgres:5432/birja"
+METAL_SERVICE_COMMAND = ["python", "/e2e/metal-price-fixture.py", "scheduler-service"]
 STATIC_COMMAND = [
     "sh", "-c",
     "pnpm run build && exec pnpm exec vite preview --host 0.0.0.0 --port 5173 --strictPort",
@@ -67,8 +68,10 @@ def source_snapshot():
     paths = [ROOT / 'frontend/package-lock.json', ROOT / 'frontend/pnpm-lock.yaml',
              ROOT / 'frontend/Dockerfile', ROOT / 'frontend/vite.config.ts',
              ROOT / 'backend/Dockerfile', ROOT / 'backend/uv.lock',
-             ROOT / 'docker-compose.yml', BOND_INPUTS, BOND_HELPERS, METAL_INPUTS, Path(__file__),
+             ROOT / 'docker-compose.yml', ROOT / 'docker-compose.prod.yml',
+             BOND_INPUTS, BOND_HELPERS, METAL_INPUTS, Path(__file__),
              ROOT / 'deploy/db/bootstrap-roles.sql', ROOT / 'deploy/tests/test-dev-bootstrap.py',
+             ROOT / 'deploy/tests/test-metal-compose.py',
              ROOT / 'deploy/tests/dividend-execution-fixture.py',
              ROOT / 'frontend/index.html', ROOT / 'frontend/public/brand/icon-96.png',
              ROOT / 'frontend/public/brand/logo-240.webp']
@@ -136,6 +139,7 @@ def main():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
+    metal_fixture = args.suite in ("all", "metals")
     envfile = work / "synthetic.env"
     envfile.write_text(
         "ENV=dev\nPOSTGRES_USER=birja\nPOSTGRES_PASSWORD=synthetice2eonly\n"
@@ -143,12 +147,12 @@ def main():
         "OTP_HMAC_SECRET=synthetic-e2e-only-otp-" + "a" * 64 + "\n"
         "JWT_SECRET=synthetic-e2e-only-jwt-" + "b" * 64 + "\n"
         "EMAIL_BACKEND=console\nPRICE_SOURCE=fake\n"
-        "STOCK_DATA_ENABLED=false\nSTOCK_ACTIONS_ENABLED=false\nMETAL_COLLECTION_ENABLED=false\n"
+        "STOCK_DATA_ENABLED=false\nSTOCK_ACTIONS_ENABLED=false\n"
+        f"METAL_COLLECTION_ENABLED={'true' if metal_fixture else 'false'}\n"
     )
     envfile.chmod(0o600)
     catalog_fixture = "1" if args.suite in ("all", "catalog") else "0"
     bond_fixture = args.suite in ("all", "bonds", "metals")
-    metal_fixture = args.suite in ("all", "metals")
     compiled = bond_fixture or metal_fixture
     if metal_fixture and source[METAL_INPUTS.relative_to(ROOT).as_posix()] != METAL_INPUT_SHA256:
         raise RuntimeError("The retained metal qualification input does not match Phase 32")
@@ -211,12 +215,20 @@ def main():
         services["backend"]["tmpfs"] = ["/tmp:size=67108864,mode=1777"]
         services["scheduler"]["tmpfs"] = ["/tmp:size=67108864,mode=1777"]
     if metal_fixture:
+        metal_clock = work / "metal-clock"
+        metal_clock.write_text("initial\n")
+        metal_clock.chmod(0o644)
+        metal_clock_mount = {"type": "bind", "source": str(metal_clock),
+                             "target": "/metal-e2e-clock", "read_only": True}
         qualification_mount = {"type": "bind", "source": str(METAL_INPUTS),
                                "target": METAL_INPUT_TARGET, "read_only": True}
         services["backend"]["volumes"].append(qualification_mount)
         services["backend"]["environment"].update(BIRJA_E2E_METALS="1",
                                                     BIRJA_E2E_METAL_APP_URL=METAL_APP_URL)
-        services["scheduler"]["volumes"] = [services["backend"]["volumes"][0], qualification_mount]
+        services["scheduler"]["command"] = METAL_SERVICE_COMMAND
+        services["scheduler"]["volumes"] = [
+            services["backend"]["volumes"][0], qualification_mount, metal_clock_mount,
+        ]
         services["scheduler"]["environment"].update(BIRJA_E2E_METALS="1",
                                                       BIRJA_E2E_GUARD="phase09-isolated",
                                                       COMPOSE_PROJECT_NAME=PROJECT)
@@ -309,6 +321,60 @@ def main():
             raise RuntimeError(name + " failed; evidence=" + str(work))
         return result
 
+    def scheduler_cycle(label, stage):
+        """Bind a receipt to the owned service process and same PostgreSQL container."""
+        identities = {
+            service: run(f"metal-{label}-{service}", dc + ["ps", "-q", service]).stdout.strip()
+            for service in ("scheduler", "postgres")
+        }
+        if not all(re.fullmatch(r"[a-f0-9]{12,64}", value) for value in identities.values()):
+            raise RuntimeError("Expected owned scheduler and PostgreSQL containers")
+        image, started = run(f"metal-{label}-runtime", [
+            "docker", "inspect", "--type", "container", "--format", "{{.Image}} {{.State.StartedAt}}",
+            identities["scheduler"],
+        ]).stdout.strip().split()
+        if not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
+            raise RuntimeError("Expected exact metal scheduler runtime image")
+        if not re.fullmatch(r"[0-9T:.-]+Z", started):
+            raise RuntimeError("Expected UTC scheduler start time")
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            output = run(f"metal-{label}-log", dc + [
+                "logs", "--no-color", "--no-log-prefix", "--since", started, "scheduler",
+            ], timeout=10).stdout
+            records = [json.loads(line.removeprefix("METAL_E2E ")) for line in output.splitlines()
+                       if line.startswith("METAL_E2E ")]
+            if records:
+                if len(records) != 1 or records[0]["stage"] != stage:
+                    raise RuntimeError("Metal scheduler boot did not report the expected single stage")
+                return {"containers": identities, "image": image, "started_at": started, **records[0]}
+            time.sleep(1)
+        raise RuntimeError("Metal scheduler boot did not produce bounded receipt")
+
+    def check_cycle(cycle, *, accepted, day):
+        if (cycle["role"], cycle["accepted"], cycle["attempts"]) != (
+            "birja_scheduler", accepted, int(accepted > 0),
+        ):
+            raise RuntimeError("Unexpected collection outcome from the active scheduler service")
+        readiness = cycle["after"]
+        if (readiness["schema_revision"] != "0033" or not readiness["ready"]
+                or not readiness["collection_enabled"] or readiness["refusals"]
+                or not readiness["collection"]["can_advance"]
+                or [market["symbol"] for market in readiness["markets"]] != ["XAU", "XAG", "XPT"]
+                or any(not market["eligible"] or market["mark"]["price_date"] != day
+                       for market in readiness["markets"])
+                or readiness["review"]["source"] != "worldspotrate"):
+            raise RuntimeError("Metal readiness disagrees with active collector evidence")
+        if not any(slot["state"] == "complete" and slot["slot"] == 1
+                   and slot["utc_day"] == readiness["checked_at"][:10]
+                   for slot in readiness["collection"]["slots"]):
+            raise RuntimeError("Metal scheduler did not retain the expected UTC slot")
+
+    def check_restart(before, after):
+        if (before["containers"] != after["containers"] or before["image"] != after["image"]
+                or datetime.fromisoformat(before["started_at"]) >= datetime.fromisoformat(after["started_at"])):
+            raise RuntimeError("Scheduler restart did not retain the exact images and database authority")
+
     probes = (
         ("containers", ["ps", "-aq"]),
         ("networks", ["network", "ls", "-q"]),
@@ -367,10 +433,14 @@ def main():
         assert cfg["services"]["backend"]["environment"]["BIRJA_E2E_BONDS"] == (
             "1" if bond_fixture else "0"
         )
-        assert cfg["services"]["scheduler"]["environment"]["METAL_COLLECTION_ENABLED"] == "false"
+        assert cfg["services"]["scheduler"]["environment"]["METAL_COLLECTION_ENABLED"] == (
+            "true" if metal_fixture else "false"
+        )
         if compiled:
             assert cfg["services"]["frontend"]["command"] == STATIC_COMMAND
-            assert cfg["services"]["scheduler"]["command"] == ["python", "-m", "app.tasks.scheduler"]
+            assert cfg["services"]["scheduler"]["command"] == (
+                METAL_SERVICE_COMMAND if metal_fixture else ["python", "-m", "app.tasks.scheduler"]
+            )
             assert cfg["services"]["scheduler"]["environment"]["DATABASE_URL"] == BOND_SCHEDULER_URL
             assert cfg["services"]["backend"]["environment"]["BIRJA_E2E_BOND_SCHEDULER_URL"] == (
                 BOND_SCHEDULER_URL
@@ -380,6 +450,8 @@ def main():
         assert cfg["services"]["backend"]["environment"]["STOCK_DATA_ENABLED"] == "false"
         assert cfg["services"]["scheduler"]["environment"]["PRICE_SOURCE"] == "fake"
         assert cfg["services"]["scheduler"]["environment"]["STOCK_ACTIONS_ENABLED"] == "false"
+        if metal_fixture:
+            run("metal-production-config", [sys.executable, str(ROOT / "deploy/tests/test-metal-compose.py")])
         run("build", dc + ["build", "backend", "scheduler", "frontend"], timeout=900)
         run(
             "up-data",
@@ -448,14 +520,23 @@ def main():
                     sys.executable, str(ROOT / "deploy/tests/test-dev-bootstrap.py"), "--revision", "0033", "--image", runtime,
                 ], timeout=900)
         if metal_fixture:
-            metal_initial = json.loads(run("metal-first-publication", dc + [
-                "exec", "-T", "-e", "METAL_COLLECTION_ENABLED=true", "scheduler", "python",
-                "/e2e/metal-price-fixture.py", "initial",
-            ]).stdout)
-            if metal_initial != {"accepted": 3, "attempts": 1, "role": "birja_scheduler"}:
-                raise RuntimeError("The isolated collector did not publish three qualified marks")
+            metal_initial = scheduler_cycle("first", "initial")
+            check_cycle(metal_initial, accepted=3, day="2026-12-09")
+            if metal_initial["before"]["ready"] or "market_unavailable" not in metal_initial["before"]["refusals"]:
+                raise RuntimeError("No pre-collection market refusal in the empty fixture")
+            run("metal-restart-spent-slot", dc + ["restart", "--timeout", "20", "scheduler"], timeout=45)
+            metal_restarted = scheduler_cycle("spent", "initial")
+            check_restart(metal_initial, metal_restarted)
+            check_cycle(metal_restarted, accepted=0, day="2026-12-09")
+            if metal_restarted["before"] != metal_initial["after"] or metal_restarted["after"] != metal_initial["after"]:
+                raise RuntimeError("Restart changed the spent slot or prior eligible observations")
         run("browser-" + args.suite, pw, timeout=1800 if args.suite == "all" else 900)
         if metal_fixture:
+            metal_clock.write_text("later\n")
+            run("metal-restart-later-day", dc + ["restart", "--timeout", "20", "scheduler"], timeout=45)
+            metal_later = scheduler_cycle("later", "later")
+            check_restart(metal_restarted, metal_later)
+            check_cycle(metal_later, accepted=3, day="2026-12-14")
             if source != source_snapshot():
                 raise RuntimeError('Source drift during metal candidate proof')
             metal_candidate = {
@@ -464,6 +545,7 @@ def main():
                 'compiled_frontend': True, 'runtime_images': json.loads(images.stdout),
                 'backend_runtime_id': runtime, 'qualified_input_sha256': METAL_INPUT_SHA256,
                 'authority': metal_prepared, 'first_publication': metal_initial,
+                'spent_slot_restart': metal_restarted, 'subsequent_publication': metal_later,
             }
             (work / 'metal-candidate.json').write_text(json.dumps(metal_candidate, indent=2) + '\n')
         if bond_fixture:

@@ -19,6 +19,7 @@ ARCHIVE = Path("/phase32-metal-inputs.json")
 ARCHIVE_SHA256 = "e84f4c438b2e5aa5fbb140ff8062d4bce06be929a135198c6c0efe108dc72e70"
 CLOCK_FILE = Path("/tmp/birja-e2e-metal-clock")
 PORTFOLIO_CLOCK_FILE = Path("/tmp/birja-e2e-metal-portfolio-clock")
+SCHEDULER_CLOCK_FILE = Path("/metal-e2e-clock")
 # The stored close is from Dec 9. Move only the sandbox collection clock to
 # the following day's eligible slot. The archived publisher capture is intact.
 INITIAL = datetime(2026, 12, 10, 0, 16, tzinfo=UTC)
@@ -40,6 +41,7 @@ COLLECTION_CLOCKS = {
     "advanced": PENDING,
     "portfolio": PORTFOLIO_COMPLETE,
     "portfolio-partial": PORTFOLIO_PARTIAL,
+    "later": datetime(2026, 12, 15, 0, 16, tzinfo=UTC),
 }
 
 
@@ -234,6 +236,8 @@ def daily_payload(for_date, *, state):
             price = base if state == "advanced" and delta else base - Decimal(delta)
             if state == "advanced" and not delta:
                 price += Decimal("2000" if symbol == "XAU" else "1")
+            if state == "later":
+                price += 11
             if state in {"portfolio", "portfolio-partial"}:
                 price = {"XAU": Decimal("3900.005"), "XAG": Decimal("51.25"),
                          "XPT": Decimal("1450.005")}[symbol]
@@ -246,11 +250,12 @@ def daily_payload(for_date, *, state):
     return csv_text.getvalue().encode()
 
 
-async def collect(state):
-    """Run the real configured scheduler loop in a fresh process with a mock HTTP peer."""
+async def collect(state, *, service=False):
+    """Exercise the scheduler with a fixed clock and an isolated HTTP peer."""
     import httpx
     from app.core.config import get_scheduler_settings
     from app.services import metal_daily
+    from app.tasks.metal_readiness import read_status
     from app.tasks import metal_scheduler, scheduler
     from sqlalchemy import text
 
@@ -276,17 +281,34 @@ async def collect(state):
     original_cycle = metal_scheduler.run_metal_cycle
 
     async def controlled_cycle(*, sessionmaker, http):
+        if service and results:
+            return await original_cycle(sessionmaker=sessionmaker, http=http, clock=lambda: at)
         async with sessionmaker() as db:
             role = await db.scalar(text("SELECT session_user"))
+        if service:
+            before = await read_status(sessionmaker, collection_enabled=True, clock=lambda: at)
         result = await original_cycle(sessionmaker=sessionmaker, http=http, clock=lambda: at)
-        results.append({"role": role, "accepted": result.accepted, "attempts": attempts})
-        stop.set()
+        receipt = {"role": role, "accepted": result.accepted, "attempts": attempts}
+        results.append(receipt)
+        if service:
+            after = await read_status(sessionmaker, collection_enabled=True, clock=lambda: at)
+            print("METAL_E2E " + json.dumps({
+                **receipt, "stage": state,
+                "before": before.model_dump(mode="json"),
+                "after": after.model_dump(mode="json"),
+            }), flush=True)
+        else:
+            stop.set()
         return result
 
     metal_daily.new_daily_client = lambda: httpx.AsyncClient(
         transport=httpx.MockTransport(reply), trust_env=False
     )
     metal_scheduler.run_metal_cycle = controlled_cycle
+    if service:
+        # Preserve normal service startup, health and SIGTERM handling.
+        await scheduler.amain()
+        return
     # The scheduler's normal log stream is not the JSON receipt channel.
     scheduler.configure_logging = lambda: logging.getLogger().setLevel(logging.CRITICAL)
     await asyncio.wait_for(scheduler.amain(stop), timeout=12)
@@ -424,7 +446,13 @@ async def capture(portfolio, state):
 
 if __name__ == "__main__":
     operation, *args = sys.argv[1:]
-    if operation in COLLECTION_CLOCKS and not args:
+    if operation == "scheduler-service" and not args:
+        checked_url("DATABASE_URL", "birja_scheduler")
+        state = SCHEDULER_CLOCK_FILE.read_text().strip()
+        if state not in {"initial", "later"}:
+            raise RuntimeError("Invalid isolated scheduler clock")
+        asyncio.run(collect(state, service=True))
+    elif operation in COLLECTION_CLOCKS and not args:
         asyncio.run(collect(operation))
     elif operation == "portfolio-clock" and len(args) == 2:
         asyncio.run(portfolio_clock(*args))

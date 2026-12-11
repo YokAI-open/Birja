@@ -22,8 +22,12 @@ class BrowserContracts(unittest.TestCase):
     def command(self, *, mutation=None, failure=False, occupied=False,
                 suite='portfolios', timed_out=None, work=None, bootstrap=False):
         calls = []
+        starts = 0
         def run(argv, **kwargs):
+            nonlocal starts
             calls.append(list(argv))
+            if 'restart' in argv:
+                starts += 1
             if argv[0].endswith('/playwright'):
                 self.assertEqual(kwargs['timeout'], 1800 if suite == 'all' else 900)
                 self.assertIn('--workers=1', argv)
@@ -53,7 +57,10 @@ class BrowserContracts(unittest.TestCase):
                 for service in services.values():
                     service.setdefault('environment', {}).update(ENV='dev', EMAIL_BACKEND='console', STOCK_DATA_ENABLED='false', PRICE_SOURCE='fake', STOCK_ACTIONS_ENABLED='false', METAL_COLLECTION_ENABLED=
                         service.get('environment', {}).get('METAL_COLLECTION_ENABLED', 'false'))
-                services['scheduler']['command'] = ["python", "-m", "app.tasks.scheduler"]
+                scheduler = services['scheduler']
+                scheduler.setdefault('command', ["python", "-m", "app.tasks.scheduler"])
+                if suite in ('all', 'metals'):
+                    scheduler['environment']['METAL_COLLECTION_ENABLED'] = 'true'
                 services['frontend']['ports'] = [{'host_ip': '127.0.0.1'}]
                 if mutation == 'mount': services['postgres']['volumes'] = ['/srv/birja:/data']
                 if mutation == 'provider': services['backend']['environment']['STOCK_DATA_ENABLED'] = 'true'
@@ -63,7 +70,8 @@ class BrowserContracts(unittest.TestCase):
                 if mutation == 'project': services['backend']['environment']['COMPOSE_PROJECT_NAME'] = 'another-project'
                 if mutation == 'scheduler': services['scheduler']['environment']['DATABASE_URL'] = 'unused'
                 if mutation == 'compiled': services['frontend']['command'] = ['vite']
-                if mutation == 'metal-network': services['scheduler']['environment']['METAL_COLLECTION_ENABLED'] = 'true'
+                if mutation == 'metal-network': scheduler['command'] = ['python', '-m', 'app.tasks.scheduler']
+                if mutation == 'metal-disabled': scheduler['environment']['METAL_COLLECTION_ENABLED'] = 'false'
                 output = json.dumps({'name': runner.PROJECT, 'services': services})
             if 'metal-prepare' in argv:
                 output = json.dumps({'revision': ('0032' if mutation == 'metal-revision' else '0033'),
@@ -76,8 +84,34 @@ class BrowserContracts(unittest.TestCase):
                 output = json.dumps({'revision': revision, 'publisher': 'birja_migrator'})
             if argv[-3:] == ['ps', '-q', 'backend']:
                 output = 'a' * 64
+            if argv[-3:] == ['ps', '-q', 'scheduler']:
+                output = 'c' * 64
+            if argv[-3:] == ['ps', '-q', 'postgres']:
+                output = ('f' if mutation == 'metal-restarted-database' and starts else 'd') * 64
             if '--format' in argv and '{{.Image}}' in argv:
                 output = 'sha256:' + 'b' * 64
+            if '--format' in argv and '{{.Image}} {{.State.StartedAt}}' in argv:
+                output = 'sha256:' + 'b' * 64 + f' 2026-12-11T00:00:0{starts}Z'
+            if 'logs' in argv and '--since' in argv:
+                stage = 'later' if starts == 2 else 'initial'
+                day = '2026-12-14' if starts == 2 else '2026-12-09'
+                slot_day = '2026-12-15' if starts == 2 else '2026-12-10'
+                readiness = {
+                    'schema_revision': '0033', 'ready': True, 'refusals': [],
+                    'collection_enabled': True, 'checked_at': slot_day + 'T00:16:00Z',
+                    'review': {'source': 'worldspotrate'},
+                    'collection': {'can_advance': True, 'slots': [
+                        {'utc_day': slot_day, 'slot': 1, 'state': 'complete'},
+                    ]},
+                    'markets': [{'symbol': name, 'eligible': True, 'mark': {'price_date': day}}
+                                for name in ('XAU', 'XAG', 'XPT')],
+                }
+                before = readiness if starts else {'ready': False, 'refusals': ['market_unavailable']}
+                output = 'METAL_E2E ' + json.dumps({
+                    'stage': stage, 'role': 'birja_scheduler', 'accepted': 0 if starts == 1 else 3,
+                    'attempts': int(starts != 1 or mutation == 'metal-repeated-attempt'),
+                    'before': before, 'after': readiness,
+                })
             if 'images' in argv and '--format' in argv:
                 output = '[{"Service":"backend","ID":"a"}]'
             code = 1 if failure and argv[0].endswith('/playwright') else 0
@@ -151,13 +185,27 @@ class BrowserContracts(unittest.TestCase):
         self.assertEqual([arg for arg in browser if arg.endswith('.spec.ts')],
                          ['e2e/metal-trades.spec.ts', 'e2e/metal-portfolio.spec.ts'])
         enrolled = next(i for i, call in enumerate(calls) if 'metal-prepare' in call)
-        initial = next(i for i, call in enumerate(calls) if '/e2e/metal-price-fixture.py' in call)
-        self.assertLess(enrolled, initial)
-        self.assertLess(initial, calls.index(browser))
-        refused = self.command(suite='metals', mutation='metal-network')
-        self.assertFalse(any('build' in call for call in refused))
+        starts = [i for i, call in enumerate(calls) if 'logs' in call and '--since' in call]
+        restarts = [i for i, call in enumerate(calls) if 'restart' in call]
+        production = next(i for i, call in enumerate(calls)
+                          if any(arg.endswith('test-metal-compose.py') for arg in call))
+        self.assertEqual(len(starts), 3)
+        self.assertEqual(len(restarts), 2)
+        self.assertEqual(sorted([production, enrolled, starts[0], restarts[0], starts[1],
+                                 calls.index(browser), restarts[1], starts[2]]),
+                         [production, enrolled, starts[0], restarts[0], starts[1],
+                          calls.index(browser), restarts[1], starts[2]])
+        for mutation in ('metal-network', 'metal-disabled'):
+            refused = self.command(suite='metals', mutation=mutation)
+            self.assertFalse(any('build' in call for call in refused))
         old_schema = self.command(suite='metals', mutation='metal-revision')
         self.assertFalse(any(call[0].endswith('/playwright') for call in old_schema))
+
+    def test_metal_scheduler_restart_must_retain_database_and_spent_slot(self):
+        for mutation in ('metal-repeated-attempt', 'metal-restarted-database'):
+            with self.subTest(mutation=mutation):
+                calls = self.command(suite='metals', mutation=mutation)
+                self.assertFalse(any(call[0].endswith('/playwright') for call in calls))
 
     def test_bond_runner_rejects_noncompiled_frontend_and_unrestricted_scheduler(self):
         for mutation in ('scheduler', 'compiled', 'revision'):
