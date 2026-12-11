@@ -189,8 +189,11 @@ PORTFOLIO_PAYLOAD_V11 = PORTFOLIO_PAYLOAD_V10 + [
     'backend/app/services/metal_trade_math.py',
     'backend/app/services/metal_trading.py',
     'backend/app/services/metal_valuation.py',
+    'backend/app/tasks/metal_readiness.py',
     'backend/app/tasks/metal_scheduler.py',
     'docker-compose.prod.yml',
+    'deploy/deploy-entrypoint.sh',
+    'deploy/deploy.sh',
     'deploy/metal-release-stage.py',
 ]
 CLOSURE_REVISIONS = ('0023', '0024', '0025', '0026', '0027', '0028', '0029', '0031', '0033')

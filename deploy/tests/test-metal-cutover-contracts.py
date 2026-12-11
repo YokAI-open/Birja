@@ -4,8 +4,12 @@
 import copy
 from decimal import Decimal
 import importlib.util
+import json
+import os
 import socket
+import subprocess
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -81,6 +85,37 @@ class RequestContracts(unittest.TestCase):
         self.assertIn("['--approved-operation', 'bond-0031-cutover', '--tested-source']", shell)
         self.assertIn("['--approved-operation', 'bond-0031-runtime-update', '--tested-source']", shell)
         self.assertIn("'--dividend-status'", shell)
+
+    def test_candidate_config_uses_a_separate_network_and_pinned_volume_pair(self):
+        stage = load_stage()
+        spec = importlib.util.spec_from_file_location("metal_compose", ROOT / "deploy/tests/test-metal-compose.py")
+        fixture = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixture)
+        env = {key: os.environ[key] for key in ("PATH", "HOME")}
+        env.update(fixture.FIXTURE | {
+            "BIRJA_APP_DIR": str(ROOT), "BIRJA_OPS_DIR": str(ROOT),
+            "BIRJA_MIGRATOR_CONTEXT": str(ROOT / "backend"), "METAL_COLLECTION_ENABLED": "true",
+        })
+        with tempfile.TemporaryDirectory(prefix="birja-metal-projection-") as temp:
+            volume = Path(temp) / "volumes.json"
+            networks = Path(temp) / "networks.yml"
+            volumes = stage.ops.binding_overlay({"volumes": request()["volumes"]})
+            volume.write_text(json.dumps({"volumes": volumes}))
+            networks.write_bytes(stage.CANDIDATE_NETWORKS)
+            raw = subprocess.check_output([
+                "docker", "compose", "--project-name", stage.PROJECT, "--env-file", "/dev/null",
+                "-f", str(ROOT / "docker-compose.prod.yml"), "-f", str(ROOT / "deploy/db-security.compose.yml"),
+                "-f", volume, "-f", networks, "--profile", "migrate", "config", "--format", "json",
+            ], cwd=ROOT, env=env, timeout=20)
+        config = json.loads(raw)
+        self.assertEqual(config["name"], stage.PROJECT)
+        self.assertEqual(config["volumes"], volumes)
+        self.assertFalse(config["services"]["backend"].get("ports"))
+        self.assertEqual(config["services"]["scheduler"]["environment"]["METAL_COLLECTION_ENABLED"], "true")
+        self.assertTrue(config["networks"]["data"]["internal"])
+        self.assertFalse(config["networks"]["app"].get("ipam"))
+        for name, network in config["networks"].items():
+            self.assertEqual(network["name"], f"{stage.PROJECT}_{name}")
 
 
 def stage_report(at=NOW):
@@ -160,7 +195,7 @@ def sample_fills():
                 "quantity_after": "0.001" if side == "buy" else "0.000",
                 "executed_at": f"2026-12-08T00:30:{trade_id:02d}Z", "mark": mark,
             }
-            history = {"id": str(trade_id), "kind": "metal_trade", "asset_type": "metal", "symbol": symbol,
+            history = {"id": f"metal_trade:{trade_id}", "kind": "metal_trade", "asset_type": "metal", "symbol": symbol,
                        "name": name, "side": side, "quantity": receipt["quantity"], "cash_delta": str(delta),
                        "filled_at": receipt["executed_at"], "recorded_at": receipt["executed_at"], "mark": mark}
             legs.append({"receipt": receipt, "replay": copy.deepcopy(receipt), "history": history})
