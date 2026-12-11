@@ -188,7 +188,7 @@ scheduler because the source's full-history CSV grows daily.
 3. An automated preflight on the actual production target applies the same acceptance rules as release CI. It verifies effective release configuration, admitted source, a usable quote for each metal, the collector's ability to advance and the applicable trading window. A failed preflight prevents rollout.
 4. After deployment, a real-source simulated buy and sell for each metal reconcile to the serving receipt, cash, holdings and private History. A subsequent collection cycle and an independent restore pass before milestone completion.
 
-**Plans**: 2 of 9 complete
+**Plans**: 6 of 9 complete
 
 **Wave 1**
 
