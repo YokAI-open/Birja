@@ -23,12 +23,14 @@ class BrowserContracts(unittest.TestCase):
                 suite='portfolios', timed_out=None, work=None, bootstrap=False):
         calls = []
         starts = 0
+        browser_ran = False
         def run(argv, **kwargs):
-            nonlocal starts
+            nonlocal starts, browser_ran
             calls.append(list(argv))
             if 'restart' in argv:
                 starts += 1
             if argv[0].endswith('/playwright'):
+                browser_ran = True
                 self.assertEqual(kwargs['timeout'], 1800 if suite == 'all' else 900)
                 self.assertIn('--workers=1', argv)
                 self.assertIn('--retries=0', argv)
@@ -85,13 +87,24 @@ class BrowserContracts(unittest.TestCase):
             if argv[-3:] == ['ps', '-q', 'backend']:
                 output = 'a' * 64
             if argv[-3:] == ['ps', '-q', 'scheduler']:
-                output = 'c' * 64
+                browser_recreated_scheduler = browser_ran and (
+                    suite == 'all' or mutation == 'metal-browser-replaced-scheduler'
+                )
+                if mutation == 'metal-later-replaced-scheduler' and starts == 2:
+                    output = 'e' * 64
+                else:
+                    output = ('f' if browser_recreated_scheduler else 'c') * 64
             if argv[-3:] == ['ps', '-q', 'postgres']:
-                output = ('f' if mutation == 'metal-restarted-database' and starts else 'd') * 64
+                database_changed = (
+                    mutation == 'metal-restarted-database' and starts
+                    or mutation == 'metal-browser-replaced-database' and browser_ran
+                )
+                output = ('f' if database_changed else 'd') * 64
             if '--format' in argv and '{{.Image}}' in argv:
                 output = 'sha256:' + 'b' * 64
             if '--format' in argv and '{{.Image}} {{.State.StartedAt}}' in argv:
-                output = 'sha256:' + 'b' * 64 + f' 2026-12-11T00:00:0{starts}Z'
+                image_char = 'e' if mutation == 'metal-browser-replaced-image' and browser_ran else 'b'
+                output = 'sha256:' + image_char * 64 + f' 2026-12-11T00:00:0{starts}Z'
             if 'logs' in argv and '--since' in argv:
                 stage = 'later' if starts == 2 else 'initial'
                 day = '2026-12-14' if starts == 2 else '2026-12-09'
@@ -206,6 +219,21 @@ class BrowserContracts(unittest.TestCase):
             with self.subTest(mutation=mutation):
                 calls = self.command(suite='metals', mutation=mutation)
                 self.assertFalse(any(call[0].endswith('/playwright') for call in calls))
+
+    def test_metals_restart_after_bond_browser_recreates_scheduler(self):
+        self.command(suite='all')
+
+    def test_standalone_metals_browser_cannot_replace_scheduler(self):
+        calls = self.command(suite='metals', mutation='metal-browser-replaced-scheduler')
+        self.assertEqual(sum('restart' in call for call in calls), 1)
+
+    def test_metal_recovery_refuses_drift_during_and_after_browser(self):
+        for mutation in ('metal-browser-replaced-database', 'metal-browser-replaced-image',
+                         'metal-later-replaced-scheduler'):
+            with self.subTest(mutation=mutation):
+                calls = self.command(suite='all', mutation=mutation)
+                restarts = [call for call in calls if 'restart' in call]
+                self.assertEqual(len(restarts), 2 if mutation == 'metal-later-replaced-scheduler' else 1)
 
     def test_bond_runner_rejects_noncompiled_frontend_and_unrestricted_scheduler(self):
         for mutation in ('scheduler', 'compiled', 'revision'):

@@ -321,8 +321,7 @@ def main():
             raise RuntimeError(name + " failed; evidence=" + str(work))
         return result
 
-    def scheduler_cycle(label, stage):
-        """Bind a receipt to the owned service process and same PostgreSQL container."""
+    def scheduler_runtime(label):
         identities = {
             service: run(f"metal-{label}-{service}", dc + ["ps", "-q", service]).stdout.strip()
             for service in ("scheduler", "postgres")
@@ -337,17 +336,22 @@ def main():
             raise RuntimeError("Expected exact metal scheduler runtime image")
         if not re.fullmatch(r"[0-9T:.-]+Z", started):
             raise RuntimeError("Expected UTC scheduler start time")
+        return {"containers": identities, "image": image, "started_at": started}
+
+    def scheduler_cycle(label, stage):
+        """Bind a receipt to the owned service process and same PostgreSQL container."""
+        runtime = scheduler_runtime(label)
         deadline = time.monotonic() + 40
         while time.monotonic() < deadline:
             output = run(f"metal-{label}-log", dc + [
-                "logs", "--no-color", "--no-log-prefix", "--since", started, "scheduler",
+                "logs", "--no-color", "--no-log-prefix", "--since", runtime["started_at"], "scheduler",
             ], timeout=10).stdout
             records = [json.loads(line.removeprefix("METAL_E2E ")) for line in output.splitlines()
                        if line.startswith("METAL_E2E ")]
             if records:
                 if len(records) != 1 or records[0]["stage"] != stage:
                     raise RuntimeError("Metal scheduler boot did not report the expected single stage")
-                return {"containers": identities, "image": image, "started_at": started, **records[0]}
+                return {**records[0], **runtime}
             time.sleep(1)
         raise RuntimeError("Metal scheduler boot did not produce bounded receipt")
 
@@ -532,10 +536,20 @@ def main():
                 raise RuntimeError("Restart changed the spent slot or prior eligible observations")
         run("browser-" + args.suite, pw, timeout=1800 if args.suite == "all" else 900)
         if metal_fixture:
+            # The bond journey recreates the scheduler to verify receipt replay.
+            # Carry its image and database through the browser suite, then bind
+            # the later-day restart to the scheduler instance now running.
+            metal_before_later = scheduler_runtime("before-later")
+            if (metal_restarted["containers"]["postgres"] != metal_before_later["containers"]["postgres"]
+                    or metal_restarted["image"] != metal_before_later["image"]):
+                raise RuntimeError("Browser suite changed the metal scheduler image or database")
+            if (args.suite == "metals" and metal_restarted["containers"]["scheduler"]
+                    != metal_before_later["containers"]["scheduler"]):
+                raise RuntimeError("Metals browser suite replaced its scheduler container")
             metal_clock.write_text("later\n")
             run("metal-restart-later-day", dc + ["restart", "--timeout", "20", "scheduler"], timeout=45)
             metal_later = scheduler_cycle("later", "later")
-            check_restart(metal_restarted, metal_later)
+            check_restart(metal_before_later, metal_later)
             check_cycle(metal_later, accepted=3, day="2026-12-14")
             if source != source_snapshot():
                 raise RuntimeError('Source drift during metal candidate proof')
@@ -545,7 +559,8 @@ def main():
                 'compiled_frontend': True, 'runtime_images': json.loads(images.stdout),
                 'backend_runtime_id': runtime, 'qualified_input_sha256': METAL_INPUT_SHA256,
                 'authority': metal_prepared, 'first_publication': metal_initial,
-                'spent_slot_restart': metal_restarted, 'subsequent_publication': metal_later,
+                'spent_slot_restart': metal_restarted,
+                'before_subsequent_restart': metal_before_later, 'subsequent_publication': metal_later,
             }
             (work / 'metal-candidate.json').write_text(json.dumps(metal_candidate, indent=2) + '\n')
         if bond_fixture:
