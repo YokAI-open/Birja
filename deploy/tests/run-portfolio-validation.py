@@ -872,6 +872,7 @@ def execute_current_stage(operations, guard):
 
 
 METAL_CUTOVER_CASES = (
+    "RequestContracts.test_predecessor_retained_hba_requires_exact_current_images",
     "RequestContracts.test_preflight_refuses_unapproved_host_before_transport",
     "RequestContracts.test_candidate_config_uses_a_separate_network_and_pinned_volume_pair",
     "ControllerContracts.test_selected_route_rolls_back_before_intent_and_preserves_writes_after_intent",
