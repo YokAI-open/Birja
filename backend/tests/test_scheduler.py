@@ -63,9 +63,12 @@ async def test_independent_stock_loops(
     posting = actions_enabled and posting_enabled
 
     async def run_loop(*, cycle, interval, stop, heartbeat=scheduler.HEARTBEAT_PATH):
-        # This case counts the scheduled health-bearing loops. Independent
-        # demand and halt checks have their own scheduler wiring tests.
-        if heartbeat is None:
+        # Include the action loop, which polls for an eligible collection
+        # window independently of the scheduler health heartbeat.
+        if cycle.__name__ == "action_cycle":
+            assert heartbeat is None
+            assert interval == scheduler.ACTION_WINDOW_CHECK_SECONDS
+        elif heartbeat is None:
             return
         result = await cycle()
         seen.append(result.accepted)

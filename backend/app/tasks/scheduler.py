@@ -45,6 +45,7 @@ LOCK_KEY = "sim:lock:price-refresh"
 LOCK_TTL_MS = 45_000
 CYCLE_TIMEOUT_S = 40
 SOURCE_TIMEOUT_S = 35
+ACTION_WINDOW_CHECK_SECONDS = 5
 
 _RELEASE_LUA = (
     "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) "
@@ -479,7 +480,9 @@ async def amain(stop: asyncio.Event | None = None) -> None:
                     logger.warning("action loop failed: %s", type(exc).__name__)
                     return CycleResult("source_error")
 
-            loops.append((action_cycle, settings.stock_actions_poll_interval_seconds))
+            # The collector enforces the configured cadence in Redis. A loop
+            # tick just before that window expires must only defer briefly.
+            background_checks.append((action_cycle, ACTION_WINDOW_CHECK_SECONDS))
         if settings.stock_actions_enabled and settings.stock_dividend_posting_enabled:
             from app.tasks.dividends import DividendCursor, run_dividend_cycle
 

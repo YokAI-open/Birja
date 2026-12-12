@@ -192,6 +192,14 @@ def projected_posture(config, binding, module, *, runtime=None, collection=None)
     return posture
 
 
+def require_predecessor_datastores(module, binding):
+    # A preceding application-only rollout can leave PostgreSQL mounted to
+    # the byte-identical HBA policy from an authenticated retained release.
+    for service, image in module.images().items():
+        require(ops.inspect_service(service)["Image"] == image)
+    module.check_running(binding, before_upgrade=True)
+
+
 def predecessor(request, release, backup, lock, *, require_writers=True):
     ops.verify_ops(release, request["previous_release"])
     _, head, _ = ops.serving_checkout(lock)
@@ -202,7 +210,7 @@ def predecessor(request, release, backup, lock, *, require_writers=True):
     binding = module.read_bindings()
     require(all(binding["volumes"][name]["candidate"] == request["volumes"][name]["original"]
                 for name in ops.DATASTORES))
-    module.check_running(binding)
+    require_predecessor_datastores(module, binding)
     volumes = module.inspect_volumes({"volumes": request["volumes"]})
     compose, env, config = ops.render(release, lock=lock)
     require(revision(compose, env, lock) == request["previous_revision"])

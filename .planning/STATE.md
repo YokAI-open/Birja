@@ -3,9 +3,9 @@ gsd_state_version: 1.0
 milestone: v1.8
 milestone_name: Precious Metals Trading
 status: executing
-stopped_at: Plan 35-06 locally qualified. Continue with 35-07.
-last_updated: "2026-12-11T09:56:20.053Z"
-last_activity: 2026-12-11 -- Plan 35-06 local recovery and rollback checks verified
+stopped_at: PR 80 merged into develop. Release 0.13.0 prepared locally for Plan 35-07.
+last_updated: "2026-12-11T19:37:24Z"
+last_activity: 2026-12-11 -- Integrated the metals feature and prepared release 0.13.0
 progress:
   total_phases: 4
   completed_phases: 3
@@ -29,10 +29,11 @@ Current focus is Phase 35 current-source recovery and production metal trading.
 
 Phase: 35 (Verify recovery and production metal trading) — EXECUTING
 Plan: 6 of 9 complete. Continue with 35-07.
-Status: Ready for release qualification
-Last activity: 2026-12-11 -- Plan 35-06 local recovery and rollback checks verified
+Status: Release branch ready for publication approval
+Last activity: 2026-12-11 -- Integrated the metals feature and prepared release 0.13.0
 
 [Phase 35 local qualification](phases/35-verify-recovery-and-production-metal-trading/35-LOCAL-QUALIFICATION.md)
+[Phase 35 release evidence](phases/35-verify-recovery-and-production-metal-trading/35-RELEASE.md)
 
 ## Precious-metal source qualification
 
@@ -170,6 +171,6 @@ December 5. That test used the previous release. [Renewal recheck](phases/26-res
 
 ## Session
 
-Last Date: 2026-12-11T09:56:20.037Z
-Stopped at: Plan 35-06 locally qualified. Continue with 35-07.
+Last Date: 2026-12-11T19:37:24Z
+Stopped at: PR 80 merged into develop. Release 0.13.0 prepared locally for Plan 35-07.
 Resume file: phases/35-verify-recovery-and-production-metal-trading/35-07-PLAN.md

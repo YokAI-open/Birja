@@ -65,6 +65,27 @@ def request():
 
 
 class RequestContracts(unittest.TestCase):
+    def test_predecessor_retained_hba_requires_exact_current_images(self):
+        stage = load_stage()
+        approved = {"postgres": "sha256:" + "a" * 64, "redis": "sha256:" + "b" * 64}
+        binding = {"project": "birja-prod", "volumes": request()["volumes"]}
+        module = SimpleNamespace(images=lambda: approved, check_running=Mock())
+        images = approved.copy()
+        with patch.object(stage.ops, "inspect_service", side_effect=lambda service: {"Image": images[service]}):
+            stage.require_predecessor_datastores(module, binding)
+            module.check_running.assert_called_once_with(binding, before_upgrade=True)
+            module.check_running.reset_mock()
+            for service, image in approved.items():
+                with self.subTest(service=service):
+                    images[service] = "sha256:" + "c" * 64
+                    with self.assertRaises(ValueError):
+                        stage.require_predecessor_datastores(module, binding)
+                    module.check_running.assert_not_called()
+                    images[service] = image
+            module.check_running.side_effect = ValueError("retained policy mismatch")
+            with self.assertRaisesRegex(ValueError, "retained policy mismatch"):
+                stage.require_predecessor_datastores(module, binding)
+
     def test_preflight_refuses_unapproved_host_before_transport(self):
         stage = load_stage()
         with (patch.object(stage.os, "geteuid", return_value=0),
