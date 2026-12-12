@@ -19,7 +19,11 @@ export function PortfolioFreshness({
   const historical = portfolio.holdings.some(
     (h) => h.stock_mark?.mark_mode === "closed" || h.stock_mark?.mark_mode === "halted",
   );
-  const oldest = oldestHoldingAge(portfolio.holdings, elapsed);
+  const oldest = oldestHoldingAge(
+    portfolio.holdings.filter((h) => h.asset_class !== "metal"),
+    elapsed,
+  );
+  const usesDailyPrices = portfolio.holdings.some((h) => h.metal_mark?.state === "valued");
   const status =
     oldest === null
       ? null
@@ -38,7 +42,9 @@ export function PortfolioFreshness({
       ? "Values include dated stock marks"
       : status
         ? statusLabel(status)
-        : "No market prices needed";
+        : usesDailyPrices
+          ? "Values include daily metal prices"
+          : "No market prices needed";
   // Only semantic state and request transitions enter the live region. Ages and
   // full timestamps below remain readable without announcing each display tick.
   const announcement = isFetching

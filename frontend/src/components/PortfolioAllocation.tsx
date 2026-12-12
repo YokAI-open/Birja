@@ -19,9 +19,20 @@ export function PortfolioAllocation({ portfolio }: { portfolio: Portfolio }) {
     (portfolio.pending_bond_cash.length > 0 ||
       portfolio.holdings.some((holding) => holding.asset_class === "bond") ||
       (portfolio.unvalued_bond_count ?? 0) > 0);
-  const classes = showBonds
-    ? [...assetClasses, { key: "bonds", label: "Bonds", fill: "bg-primary" } as const]
-    : assetClasses;
+  const showMetals =
+    portfolio.class_values.metals !== undefined &&
+    portfolio.holdings.some((holding) => holding.asset_class === "metal");
+  const classes = [
+    ...assetClasses,
+    ...(showBonds ? [{ key: "bonds", label: "Bonds", fill: "bg-primary" } as const] : []),
+    ...(showMetals ? [{ key: "metals", label: "Metals", fill: "bg-warn-text" } as const] : []),
+  ];
+  const columns =
+    showBonds && showMetals
+      ? "grid-cols-2 min-[741px]:grid-cols-3"
+      : showBonds || showMetals
+        ? "portfolio-allocation-with-bonds"
+        : "grid-cols-3";
   return (
     <section aria-label="Portfolio allocation" className="flex min-w-0 flex-col gap-3">
       {portfolio.valuation_complete &&
@@ -46,10 +57,7 @@ export function PortfolioAllocation({ portfolio }: { portfolio: Portfolio }) {
           ) : null;
         })}
       </div>
-      <ul
-        aria-label="Allocation"
-        className={`grid min-w-0 gap-2 ${showBonds ? "portfolio-allocation-with-bonds" : "grid-cols-3"}`}
-      >
+      <ul aria-label="Allocation" className={`grid min-w-0 gap-2 ${columns}`}>
         {classes.map(({ key, label, fill }) => {
           const percent = portfolio.class_allocation_percent[key] ?? null;
           const value = portfolio.class_values[key] ?? null;

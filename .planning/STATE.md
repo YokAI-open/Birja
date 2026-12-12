@@ -1,17 +1,17 @@
 ---
 gsd_state_version: 1.0
-milestone: v1.7
-milestone_name: U.S. Bond Trading
+milestone: v1.8
+milestone_name: Precious Metals Trading
 status: executing
-stopped_at: Phase 31 plans 01–06 passed locally. PR #67 passed CI and merged. Plan 07 is preparing the release PR.
-last_updated: "2026-12-08T06:57:39Z"
-last_activity: 2026-12-08 -- Merged PR #67 after all six checks and prepared Birja 0.12.0
+stopped_at: PR 80 merged into develop. Release 0.13.0 prepared locally for Plan 35-07.
+last_updated: "2026-12-11T19:37:24Z"
+last_activity: 2026-12-11 -- Integrated the metals feature and prepared release 0.13.0
 progress:
   total_phases: 4
   completed_phases: 3
-  total_plans: 29
-  completed_plans: 26
-  percent: 90
+  total_plans: 27
+  completed_plans: 24
+  percent: 75
 ---
 
 # Project State
@@ -21,18 +21,49 @@ progress:
 Core value: Make a trade at a real, recent price and see its value and
 return to the cent. [Project](PROJECT.md)
 
-Current focus: Execute Phase 31 encrypted recovery through schema 0031,
-validate the exact release and confirm both bond categories on the serving site.
-[Project](PROJECT.md#current-milestone-v17-us-bond-trading)
+Current focus is Phase 35 current-source recovery and production metal trading.
+[Project](PROJECT.md#current-milestone-v18-precious-metals-trading) ·
+[Roadmap](ROADMAP.md#phase-35-verify-recovery-and-production-metal-trading)
 
 ## Current Position
 
-Phase: 31 (Verify recovery and production trading) — EXECUTING
-Plan: 7 of 9 (6 plans verified locally)
-Status: Preparing Birja 0.12.0 release PR
-Last activity: 2026-12-08 -- Merged PR #67 after all six checks and prepared Birja 0.12.0
+Phase: 35 (Verify recovery and production metal trading) — EXECUTING
+Plan: 6 of 9 complete. Continue with 35-07.
+Status: Release branch ready for publication approval
+Last activity: 2026-12-11 -- Integrated the metals feature and prepared release 0.13.0
 
-Progress: 3 of 4 phases complete.
+[Phase 35 local qualification](phases/35-verify-recovery-and-production-metal-trading/35-LOCAL-QUALIFICATION.md)
+[Phase 35 release evidence](phases/35-verify-recovery-and-production-metal-trading/35-RELEASE.md)
+
+## Precious-metal source qualification
+
+Phase 32 verified METAL-01 and METAL-02 for the WorldSpotRate daily USD close
+of XAU, XAG and XPT. Both fixed-clock offline replays, expiry checks and
+219 combined regression tests passed. Phase 33 owns scheduled collection and
+fractional fills, including transport headroom for the growing source file.
+[Qualification](phases/32-qualify-precious-metal-sources-and-prices/32-QUALIFICATION.md) ·
+[Verification](phases/32-qualify-precious-metal-sources-and-prices/32-VERIFICATION.md)
+
+## Precious-metal trading candidate
+
+Phase 33 verified all eight requirements on schema `0032`. The compiled
+candidate completed six browser trades for XAU, XAG and XPT with exact
+cash, positions and immutable receipt recovery. The full default Chromium
+run passed 118 cases and recorded one production-only CSP skip. Phase 34
+covers priced holdings, allocation, returns and History. Phase 35 qualifies
+current-source recovery and production activation.
+[Candidate](phases/33-trade-precious-metals-in-existing-portfolios/33-CANDIDATE.md) ·
+[Verification](phases/33-trade-precious-metals-in-existing-portfolios/33-VERIFICATION.md)
+
+## Precious-metal portfolio candidate
+
+Phase 34 verified METAL-11 through METAL-13 on schema `0033`. The compiled
+candidate reconciled exact valuations and daily records, nullable expired
+values, filtered private History and frozen closure. The affected Chromium
+campaign passed 34 cases across six specs. Phase 35 qualifies current-source
+hosted recovery, new production configuration and live serving transactions.
+[Candidate](phases/34-reconcile-metal-holdings-and-history/34-CANDIDATE.md) ·
+[Verification](phases/34-reconcile-metal-holdings-and-history/34-VERIFICATION.md)
 
 ## Bond source qualification
 
@@ -76,11 +107,16 @@ Phases 26 and 27. [Handoff](milestones/v1.6-OPEN-HANDOFF.md)
 
 ### Decisions
 
+- The owner approved XAU, XAG and XPT simulated trading in existing USD
+  portfolios. Prefer qualified intraday prices with delay up to 15 minutes.
+  An independently qualified daily reference is acceptable when suitable
+  free intraday prices are unavailable. [Requirements](REQUIREMENTS.md)
+
 - The owner approved BOND-01 through BOND-20 for nominal USD Treasuries
   and reviewed U.S. corporate bonds. The simulator may use explicitly
   labelled model prices from verified market yields. Bond trades use
   the selected private portfolio, immediate virtual settlement and zero
-  fees or added spread. [Requirements](REQUIREMENTS.md)
+  fees or added spread. [Requirements](milestones/v1.7-REQUIREMENTS.md)
 
 - The owner approved DIV-06 through DIV-13 and the two-phase roadmap.
 - The configured production launch date uses `America/New_York`. A verified
@@ -110,6 +146,9 @@ December 5. That test used the previous release. [Renewal recheck](phases/26-res
 
 ## Carried Context
 
+- Phase 31 Plan 09 remains open for bond production acceptance and renewal.
+  [Bond handoff](milestones/v1.7-OPEN-HANDOFF.md)
+
 - The existing ownership and dividend accounting paths have isolated proof.
   [Phase 8 verification](phases/08-corporate-action-safe-ownership/08-VERIFICATION.md) ·
   [Phase 10 verification](phases/10-dividend-cash-and-event-history/10-VERIFICATION.md)
@@ -132,6 +171,6 @@ December 5. That test used the previous release. [Renewal recheck](phases/26-res
 
 ## Session
 
-Last Date: 2026-12-08
-Stopped at: Phase 31 plans 01–06 passed locally. PR #67 passed CI and merged. Plan 07 is preparing the release PR.
-Resume file: phases/31-verify-recovery-and-production-trading/31-07-PLAN.md
+Last Date: 2026-12-11T19:37:24Z
+Stopped at: PR 80 merged into develop. Release 0.13.0 prepared locally for Plan 35-07.
+Resume file: phases/35-verify-recovery-and-production-metal-trading/35-07-PLAN.md

@@ -74,6 +74,10 @@ CRITICAL_MODULES = (
     "app/services/bond_payment_rules.py",
     "app/tasks/bond_publish.py",
     "app/tasks/bond_payments.py",
+    "app/services/metal_trade_math.py",
+    "app/services/metal_trading.py",
+    "app/services/metal_valuation.py",
+    "app/api/v2/metal_trades.py",
 )
 
 

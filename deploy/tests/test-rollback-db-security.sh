@@ -49,7 +49,8 @@ def options(argv):
             ('deploy-recovery-v3',2,'0020'), ('deploy-recovery-v4',3,'0023'),
             ('deploy-recovery-v5',4,'0024'), ('deploy-recovery-v7',6,'0026'),
             ('deploy-recovery-v8',7,'0027'), ('deploy-recovery-v9',8,'0028'),
-            ('deploy-recovery-v10',9,'0029'), ('deploy-recovery-v11',10,'0031')}
+            ('deploy-recovery-v10',9,'0029'), ('deploy-recovery-v11',10,'0031'),
+            ('deploy-recovery-v12',11,'0033')}
     return a
 
 

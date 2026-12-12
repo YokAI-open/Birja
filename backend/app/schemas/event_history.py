@@ -1,14 +1,17 @@
 """Exact immutable mixed-event wire values; monetary values stay strings."""
 
 import re
-from datetime import date, datetime
+from datetime import UTC, date, datetime, time
 from decimal import Decimal, localcontext
 from typing import Annotated, Literal, Self
 from zoneinfo import ZoneInfo
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
+from app.db.metal_bootstrap import METAL_ROSTER
+from app.schemas.metals import MetalMarkOut
 from app.services.bond_qualification import PriceModel
+from app.services.trade_math import q2
 
 _NEW_YORK = ZoneInfo("America/New_York")
 
@@ -84,6 +87,15 @@ class EventHistoryFilters(WireModel):
 class BondEventHistoryFilters(WireModel):
     activity: Literal["all", "buy", "sell", "dividend", "split", "coupon", "principal"] = "all"
     asset: Literal["all", "stock", "crypto", "bond"] = "all"
+
+    @property
+    def filtered(self) -> bool:
+        return (self.activity, self.asset) != ("all", "all")
+
+
+class MetalEventHistoryFilters(WireModel):
+    activity: Literal["all", "buy", "sell", "dividend", "split", "coupon", "principal"] = "all"
+    asset: Literal["all", "stock", "crypto", "bond", "metal"] = "all"
 
     @property
     def filtered(self) -> bool:
@@ -362,6 +374,45 @@ class EventBondPrincipal(EventBondBase):
         return self
 
 
+class EventMetalTrade(EventBase):
+    kind: Literal["metal_trade"]
+    asset_type: Literal["metal"]
+    symbol: Literal["XAU", "XAG", "XPT"]
+    side: Literal["buy", "sell"]
+    quantity: Annotated[Nonnegative, Field(pattern=r"\.[0-9]{3}$")]
+    cash_delta: Annotated[Cash, Field(pattern=r"\.[0-9]{2}$")]
+    filled_at: Instant
+    mark: MetalMarkOut
+
+    @model_validator(mode="after")
+    def retained_fill(self) -> Self:
+        mark = self.mark
+        if self.name != METAL_ROSTER[self.symbol] or self.recorded_at != self.filled_at:
+            raise ValueError("Invalid metal identity or execution clock")
+        if (
+            re.fullmatch(r"[1-9][0-9]{0,18}", mark.quote_id) is None
+            or int(mark.quote_id) > 9223372036854775807
+        ):
+            raise ValueError("Invalid metal observation identity")
+        if (
+            mark.observed_at.utcoffset() is None
+            or mark.published_at.utcoffset() is None
+            or mark.observed_at != datetime.combine(mark.price_date, time.min, tzinfo=UTC)
+            or (mark.published_at.astimezone(UTC).date() - mark.price_date).days != 1
+            or mark.published_at > datetime.fromisoformat(self.filled_at)
+        ):
+            raise ValueError("Invalid metal observation chronology")
+        # PostgreSQL may preserve insignificant zeroes in the original price.
+        price_text = mark.price.rstrip("0").rstrip(".") if "." in mark.price else mark.price
+        price = Decimal(_fixed(price_text))
+        quantity = Decimal(self.quantity)
+        with localcontext(prec=50):
+            total = q2(quantity * price)
+        if total <= 0 or Decimal(self.cash_delta) != (-total if self.side == "buy" else total):
+            raise ValueError("Invalid metal fill cash")
+        return self
+
+
 EventHistoryItem = Annotated[
     EventTrade
     | EventDividend
@@ -369,7 +420,8 @@ EventHistoryItem = Annotated[
     | EventDividendCorrection
     | EventBondTrade
     | EventBondCoupon
-    | EventBondPrincipal,
+    | EventBondPrincipal
+    | EventMetalTrade,
     Field(discriminator="kind"),
 ]
 

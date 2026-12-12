@@ -38,7 +38,7 @@ PENDING_MARK=$STATE_DIR/deploy.pending      # exists while a deploy is unfinishe
 LOCK=/var/lock/birja-deploy.lock            # prevents concurrent deploys
 HOST=birja.nist.one                         # public host name
 CERT=/etc/nginx/certs/nist.one/fullchain.pem  # installed origin certificate
-NODE_BASE_IMAGE=cgr.dev/chainguard/wolfi-base@sha256:24f549a7fcace88e69b9557941168c74645688ecc4acf7fb6d734a6b74e9019d # frontend toolchain base
+NODE_BASE_IMAGE=docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf # frontend toolchain base
 KEEP_RELEASES=3                             # static releases kept on disk
 BUILD_UID=1000                              # unprivileged uid for the frontend build (node in the image)
 REF="${DEPLOY_REF:-main}"                   # D-05: ref override
@@ -924,6 +924,12 @@ main() {
   BIRJA_TESTED_SOURCE=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["tested_source"])' "$BIRJA_RETAINED_DIR/MANIFEST.json")
   supported_ref "$REF" || { echo "unsupported deployment ref" >&2; exit 2; }
   SCRIPT_ARGS=("$@")
+  if [ -f "$BIRJA_RETAINED_DIR/deploy/metal-release-stage.py" ]; then
+    case "${1:-}" in
+      -h|--help) ;;
+      *) echo "Use the protected metals release stage or birja-deploy --metal-status." >&2; exit 2 ;;
+    esac
+  fi
   if [ -f "$BIRJA_RETAINED_DIR/deploy/bond-release-stage.py" ]; then
     case "${1:-}" in
       -h|--help) ;;

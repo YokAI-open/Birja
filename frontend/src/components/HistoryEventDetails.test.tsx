@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderWithClient } from "@/test/render";
 import type {
@@ -7,6 +7,7 @@ import type {
   EventBondTrade,
   EventDividend,
   EventDividendCorrection,
+  EventMetalTrade,
 } from "@/api/eventHistory";
 import { HistoryEventCash, HistoryEventDetails, HistoryEventTitle } from "./HistoryEventDetails";
 import type { PortfolioTarget } from "@/hooks/usePortfolioTarget";
@@ -56,6 +57,55 @@ const held: EventDividendCorrection = {
   terms: null,
   original,
 };
+
+it("discloses the retained daily metal price, UTC date and original execution time", () => {
+  const fill: EventMetalTrade = {
+    kind: "metal_trade",
+    asset_type: "metal",
+    id: "metal_trade:3",
+    recorded_at: "2026-12-10T00:16:00.000001Z",
+    filled_at: "2026-12-10T00:16:00.000001Z",
+    symbol: "XAG",
+    name: "Silver",
+    side: "sell",
+    quantity: "0.125",
+    cash_delta: "5.63",
+    mark: {
+      quote_id: "2",
+      price: "45.0123456700000000",
+      price_date: "2026-12-09",
+      observed_at: "2026-12-09T00:00:00Z",
+      published_at: "2026-12-10T00:15:00Z",
+      source: "worldspotrate",
+      mode: "daily_reference",
+      basis: "utc_daily_composite_close",
+    },
+  };
+  render(
+    <>
+      <HistoryEventTitle item={fill} />
+      <HistoryEventCash item={fill} />
+      <HistoryEventDetails item={fill} target={target} />
+    </>,
+  );
+  expect(screen.getByText("Sold")).toBeVisible();
+  expect(screen.getByText("+$5.63")).toBeVisible();
+  expect(screen.getByText("Price per troy ounce")).toBeVisible();
+  expect(screen.getByText("$45.01234567")).toBeVisible();
+  expect(screen.getByText("Dec 9, 2026 (UTC)")).toHaveAttribute("datetime", fill.mark.price_date);
+  expect(
+    within(screen.getByText("Filled").parentElement!).getByLabelText(/UTC 2026-12-10T00:16:00/),
+  ).toHaveAttribute("datetime", fill.filled_at);
+  expect(screen.getByRole("link", { name: "WorldSpotRate" })).toHaveAttribute(
+    "href",
+    "https://worldspotrate.com/data/",
+  );
+  expect(screen.getByRole("link", { name: "CC BY 4.0" })).toHaveAttribute(
+    "href",
+    "https://creativecommons.org/licenses/by/4.0/",
+  );
+});
+
 it("shows bond nominal and only the applicable settlement or locked price details", () => {
   const facts = {
     asset_type: "bond",

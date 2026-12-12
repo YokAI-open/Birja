@@ -22,8 +22,14 @@ from app.models.dividend import (
     StockDividendLaunchPolicy,
     StockDividendPayment,
 )
+from app.models.metal import (
+    MetalCollectionSlot,
+    MetalFillFacts,
+    MetalObservation,
+    MetalSourceReview,
+)
 from app.models.portfolio_creation import PortfolioCreation, PortfolioInitialization
-from app.models.portfolio_daily_value import PortfolioDailyValue
+from app.models.portfolio_daily_value import PortfolioDailyMetalValue, PortfolioDailyValue
 from app.models.portfolio_lifecycle import PortfolioClosureIntent, PortfolioLifecycleClosure
 from app.models.price import Coin, Price
 from app.models.stock import StockDataAdmission, StockInstrument, StockQuote, StockSession
@@ -53,9 +59,14 @@ __all__ = [
     "BondContractReview",
     "BondObligation",
     "BondPaymentReceipt",
+    "MetalCollectionSlot",
+    "MetalFillFacts",
+    "MetalObservation",
+    "MetalSourceReview",
     "PortfolioClosureIntent",
     "PortfolioLifecycleClosure",
     "PortfolioCreation",
+    "PortfolioDailyMetalValue",
     "PortfolioDailyValue",
     "PortfolioInitialization",
     "StockDividendPayment",

@@ -90,8 +90,9 @@ def image_policy(image, aggregate):
 
 
 def recovery_policy(ops, runner_source=None):
-    runner = "python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor"
-    command = "run: sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID,GITHUB_SHA,GITHUB_EVENT_NAME -- " + runner
+    runner = "python3 deploy/tests/run-portfolio-validation.py --phase 35 --suite recovery-successor"
+    sudo = "sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID,GITHUB_SHA,GITHUB_EVENT_NAME -- "
+    command = "run: " + sudo + runner
     preflight = f"run: {runner} --preflight"
     clock = "- name: Wait for the archived recovery fixture clock window"
     steps = [line.strip() for line in ops.splitlines()]
@@ -122,7 +123,12 @@ def recovery_policy(ops, runner_source=None):
     expected_profiles = '{21: (SUCCESSOR_PROFILE, 7, "0027", SUCCESSOR_STAGES), ' \
                         '24: ("deploy-recovery-v9", 8, "0028", DAILY_VALUE_STAGES), ' \
                         '27: ("deploy-recovery-v10", 9, "0029", DIVIDEND_LAUNCH_STAGES), ' \
-                        '31: ("deploy-recovery-v11", 10, "0031", BOND_STAGES)}'
+                        '31: ("deploy-recovery-v11", 10, "0031", BOND_STAGES), ' \
+                        '35: ("deploy-recovery-v12", 11, "0033", METAL_STAGES)}'
+    metal_graph = ("image-transition", "retained-roundtrip", "populated0031-upgrade", "native0032-upgrade",
+                   "current0033-cold", "roles", "tls-upgraded", "tls-fresh", "selected-rollback")
+    if ast.literal_eval(constants["METAL_STAGES"]) != metal_graph:
+        raise ValueError("missing or reordered metals recovery stage")
     for constant, value in (("DAILY_VALUE_STAGES", expected_graph),
                             ("DIVIDEND_LAUNCH_STAGES", launch_graph), ("BOND_STAGES", bond_graph),
                             ("SUCCESSORS", expected_profiles)):
@@ -145,6 +151,11 @@ def recovery_policy(ops, runner_source=None):
         "dividend_replay(ops, archive)", "tests/test_dividend_launch_recovery.py",
         "ops.bond_recovery_campaign(archive, expected, image, predecessor())",
         "validate_bond_evidence(proof, expected)",
+        'execute_serial(selected, guard, stages)',
+        'load("test-metal-recovery").staged_campaign(',
+        'validate_metal_evidence(proof, expected, inventory["source_binding"],',
+        'encrypted_snapshot_id',
+        'Path("/tmp/birja-backup-test-phase35-proof/recovery.tar.gz")',
         "successor_identity=identity, phase=phase",
         "execute_stages(selected, guard, stages=stages)", "recovery-successor",
         "Path(\"/tmp/birja-phase14-proof/recovery.tar.gz\")",
@@ -159,14 +170,15 @@ def recovery_policy(ops, runner_source=None):
         if command not in ops:
             raise ValueError("missing selected compatibility contract")
     offline = ops.split("- name: Offline operational contracts", 1)[1].split("- name:", 1)[0]
-    for contract in ("test-bond-snapshot-contracts.py", "test-bond-release-fixture-contracts.py"):
+    for contract in ("test-bond-snapshot-contracts.py", "test-bond-release-fixture-contracts.py",
+                     "test-metal-snapshot-contracts.py", "test-metal-cutover-contracts.py"):
         if [line.strip() for line in offline.splitlines()].count("python3 deploy/tests/" + contract) != 1:
-            raise ValueError("missing required Phase 31 offline contract: " + contract)
+            raise ValueError("missing required recovery contract: " + contract)
     stage = ops.split("- name: Stage verified recovery tooling", 1)[1].split(
         "- name: Upload verified recovery tooling", 1,
     )[0]
-    selector = "recovery_archive=/tmp/birja-backup-test-phase31-proof/recovery.tar.gz"
-    verify = f'verification=$(sudo -- {runner} --verify-successor-receipt "$GITHUB_SHA")'
+    selector = "recovery_archive=/tmp/birja-backup-test-phase35-proof/recovery.tar.gz"
+    verify = f'verification=$({sudo}{runner} --verify-successor-receipt "$GITHUB_SHA")'
     if ("if: success()" not in stage or selector not in stage or verify not in stage
             or stage.index(verify) >= stage.index("sudo -- install")):
         raise ValueError("missing exact hosted archive and receipt verification before staging")
@@ -641,8 +653,8 @@ class CI(unittest.TestCase):
             with self.assertRaises(ValueError):
                 recovery_policy(ops, mutation)
         for mutation in (ops.replace(' --verify-successor-receipt "$GITHUB_SHA"', ""),
-                         ops.replace("--phase 31", "--phase 24"),
-                         ops.replace("phase31-proof/recovery.tar.gz", "phase24-proof/recovery.tar.gz")):
+                         ops.replace("--phase 35", "--phase 31"),
+                         ops.replace("phase35-proof/recovery.tar.gz", "phase31-proof/recovery.tar.gz")):
             with self.assertRaises(ValueError):
                 recovery_policy(mutation)
         for old in ("bash deploy/tests/test-deploy-compatibility.sh", "python3 deploy/tests/test-selected-cutover-contracts.py",
@@ -888,16 +900,16 @@ class CI(unittest.TestCase):
                 "${{ runner.temp }}/birja-verified-recovery/recovery.tar.gz",
                 "${{ runner.temp }}/birja-verified-recovery/recovery.tar.gz.sha256",
                 "${{ runner.temp }}/birja-verified-recovery/status.json",
-                "${{ runner.temp }}/birja-verified-recovery/bond-evidence.json",
+                "${{ runner.temp }}/birja-verified-recovery/metal-evidence.json",
                 "${{ runner.temp }}/birja-verified-recovery/*-image-binding.json",
             ],
         )
         script = textwrap.dedent(preparation.split("run: |\n", 1)[1])
-        canonical = "/tmp/birja-backup-test-phase31-proof"
+        canonical = "/tmp/birja-backup-test-phase35-proof"
         self.assertIn(canonical + "/recovery.tar.gz", script)
         payload = b"public recovery tooling fixture\n"
-        receipt = b'{"phase":31,"revision":"0031","synthetic":true}\n'
-        retained_receipt = b'{"phase":21,"revision":"0027","synthetic":true}\n'
+        receipt = b'{"phase":35,"revision":"0033","synthetic":true}\n'
+        retained_receipt = b'{"phase":31,"revision":"0031","synthetic":true}\n'
         historical_binding = "retained0017-refusal-image-binding.json"
         for case in ("matching", "modified", "missing", "retained-receipt", "unverified",
                      "missing-witness", "missing-predecessor", "invalid-binding-name"):
@@ -912,21 +924,23 @@ class CI(unittest.TestCase):
                     )
                 (source / "status.json").write_bytes(retained_receipt if case == "retained-receipt" else receipt)
                 if case != "missing-witness":
-                    (source / "bond-evidence.json").write_text("{}")
-                (source / "current0031-image-binding.json").write_text("{}")
+                    (source / "metal-evidence.json").write_text("{}")
+                (source / "current0033-image-binding.json").write_text("{}")
+                (source / "portfolio0031-image-binding.json").write_text("{}")
                 (source / historical_binding).write_text("{}")
                 if case == "invalid-binding-name":
                     (source / "unexpected binding-image-binding.json").write_text("{}")
                 if case != "missing-predecessor":
-                    (source / "portfolio0029-image-binding.json").write_text("{}")
+                    (source / "portfolio0032-image-binding.json").write_text("{}")
                 # The real snippet operates only on owned test files here.
                 sudo = tools / "sudo"
-                sudo.write_text('#!/bin/sh\n[ "$1" != -- ] || shift\nexec "$@"\n')
+                sudo.write_text('#!/bin/sh\ncase "$1" in --preserve-env=*) shift;; esac\n'
+                                '[ "$1" != -- ] || shift\nexec "$@"\n')
                 sudo.chmod(0o700)
                 python = tools / "python3"
                 python.write_text(
                     '#!/bin/sh\n'
-                    '[ "$*" = "deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor'
+                    '[ "$*" = "deploy/tests/run-portfolio-validation.py --phase 35 --suite recovery-successor'
                     ' --verify-successor-receipt $GITHUB_SHA" ] && [ "$VERIFIED" = 1 ] || exit 1\n'
                     'printf "%s %s\\n" "$ARCHIVE_DIGEST" "$RECEIPT_DIGEST"\n'
                 )
@@ -1003,7 +1017,7 @@ class CI(unittest.TestCase):
         self.assertRegex(
             ops, r"(?m)^          sudo -- bash deploy/check-nginx-config\.sh$"
         )
-        self.assertIn("-- python3 deploy/tests/run-portfolio-validation.py --phase 31 --suite recovery-successor", ops)
+        self.assertIn("-- python3 deploy/tests/run-portfolio-validation.py --phase 35 --suite recovery-successor", ops)
         recovery_policy(ops)
         self.assertNotIn("sudo -- bash deploy/tests/test-db-config.sh", ops)
         for forbidden in ["sudo -E", "safe.directory=*", "git config --global"]:
@@ -1108,12 +1122,14 @@ class PortfolioValidation(unittest.TestCase):
         self.assertEqual(scan[0:4], ["python3", "deploy/scan-images.py", "--output", "image-reports"])
         self.assertEqual(scan[4::2], ["--runtime", "--builder", "--postgres", "--redis", "--node"])
         strict_coverage = backend[4][4].removeprefix("--include=").split(",")
-        self.assertEqual(len(strict_coverage), 70)
+        self.assertEqual(len(strict_coverage), 74)
         self.assertEqual(backend[4][-1], "--fail-under=100")
-        self.assertEqual(strict_coverage[-5:], [
+        self.assertEqual(strict_coverage[-9:], [
             "app/services/bond_trade_math.py", "app/services/bond_trading.py",
             "app/services/bond_payment_rules.py", "app/tasks/bond_publish.py",
-            "app/tasks/bond_payments.py",
+            "app/tasks/bond_payments.py", "app/services/metal_trade_math.py",
+            "app/services/metal_trading.py", "app/services/metal_valuation.py",
+            "app/api/v2/metal_trades.py",
         ])
         recovery = json.loads(subprocess.check_output([sys.executable, str(ROOT / "deploy/tests/run-portfolio-validation.py"),
             "--suite", "recovery", "--dry-run"]))

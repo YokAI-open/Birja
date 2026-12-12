@@ -14,7 +14,7 @@ BEGIN
   IF (SELECT version_num FROM public.alembic_version) IN ('0015','0016','0018','0019','0021','0022') THEN
     RAISE EXCEPTION 'migration_only';
   END IF;
-  IF (SELECT version_num FROM public.alembic_version) NOT IN ('0007','0008','0009','0010','0011','0012','0013','0014','0017','0020','0023','0024','0025','0026','0027','0028','0029','0030','0031') THEN
+  IF (SELECT version_num FROM public.alembic_version) NOT IN ('0007','0008','0009','0010','0011','0012','0013','0014','0017','0020','0023','0024','0025','0026','0027','0028','0029','0030','0031','0032','0033') THEN
     RAISE EXCEPTION 'unsupported populated revision';
   END IF;
   FOREACH t IN ARRAY ARRAY['users','accounts','auth_sessions','refresh_tokens','coins','prices','holdings','trades','alembic_version'] || CASE WHEN (SELECT version_num FROM public.alembic_version) IN ('0009','0010','0011','0012','0013','0014','0017','0020') THEN ARRAY['stock_instruments','stock_quotes','stock_sessions','stock_data_admissions'] ELSE ARRAY[]::text[] END || CASE WHEN (SELECT version_num FROM public.alembic_version) IN ('0011','0012','0013','0014','0017','0020') THEN ARRAY['stock_action_events','stock_action_sources','stock_action_revisions','stock_action_observations','stock_action_state','stock_ownership_movements','stock_split_applications','stock_dividend_entitlements','stock_action_resolutions'] ELSE ARRAY[]::text[] END || CASE WHEN (SELECT version_num FROM public.alembic_version) IN ('0013','0014','0017','0020') THEN ARRAY['stock_fill_facts','stock_status_evidence'] ELSE ARRAY[]::text[] END || CASE WHEN (SELECT version_num FROM public.alembic_version) IN ('0014','0017','0020') THEN ARRAY['stock_dividend_payments','stock_dividend_decisions'] ELSE ARRAY[]::text[] END || CASE WHEN (SELECT version_num FROM public.alembic_version)IN ('0017','0020') THEN ARRAY['portfolio_stock_closures'] ELSE ARRAY[]::text[] END || CASE WHEN (SELECT version_num FROM public.alembic_version)='0020' THEN ARRAY['portfolio_creations','portfolio_initializations'] ELSE ARRAY[]::text[] END LOOP
@@ -315,13 +315,17 @@ END $management_identity$;
 
 DO $closure_identity$
 DECLARE final_acl text; prior_acl text; daily_predecessor_acl text; launch_predecessor_acl text;
-        bond_predecessor_acl text; payment_predecessor_acl text;
+        bond_predecessor_acl text; payment_predecessor_acl text; actual_acl text;
+        revision text;
 BEGIN
- IF (SELECT version_num FROM public.alembic_version) NOT IN ('0023','0024','0025','0026','0027','0028','0029','0030','0031') THEN RETURN; END IF;
- final_acl := CASE (SELECT version_num FROM public.alembic_version)
+ revision := (SELECT version_num FROM public.alembic_version);
+ IF revision NOT IN ('0023','0024','0025','0026','0027','0028','0029','0030','0031','0032','0033') THEN RETURN; END IF;
+ final_acl := CASE revision
+  WHEN '0033' THEN '577f9331dcecfb0a4eea0cc1d2f522c56a5686878692eb08e03d53776c36c8e2'
   WHEN '0028' THEN '2faedb917aa58062f5af23449fecb6d699f3580e14d0b69e1ae1c964d2a1eb0b'
   WHEN '0029' THEN 'f5d2eab32bf6151cd5b6554280a4b5cb2e146603adaa771d218827c37c11ac34'
   WHEN '0031' THEN '780155d8a526785da4d9280f2fd6f0dd33ae1c2288c4a5f29d350c7d15ee5fb7'
+  WHEN '0032' THEN '3d6dda59ab89188de416d95b06176c78b5673c650e622029d9d61354fe41235b'
   WHEN '0030' THEN '1a1591710a01b629e4e7fdba674bc57e53589b9d2c8046849a4e326d0082298f'
   WHEN '0026' THEN '6995ecd9a65d5bf659480b524e37e236c31a293cb2ab9f1648ea657c15842994'
   WHEN '0027' THEN '6995ecd9a65d5bf659480b524e37e236c31a293cb2ab9f1648ea657c15842994'
@@ -335,9 +339,11 @@ BEGIN
   THEN '2faedb917aa58062f5af23449fecb6d699f3580e14d0b69e1ae1c964d2a1eb0b' ELSE final_acl END;
  bond_predecessor_acl := CASE WHEN (SELECT version_num FROM public.alembic_version) IN ('0030','0031')
   THEN 'f5d2eab32bf6151cd5b6554280a4b5cb2e146603adaa771d218827c37c11ac34' ELSE final_acl END;
- payment_predecessor_acl := CASE WHEN (SELECT version_num FROM public.alembic_version) = '0031'
-  THEN '1a1591710a01b629e4e7fdba674bc57e53589b9d2c8046849a4e326d0082298f' ELSE final_acl END;
- IF (SELECT count(*)<>1 OR NOT bool_and(version_num IN ('0023','0024','0025','0026','0027','0028','0029','0030','0031')) FROM public.alembic_version)
+ payment_predecessor_acl := CASE revision
+  WHEN '0031' THEN '1a1591710a01b629e4e7fdba674bc57e53589b9d2c8046849a4e326d0082298f'
+  WHEN '0032' THEN '780155d8a526785da4d9280f2fd6f0dd33ae1c2288c4a5f29d350c7d15ee5fb7'
+  ELSE final_acl END;
+ IF (SELECT count(*)<>1 OR NOT bool_and(version_num IN ('0023','0024','0025','0026','0027','0028','0029','0030','0031','0032','0033')) FROM public.alembic_version)
  THEN RAISE EXCEPTION 'management final revision required'; END IF;
  IF EXISTS(SELECT FROM pg_roles WHERE rolname IN
   ('birja_app','birja_scheduler','birja_migrator','birja_action_operator')
@@ -423,7 +429,9 @@ SELECT encode(sha256(convert_to(coalesce(jsonb_agg(v ORDER BY v::text),'[]')::te
   WHEN '0028' THEN '0484dd48782c9f215d1dea18fd767ae22f1b3ac558559c39837c9eef783fea25'
   WHEN '0029' THEN '0b069e50000b6d42005800d432877dd3737fca71936301618b5246c08defd1c7'
   WHEN '0030' THEN '84f925df948b2e10130ba0c24d44c80bd906eb1df2cad887f13093191f3507ae'
-  WHEN '0031' THEN 'fa810f30547da86f6c1aea81f058644cb47cd7c7310411cc5191b3bff9849b5c' END)
+  WHEN '0031' THEN 'fa810f30547da86f6c1aea81f058644cb47cd7c7310411cc5191b3bff9849b5c'
+  WHEN '0032' THEN 'de5d2a1e73578c26c8121dc3c210838c85c6d3cf2414ca428b7ba88258b28185'
+  WHEN '0033' THEN '96266035dd8faaf85c6dc90c7d7fa744399fd512815b88c85b3a1c688bbda66c' END)
  THEN RAISE EXCEPTION 'management catalogue mismatch'; END IF;
  IF EXISTS(SELECT FROM pg_proc p,
   LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) x
@@ -437,19 +445,22 @@ SELECT encode(sha256(convert_to(coalesce(jsonb_agg(v ORDER BY v::text),'[]')::te
     ('apply_stock_dividend(bigint,bigint,text,text)','record_stock_dividend_hold(bigint,text)',
      'lock_stock_portfolio_roots(bigint)')) OR
    (x.grantee='birja_scheduler'::regrole
-     AND (SELECT version_num FROM public.alembic_version) IN ('0028','0029','0030','0031')
+     AND revision IN ('0028','0029','0030','0031','0032','0033')
      AND p.oid=to_regprocedure('public.lock_portfolio_daily_value_root(bigint,bigint)')) OR
    (x.grantee IN ('birja_app'::regrole,'birja_scheduler'::regrole)
      AND p.oid::regprocedure::text='stock_catalog_scope_current(bigint,text,stock_catalog_instruments,stock_catalog_listings,timestamp with time zone,jsonb)') OR
    (x.grantee='birja_app'::regrole
      AND p.oid::regprocedure::text='assert_catalog_stock_execution_current(bigint,bigint,jsonb)') OR
    (x.grantee IN ('birja_app'::regrole,'birja_scheduler'::regrole)
-     AND (SELECT version_num FROM public.alembic_version) = '0031'
+     AND revision IN ('0031','0032','0033')
      AND p.oid=to_regprocedure('public.bond_payment_entitlements(bigint[],timestamptz)')) OR
    (x.grantee='birja_scheduler'::regrole
-     AND (SELECT version_num FROM public.alembic_version) = '0031' AND p.oid IN (
+     AND revision IN ('0031','0032','0033') AND p.oid IN (
       to_regprocedure('public.bond_payment_candidates(date,bigint,bigint,integer)'),
       to_regprocedure('public.apply_bond_payments(bigint,bigint)'))) OR
+   (x.grantee='birja_scheduler'::regrole AND revision='0033'
+     AND p.oid=to_regprocedure('public.append_portfolio_daily_value(
+      bigint,bigint,date,timestamptz,numeric,numeric,boolean,jsonb)')) OR
    (x.grantee='birja_action_operator'::regrole AND p.proname='apply_stock_action_resolution'))))
  THEN RAISE EXCEPTION 'management routine ACL mismatch'; END IF;
 
@@ -457,7 +468,7 @@ SELECT encode(sha256(convert_to(coalesce(jsonb_agg(v ORDER BY v::text),'[]')::te
   LATERAL aclexplode(d.defaclacl) x WHERE d.defaclrole='birja_migrator'::regrole
   AND x.grantee<>d.defaclrole) THEN
   RAISE EXCEPTION 'unexpected closure default privileges'; END IF;
- IF (
+ actual_acl := (
 SELECT encode(sha256(convert_to(coalesce(jsonb_agg(v ORDER BY v::text),'[]')::text,
  'UTF8')),'hex') FROM (
  SELECT jsonb_build_array('relation',c.relname,coalesce(r.rolname,'PUBLIC'),
@@ -479,7 +490,40 @@ SELECT encode(sha256(convert_to(coalesce(jsonb_agg(v ORDER BY v::text),'[]')::te
  LEFT JOIN pg_roles r ON r.oid=x.grantee
  WHERE p.pronamespace='public'::regnamespace AND x.grantee<>p.proowner
 ) privileges
-) NOT IN ('6dfc328bda8577360c8a2994cd5c1c00bd1cae1cbd542be6c1b3a0f3c4f71d76','71896f41a9310ada0af0961b78e78f5364654f1513c11bf9310c250ad545f748',prior_acl,daily_predecessor_acl,launch_predecessor_acl,bond_predecessor_acl,payment_predecessor_acl,final_acl,'4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945','f900b495d58d21eb1eaa04eac9445b1212810f751c254fb4c13e31b54c77f425','8f48c68571268efe53c84883faa9f3de4c676721acc2d003be10cae58df1dc06','b4d138c09ace93ff69484b1b2932a667b17a19ce453a5623cae861e3e5a6ad62') THEN
+ );
+ IF revision='0033' THEN
+  IF (actual_acl,(
+SELECT encode(sha256(convert_to(coalesce(jsonb_agg(v ORDER BY v::text),'[]')::text,
+ 'UTF8')),'hex') FROM (
+ SELECT jsonb_build_array('default',CASE WHEN scope.namespace=0 THEN 'global'
+  ELSE 'public' END,scope.kind,coalesce(grantee.rolname,'PUBLIC'),
+  x.privilege_type,x.is_grantable) v
+ FROM (VALUES (0::oid,'r'),(0::oid,'S'),(0::oid,'f'),
+  ('public'::regnamespace::oid,'r'),('public'::regnamespace::oid,'S'),
+  ('public'::regnamespace::oid,'f')) scope(namespace,kind)
+ CROSS JOIN pg_roles creator
+ LEFT JOIN pg_default_acl d ON d.defaclrole=creator.oid
+  AND d.defaclnamespace=scope.namespace AND d.defaclobjtype=scope.kind::"char"
+ CROSS JOIN LATERAL unnest(coalesce(d.defaclacl,CASE WHEN scope.namespace=0
+  THEN acldefault(scope.kind::"char",creator.oid) ELSE '{}'::aclitem[] END)) item(value)
+ CROSS JOIN LATERAL aclexplode(ARRAY[item.value]) x
+ LEFT JOIN pg_roles grantee ON grantee.oid=x.grantee
+ WHERE creator.rolname='birja_migrator' AND x.grantee<>creator.oid
+) defaults
+  )) NOT IN (
+   ('6dfc328bda8577360c8a2994cd5c1c00bd1cae1cbd542be6c1b3a0f3c4f71d76','3c6c72d38f50b3150f0c849954fa0842a0711cfcbda15936e470bc648d436ebe'),
+   ('6dfc328bda8577360c8a2994cd5c1c00bd1cae1cbd542be6c1b3a0f3c4f71d76','4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945'),
+   ('8f48c68571268efe53c84883faa9f3de4c676721acc2d003be10cae58df1dc06','3c6c72d38f50b3150f0c849954fa0842a0711cfcbda15936e470bc648d436ebe'),
+   ('8f48c68571268efe53c84883faa9f3de4c676721acc2d003be10cae58df1dc06','4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945'),
+   ('780155d8a526785da4d9280f2fd6f0dd33ae1c2288c4a5f29d350c7d15ee5fb7','4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945'),
+   ('3d6dda59ab89188de416d95b06176c78b5673c650e622029d9d61354fe41235b','4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945'),
+   (final_acl,'4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945')
+  ) THEN RAISE EXCEPTION 'unexpected closure privileges or defaults'; END IF;
+ ELSE
+ IF (revision='0032' AND actual_acl NOT IN (
+  '6dfc328bda8577360c8a2994cd5c1c00bd1cae1cbd542be6c1b3a0f3c4f71d76',
+  payment_predecessor_acl,final_acl))
+ OR (revision<>'0032' AND actual_acl NOT IN ('6dfc328bda8577360c8a2994cd5c1c00bd1cae1cbd542be6c1b3a0f3c4f71d76','71896f41a9310ada0af0961b78e78f5364654f1513c11bf9310c250ad545f748',prior_acl,daily_predecessor_acl,launch_predecessor_acl,bond_predecessor_acl,payment_predecessor_acl,final_acl,'4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945','f900b495d58d21eb1eaa04eac9445b1212810f751c254fb4c13e31b54c77f425','8f48c68571268efe53c84883faa9f3de4c676721acc2d003be10cae58df1dc06','b4d138c09ace93ff69484b1b2932a667b17a19ce453a5623cae861e3e5a6ad62')) THEN
   RAISE EXCEPTION 'unexpected closure privileges'; END IF;
  IF (
 SELECT encode(sha256(convert_to(coalesce(jsonb_agg(v ORDER BY v::text),'[]')::text,
@@ -607,6 +651,7 @@ SELECT encode(sha256(convert_to(coalesce(jsonb_agg(v ORDER BY v::text),'[]')::te
 ) defaults
 )<>'4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945' THEN
   RAISE EXCEPTION 'unexpected effective closure default privileges'; END IF;
+ END IF;
  IF EXISTS(SELECT FROM public.accounts a
   FULL JOIN public.portfolio_lifecycle_closures c ON c.portfolio_id=a.id
   WHERE (a.closed_at IS NULL)<>(c.id IS NULL)
@@ -1023,7 +1068,7 @@ END $management_grants$;
 DO $closure_grants$
 DECLARE final_acl text;
 BEGIN
- IF (SELECT version_num FROM public.alembic_version) NOT IN ('0023','0024','0025','0026','0027','0028','0029','0030','0031') THEN RETURN; END IF;
+ IF (SELECT version_num FROM public.alembic_version) NOT IN ('0023','0024','0025','0026','0027','0028','0029','0030','0031','0032','0033') THEN RETURN; END IF;
 
 DO $management_reset$
 DECLARE obj record; col record;
@@ -1162,14 +1207,14 @@ ALTER DEFAULT PRIVILEGES FOR ROLE birja_migrator IN SCHEMA public REVOKE ALL ON 
  FROM PUBLIC,birja_app,birja_scheduler,birja_action_operator;
 
  final_acl := '71896f41a9310ada0af0961b78e78f5364654f1513c11bf9310c250ad545f748';
- IF (SELECT version_num FROM public.alembic_version) IN ('0025','0026','0027','0028','0029','0030','0031') THEN
+ IF (SELECT version_num FROM public.alembic_version) IN ('0025','0026','0027','0028','0029','0030','0031','0032','0033') THEN
   GRANT SELECT ON public.stock_catalog_generations,public.stock_catalog_securities,
    public.stock_catalog_listings,public.stock_catalog_aliases TO birja_app,birja_scheduler;
   GRANT SELECT (id,artifact,reviewed_at,valid_until,revoked_at,fields,scope,is_fixture)
    ON public.stock_catalog_admissions TO birja_app,birja_scheduler;
   final_acl := 'a055778473726ac8321879c4c3a93d2810217a388bf70794b7ca773ada1aaf8f';
  END IF;
- IF (SELECT version_num FROM public.alembic_version) IN ('0026','0027','0028','0029','0030','0031') THEN
+ IF (SELECT version_num FROM public.alembic_version) IN ('0026','0027','0028','0029','0030','0031','0032','0033') THEN
   GRANT SELECT ON public.stock_catalog_instruments,public.stock_catalog_financial_quotes,
    public.stock_catalog_status,public.stock_catalog_action_coverage TO birja_app,birja_scheduler;
   GRANT INSERT,UPDATE ON public.stock_catalog_financial_quotes,public.stock_catalog_status,
@@ -1182,7 +1227,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE birja_migrator IN SCHEMA public REVOKE ALL ON 
    TO birja_app;
   final_acl := '6995ecd9a65d5bf659480b524e37e236c31a293cb2ab9f1648ea657c15842994';
  END IF;
- IF (SELECT version_num FROM public.alembic_version) IN ('0028','0029','0030','0031') THEN
+ IF (SELECT version_num FROM public.alembic_version) IN ('0028','0029','0030','0031','0032','0033') THEN
   GRANT SELECT ON public.portfolio_daily_values TO birja_app;
   GRANT SELECT (portfolio_id,utc_day), INSERT (
    portfolio_id,user_id,utc_day,captured_at,starting_cash,total_value,valuation_complete
@@ -1192,16 +1237,16 @@ ALTER DEFAULT PRIVILEGES FOR ROLE birja_migrator IN SCHEMA public REVOKE ALL ON 
    TO birja_scheduler;
   final_acl := '2faedb917aa58062f5af23449fecb6d699f3580e14d0b69e1ae1c964d2a1eb0b';
  END IF;
- IF (SELECT version_num FROM public.alembic_version) IN ('0029','0030','0031') THEN
+ IF (SELECT version_num FROM public.alembic_version) IN ('0029','0030','0031','0032','0033') THEN
   GRANT SELECT ON public.stock_dividend_launch_policy TO birja_scheduler;
   final_acl := 'f5d2eab32bf6151cd5b6554280a4b5cb2e146603adaa771d218827c37c11ac34';
  END IF;
- IF (SELECT version_num FROM public.alembic_version) IN ('0030','0031') THEN
+ IF (SELECT version_num FROM public.alembic_version) IN ('0030','0031','0032','0033') THEN
   GRANT SELECT ON public.bond_issues,public.bond_input_versions TO birja_app;
   GRANT SELECT,INSERT ON public.bond_fill_facts TO birja_app;
   final_acl := '1a1591710a01b629e4e7fdba674bc57e53589b9d2c8046849a4e326d0082298f';
  END IF;
- IF (SELECT version_num FROM public.alembic_version) = '0031' THEN
+ IF (SELECT version_num FROM public.alembic_version) IN ('0031','0032','0033') THEN
   GRANT SELECT ON public.bond_issues,public.bond_input_versions TO birja_scheduler;
   GRANT SELECT ON public.bond_contract_reviews,public.bond_contract_heads,
    public.bond_obligations,public.bond_payment_receipts TO birja_app,birja_scheduler;
@@ -1211,6 +1256,27 @@ ALTER DEFAULT PRIVILEGES FOR ROLE birja_migrator IN SCHEMA public REVOKE ALL ON 
    public.apply_bond_payments(bigint,bigint) TO birja_scheduler;
   final_acl := '780155d8a526785da4d9280f2fd6f0dd33ae1c2288c4a5f29d350c7d15ee5fb7';
  END IF;
+ IF (SELECT version_num FROM public.alembic_version) IN ('0032','0033') THEN
+  GRANT SELECT ON public.metal_source_reviews,public.metal_observations TO birja_app,birja_scheduler;
+  GRANT SELECT,INSERT ON public.metal_fill_facts TO birja_app;
+  GRANT INSERT ON public.metal_observations TO birja_scheduler;
+  GRANT SELECT,INSERT ON public.metal_collection_slots TO birja_scheduler;
+  GRANT UPDATE(finished_at,state,byte_count,results) ON public.metal_collection_slots TO birja_scheduler;
+  GRANT USAGE ON SEQUENCE public.metal_observations_id_seq TO birja_scheduler;
+  final_acl := '3d6dda59ab89188de416d95b06176c78b5673c650e622029d9d61354fe41235b';
+ END IF;
+ IF (SELECT version_num FROM public.alembic_version) = '0033' THEN
+  REVOKE INSERT (
+   portfolio_id,user_id,utc_day,captured_at,starting_cash,total_value,valuation_complete
+  ) ON public.portfolio_daily_values FROM birja_scheduler;
+  REVOKE USAGE ON SEQUENCE public.portfolio_daily_values_id_seq FROM birja_scheduler;
+  GRANT SELECT ON public.portfolio_daily_metal_values TO birja_app;
+  GRANT EXECUTE ON FUNCTION public.append_portfolio_daily_value(
+   bigint,bigint,date,timestamptz,numeric,numeric,boolean,jsonb) TO birja_scheduler;
+  final_acl := '577f9331dcecfb0a4eea0cc1d2f522c56a5686878692eb08e03d53776c36c8e2';
+ END IF;
+
+
 
  IF (
 SELECT encode(sha256(convert_to(coalesce(jsonb_agg(v ORDER BY v::text),'[]')::text,

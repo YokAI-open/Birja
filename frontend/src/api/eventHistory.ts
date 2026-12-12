@@ -1,5 +1,12 @@
 import { apiFetch } from "./client";
 import { isBondIssueKey, type BondMark } from "./bonds";
+import {
+  isMetalSymbol,
+  METAL_NAMES,
+  metalDecimal,
+  type MetalMark,
+  type MetalSymbol,
+} from "./metals";
 import { isPortfolioId } from "./portfolios";
 import {
   DEFAULT_EVENT_HISTORY_FILTERS,
@@ -93,6 +100,13 @@ export type EventBondTrade = BondEvent<"bond_trade"> & {
 };
 export type EventBondCoupon = BondEvent<"coupon"> & { coupon_percent: string };
 export type EventBondPrincipal = BondEvent<"principal"> & { retired_cost_basis: string };
+export type EventMetalTrade = Omit<EventBase<"metal_trade", "metal">, "catalog_id" | "symbol"> & {
+  symbol: MetalSymbol;
+  side: "buy" | "sell";
+  quantity: string;
+  filled_at: string;
+  mark: MetalMark;
+};
 export type EventHistoryItem =
   | EventTrade
   | EventDividend
@@ -100,7 +114,8 @@ export type EventHistoryItem =
   | EventDividendCorrection
   | EventBondTrade
   | EventBondCoupon
-  | EventBondPrincipal;
+  | EventBondPrincipal
+  | EventMetalTrade;
 export type EventHistoryPage = { items: EventHistoryItem[]; next_cursor: string | null };
 
 const record = (v: unknown): v is Record<string, unknown> =>
@@ -185,7 +200,10 @@ function base(v: Record<string, unknown>): boolean {
     typeof v.kind === "string" &&
     publicId(v.id, v.kind) &&
     timestamp(v.recorded_at) &&
-    (v.asset_type === "crypto" || v.asset_type === "stock" || v.asset_type === "bond") &&
+    (v.asset_type === "crypto" ||
+      v.asset_type === "stock" ||
+      v.asset_type === "bond" ||
+      v.asset_type === "metal") &&
     typeof v.symbol === "string" &&
     (catalog
       ? v.asset_type === "stock" &&
@@ -195,6 +213,57 @@ function base(v: Record<string, unknown>): boolean {
     text(v.name, 256) &&
     cents(v.cash_delta, true) !== null
   );
+}
+
+const UTC_DAY_MICROSECONDS = 86_400_000_000n;
+function metalMarkInstant(value: unknown): bigint | null {
+  const utc = typeof value === "string" ? value.replace(/\+00:00$/, "Z") : value;
+  return timestamp(utc) ? instant(utc) : null;
+}
+
+function metalItem(v: Record<string, unknown>): boolean {
+  const { mark } = v;
+  if (
+    v.kind !== "metal_trade" ||
+    !exact(v, baseKeys + " side quantity filled_at mark") ||
+    !isMetalSymbol(v.symbol) ||
+    v.name !== METAL_NAMES[v.symbol] ||
+    (v.side !== "buy" && v.side !== "sell") ||
+    !timestamp(v.filled_at) ||
+    !/\.\d{6}Z$/.test(v.filled_at) ||
+    v.filled_at !== v.recorded_at ||
+    typeof v.quantity !== "string" ||
+    !/\.\d{3}$/.test(v.quantity) ||
+    typeof v.cash_delta !== "string" ||
+    !/\.\d{2}$/.test(v.cash_delta) ||
+    !record(mark) ||
+    !exact(mark, "quote_id price price_date observed_at published_at source mode basis") ||
+    !id(mark.quote_id) ||
+    typeof mark.price !== "string" ||
+    !/^(?:0|[1-9]\d{0,11})(?:\.\d{1,64})?$/.test(mark.price) ||
+    !dateOnly(mark.price_date) ||
+    mark.source !== "worldspotrate" ||
+    mark.mode !== "daily_reference" ||
+    mark.basis !== "utc_daily_composite_close"
+  )
+    return false;
+
+  const price = fixed(metalDecimal(mark.price));
+  const quantity = fixed(v.quantity);
+  if (price === null || price <= 0n || quantity === null || quantity <= 0n) return false;
+  const observed = instant(mark.price_date + "T00:00:00Z");
+  const published = metalMarkInstant(mark.published_at);
+  if (
+    metalMarkInstant(mark.observed_at) !== observed ||
+    published === null ||
+    published < observed + UTC_DAY_MICROSECONDS ||
+    published >= observed + 2n * UTC_DAY_MICROSECONDS ||
+    published > instant(v.filled_at)
+  )
+    return false;
+
+  const total = roundedHalfEven(quantity * price, SCALE * CENT) * CENT;
+  return total > 0n && cents(v.cash_delta, true) === (v.side === "buy" ? -total : total);
 }
 
 const BOND_PRICE_DIGITS = 100;
@@ -309,6 +378,7 @@ function dividend(v: unknown): v is EventDividend {
 function item(v: unknown): v is EventHistoryItem {
   if (!record(v) || !base(v)) return false;
   if (v.asset_type === "bond") return bondItem(v);
+  if (v.asset_type === "metal") return metalItem(v);
   if (v.kind === "dividend") return dividend(v);
   if (v.kind === "trade") {
     if (
@@ -430,7 +500,7 @@ export function isEventHistoryPage(
         item(event) &&
         (filters.asset === "all" || event.asset_type === filters.asset) &&
         (filters.activity === "all" ||
-          (event.kind === "trade" || event.kind === "bond_trade"
+          (event.kind === "trade" || event.kind === "bond_trade" || event.kind === "metal_trade"
             ? event.side === filters.activity
             : event.kind === filters.activity ||
               (filters.activity === "dividend" && event.kind === "dividend_correction"))),

@@ -88,3 +88,18 @@ DIVIDEND_LAUNCH_POLICY */
     LEFT JOIN bond_fill_facts f ON f.trade_id=t.id
     WHERE (c.asset_class='bond') IS DISTINCT FROM (f.trade_id IS NOT NULL)),
 BOND_INTEGRITY */
+
+/* METAL_INTEGRITY
+ 'metal_invalid',
+ (SELECT count(*) FROM trades t JOIN coins c ON c.id=t.coin_id
+  LEFT JOIN metal_fill_facts f ON f.trade_id=t.id
+  WHERE (c.asset_class='metal') IS DISTINCT FROM (f.trade_id IS NOT NULL))
+ + (SELECT count(*) FROM metal_observations o JOIN coins c ON c.id=o.coin_id
+    JOIN metal_source_reviews r ON r.revision=o.review_revision
+    WHERE c.asset_class<>'metal' OR r.withdrawn OR o.published_at<r.reviewed_at
+       OR o.published_at>=r.valid_until
+       OR (o.source,o.basis,o.terms_url,o.license_url,o.attribution)
+          IS DISTINCT FROM (r.source,r.basis,r.terms_url,r.license_url,r.attribution))
+ + (SELECT count(*) FROM portfolio_daily_metal_values v JOIN coins c ON c.id=v.coin_id
+    WHERE c.asset_class<>'metal'),
+METAL_INTEGRITY */

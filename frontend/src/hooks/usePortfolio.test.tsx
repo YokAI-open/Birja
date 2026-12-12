@@ -4,7 +4,7 @@ import { act, renderHook, waitFor, cleanup } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { usePortfolio } from "./usePortfolio";
-import { mixedPortfolio } from "@/test/portfolioFixtures";
+import { bondPortfolio, mixedPortfolio } from "@/test/portfolioFixtures";
 import { contextFixture } from "@/test/stockTradeFixtures";
 import type { Portfolio } from "@/api/portfolio";
 const clients: QueryClient[] = [];
@@ -148,6 +148,108 @@ it("exact deadline timers remove values without waiting for the display interval
     client.getQueryData<Portfolio>(["portfolio", "first@example.test", "1", 0])?.holdings[0].mid,
   ).toBeNull();
 });
+
+it.each(["stock", "metal"] as const)(
+  "expires %s first at its exclusive deadline and sums only remaining raw values",
+  async (first) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    let clock = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const p = mixedPortfolio();
+    const stock = p.holdings[0];
+    Object.assign(stock, { quantity: "1", mid: "0.004", current_value: "0.00" });
+    stock.stock_mark!.valid_until =
+      first === "stock" ? "2026-11-10T15:00:10.125Z" : "2026-11-10T15:00:10.250Z";
+    const metal = {
+      ...stock,
+      asset_class: "metal" as const,
+      coin_id: "99",
+      symbol: "XAU",
+      name: "Gold",
+      provider_asset_id: null,
+      stock_mark: null,
+      quantity: "0.00100000",
+      cost_basis: "0.01",
+      average_cost: "10.00000000",
+      mid: "4.00000000",
+      unrealized_pl: "-0.01",
+      unrealized_pl_percent: "-60.00",
+      allocation_percent: "0.00",
+      as_of: "2026-11-10T00:00:00Z",
+      metal_mark: {
+        state: "valued",
+        reason: null,
+        observation_id: "9007199254740993",
+        review_revision: "9223372036854775806",
+        price_date: "2026-11-10",
+        basis: "utc_daily_composite_close",
+        source: "worldspotrate",
+        attribution: "WorldSpotRate",
+        license_url: "https://creativecommons.org/licenses/by/4.0/",
+        valid_until: first === "metal" ? "2026-11-10T15:00:10.125Z" : "2026-11-10T15:00:10.250Z",
+      } as const,
+    };
+    const body = {
+      ...p,
+      total_value: "9837.51",
+      known_value: "9837.51",
+      total_pl: "-162.49",
+      total_pl_percent: "-1.62",
+      cash_allocation_percent: "99.58",
+      class_values: { ...p.class_values, stocks: "0.00", bonds: "41.50", metals: "0.00" },
+      class_allocation_percent: {
+        cash: "99.58",
+        stocks: "0.00",
+        crypto: "0.00",
+        bonds: "0.42",
+        metals: "0.00",
+      },
+      pending_bond_cash: bondPortfolio().pending_bond_cash.filter((item) => item.kind === "coupon"),
+      prices_as_of: metal.as_of,
+      holdings: [stock, metal],
+    };
+    mock(body);
+    const { result } = setup();
+    const advance = async (ms: number) => {
+      clock += ms;
+      await act(async () => vi.advanceTimersByTimeAsync(ms));
+    };
+    for (let i = 0; i < 8; i++) await advance(0);
+    expect(result.current.data?.known_value).toBe("9837.51");
+    await advance(124);
+    expect(result.current.data?.valuation_complete).toBe(true);
+    await advance(1);
+    expect(result.current.data).toMatchObject({
+      known_value: "9837.50",
+      total_value: null,
+      total_pl: null,
+      valuation_complete: false,
+      unvalued_holding_count: 1,
+      class_values: {
+        stocks: first === "stock" ? null : "0.00",
+        metals: first === "metal" ? null : "0.00",
+        bonds: "41.50",
+      },
+      class_allocation_percent: { metals: null, bonds: null },
+      prices_as_of: first === "metal" ? stock.as_of : metal.as_of,
+    });
+    expect(result.current.data?.holdings[1]).toMatchObject({
+      quantity: metal.quantity,
+      cost_basis: metal.cost_basis,
+      average_cost: metal.average_cost,
+      current_value: first === "metal" ? null : "0.00",
+      allocation_percent: null,
+    });
+    await advance(125);
+    expect(result.current.data).toMatchObject({
+      known_value: "9837.50",
+      unvalued_holding_count: 2,
+      prices_as_of: null,
+      class_values: { stocks: null, metals: null, bonds: "41.50" },
+    });
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
+  },
+);
 it("a later old restrictive response suppresses current values without rolling cash back", async () => {
   mock();
   const { result, client } = setup();

@@ -34,10 +34,13 @@ class Coin(Base):
         ),
         CheckConstraint("length(name) BETWEEN 1 AND 64", name="name_length"),
         CheckConstraint("length(kraken_pair) BETWEEN 1 AND 32", name="kraken_pair_length"),
-        CheckConstraint("asset_class IN ('crypto', 'stock', 'bond')", name="asset_class_known"),
+        CheckConstraint(
+            "asset_class IN ('crypto', 'stock', 'bond', 'metal')", name="asset_class_known"
+        ),
         CheckConstraint(
             "(asset_class = 'crypto' AND kraken_pair IS NOT NULL) OR "
-            "(asset_class IN ('stock', 'bond') AND kraken_pair IS NULL)",
+            "(asset_class IN ('stock', 'bond') AND kraken_pair IS NULL) OR "
+            "(asset_class = 'metal' AND kraken_pair IS NULL AND symbol IN ('XAU', 'XAG', 'XPT'))",
             name="asset_kraken_mapping",
         ),
         UniqueConstraint("asset_class", "symbol", name="uq_coins_asset_class_symbol"),

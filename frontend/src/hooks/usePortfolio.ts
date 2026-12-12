@@ -5,11 +5,12 @@ import {
   fetchPortfolio,
   knownPortfolioAmounts,
   oldestPortfolioMark,
+  type MetalValuationReason,
   type Portfolio,
   type PortfolioHolding,
 } from "@/api/portfolio";
 import { stockInstant, type TimedStocks } from "@/api/stocks";
-import type { AuthorityIdentity, TimedStockContext } from "@/api/stockTrades";
+import { stockFixed, type AuthorityIdentity, type TimedStockContext } from "@/api/stockTrades";
 import type { PortfolioTarget } from "./usePortfolioTarget";
 import { financialScope, revokePortfolioTarget } from "./useQuote";
 import { eventHistorySession } from "./useEventHistory";
@@ -26,6 +27,12 @@ type HoldingGuard = {
   continuity: number;
   sequence: number;
 };
+type MetalAuthority = {
+  revision: bigint;
+  at: bigint;
+  proof: string | null;
+  reason: MetalValuationReason | null;
+};
 type Guard = {
   email: string | null;
   portfolioId: string | null;
@@ -34,9 +41,10 @@ type Guard = {
   serial: number;
   // Proof knowledge and conservative time are shared by all views of this root.
   holdings: Map<string, HoldingGuard>;
+  metals: Map<string, MetalAuthority>;
   // Financial statements keep the response's own cash, holdings and valued_at.
   latest: Record<"detail" | "overview", TimedPortfolio | null>;
-  clock: { upper: number; at: number } | null;
+  clock: { upper: bigint; at: number } | null;
 };
 const guards = new WeakMap<QueryClient, Map<string, Guard>>();
 const who = (c: QueryClient) => c.getQueryData<{ email: string } | null>(["me"])?.email ?? null;
@@ -61,6 +69,7 @@ export function portfolioGuardFor(
         guard.lifecycle++;
         guard.serial++;
         guard.holdings.clear();
+        guard.metals.clear();
         guard.latest = { detail: null, overview: null };
         guard.clock = null;
       }
@@ -78,6 +87,7 @@ export function portfolioGuardFor(
     lifecycle: 0,
     serial: 0,
     holdings: new Map(),
+    metals: new Map(),
     latest: { detail: null, overview: null },
     clock: null,
   };
@@ -109,13 +119,118 @@ function holdingGuard(g: Guard, h: PortfolioHolding): HoldingGuard {
   }
   return saved;
 }
+const NS_PER_MS = 1_000_000n;
+const elapsedNs = (millis: number) => BigInt(Math.ceil(millis * Number(NS_PER_MS)));
 const upperAt = (p: TimedPortfolio, now: number) =>
-  Number((stockInstant(p.valued_at) + 999_999n) / 1_000_000n) +
-  Math.ceil(
+  stockInstant(p.valued_at) +
+  elapsedNs(
     p.transport.round_trip_ms +
       (p.authority_offset_ms ?? 0) +
       Math.max(0, now - p.transport.received_at),
   );
+const advanceClock = (clock: NonNullable<Guard["clock"]>, now: number) =>
+  clock.upper + elapsedNs(Math.max(0, now - clock.at));
+
+export function portfolioDeadlineDelay(g: Guard, holdings: readonly PortfolioHolding[]) {
+  if (g.clock === null) return undefined;
+  const upper = advanceClock(g.clock, performance.now());
+  let nearest: bigint | null = null;
+  for (const holding of holdings) {
+    const stock = holding.stock_mark;
+    const deadlines = [
+      holding.metal_mark?.valid_until,
+      stock?.valid_until,
+      stock?.historical_admission_until,
+      stock?.retained_until,
+      ...(stock?.authority?.admissions.map((a) => a.valid_until) ?? []),
+    ];
+    for (const deadline of deadlines) {
+      if (!deadline) continue;
+      const remaining = stockInstant(deadline) - upper;
+      if (nearest === null || remaining < nearest) nearest = remaining;
+    }
+  }
+  if (nearest === null) return undefined;
+  return Math.max(1, Math.min(Number((nearest + NS_PER_MS - 1n) / NS_PER_MS), 2_147_483_647));
+}
+
+function metalProof(holding: PortfolioHolding) {
+  const mark = holding.metal_mark!;
+  if (mark.state === "unavailable") return JSON.stringify([mark.review_revision, mark.reason]);
+  return JSON.stringify([
+    mark.review_revision,
+    mark.observation_id,
+    mark.price_date,
+    mark.attribution,
+    stockInstant(mark.valid_until).toString(),
+    stockFixed(holding.mid)?.toString(),
+  ]);
+}
+
+/** Only authenticated network statements establish authority, never a cache projection. */
+function rememberMetals(g: Guard, p: TimedPortfolio) {
+  const at = stockInstant(p.valued_at);
+  for (const h of p.holdings) {
+    if (!h.metal_mark) continue;
+    const saved = g.metals.get(h.coin_id);
+    if (saved && at < saved.at) continue;
+    const revision = BigInt(h.metal_mark.review_revision ?? 0);
+    const proof = metalProof(h);
+    if (saved && at === saved.at && proof !== saved.proof) {
+      // The same server instant cannot establish two different facts.
+      g.metals.set(h.coin_id, {
+        revision: revision > saved.revision ? revision : saved.revision,
+        at,
+        proof: null,
+        reason: "review_unavailable",
+      });
+    } else if (!saved || revision >= saved.revision || revision === 0n) {
+      // A newer withdrawal without a revision still fences previous proof.
+      g.metals.set(h.coin_id, {
+        revision: saved && saved.revision > revision ? saved.revision : revision,
+        at,
+        proof,
+        reason: h.metal_mark.reason,
+      });
+    }
+  }
+}
+
+function projectMetal(g: Guard, h: PortfolioHolding, upper: bigint): PortfolioHolding {
+  const mark = h.metal_mark;
+  if (mark?.state !== "valued") return h;
+  const saved = g.metals.get(h.coin_id);
+  const reason =
+    saved && saved.proof !== metalProof(h)
+      ? (saved.reason ?? "review_unavailable")
+      : upper >= stockInstant(mark.valid_until)
+        ? "price_expired"
+        : null;
+  if (reason === null) return h;
+  return {
+    ...h,
+    mid: null,
+    current_value: null,
+    unrealized_pl: null,
+    unrealized_pl_percent: null,
+    allocation_percent: null,
+    as_of: null,
+    age_seconds: null,
+    status: "unpriced",
+    metal_mark: {
+      state: "unavailable",
+      reason,
+      price_date: null,
+      basis: null,
+      source: null,
+      attribution: null,
+      license_url: null,
+      valid_until: null,
+      observation_id: null,
+      review_revision: mark.review_revision,
+    },
+  };
+}
 function hide(h: PortfolioHolding): PortfolioHolding {
   if (
     h.stock_mark?.mark_mode === "unavailable" &&
@@ -186,20 +301,20 @@ function externalRestriction(client: QueryClient, g: Guard, h: PortfolioHolding)
       (a !== null && a !== undefined && item.action.epoch > a.safety_epoch))
   );
 }
-/** Suppress stock-derived values while keeping the known portion of a successor statement. */
+/** Suppress unsupported marks while keeping the known portion of this view's own statement. */
 export function projectPortfolio(
   client: QueryClient,
   g: Guard,
   incoming: TimedPortfolio,
   view: "detail" | "overview" = "detail",
+  authenticated = false,
 ): TimedPortfolio {
   const now = performance.now();
   let p = incoming;
-  const ownUpper = upperAt(p, now),
-    upper = Math.max(
-      ownUpper,
-      g.clock === null ? ownUpper : g.clock.upper + Math.max(0, now - g.clock.at),
-    );
+  const ownUpper = upperAt(p, now);
+  const sharedUpper = g.clock === null ? ownUpper : advanceClock(g.clock, now);
+  const upper = ownUpper > sharedUpper ? ownUpper : sharedUpper;
+  if (authenticated) rememberMetals(g, p);
   const latest = g.latest[view];
   const staleSnapshot =
     latest !== null && stockInstant(p.valued_at) < stockInstant(latest.valued_at);
@@ -209,9 +324,15 @@ export function projectPortfolio(
       : [],
   );
   if (staleSnapshot) p = latest!;
-  let changed = false;
+  let stockChanged = false;
+  let metalChanged = false;
   const at = stockInstant(p.valued_at);
   const holdings = p.holdings.map((h) => {
+    if (h.asset_class === "metal") {
+      const safe = projectMetal(g, h, upper);
+      metalChanged ||= safe !== h;
+      return safe;
+    }
     if (h.asset_class !== "stock") return h;
     const saved = holdingGuard(g, h),
       mark = h.stock_mark!,
@@ -229,12 +350,12 @@ export function projectPortfolio(
           saved.hashes.get(x.product) !== x.row_hash,
       );
     const identityChanged = saved.provider !== h.provider_asset_id;
-    const expired = mark.valid_until !== null && upper >= Date.parse(mark.valid_until);
+    const expired = mark.valid_until !== null && upper >= stockInstant(mark.valid_until);
     const boundExpired = [
       mark.historical_admission_until,
       mark.retained_until,
       ...(a?.admissions.map((x) => x.valid_until) ?? []),
-    ].some((x) => x !== null && upper >= Date.parse(x));
+    ].some((x) => x !== null && upper >= stockInstant(x));
     const restricted =
       lateRestrictions.has(h.coin_id) ||
       backwards ||
@@ -261,15 +382,16 @@ export function projectPortfolio(
         saved.restrictionAt !== null && saved.restrictionAt > at ? saved.restrictionAt : at;
       if (restricted) {
         const redacted = hide(h);
-        changed ||= redacted !== h;
+        stockChanged ||= redacted !== h;
         return redacted;
       }
     }
     return h;
   });
-  if (changed) {
-    g.serial++;
+  if (stockChanged || metalChanged) {
+    if (stockChanged) g.serial++;
     const pending = p.pending_bond_cash;
+    const metals = p.class_values.metals;
     p = {
       ...p,
       holdings: holdings.map((h) =>
@@ -285,12 +407,18 @@ export function projectPortfolio(
       unvalued_holding_count:
         holdings.filter((h) => h.asset_class !== "bond" && h.mid === null).length +
         (p.unvalued_bond_count ?? 0),
-      class_values: { ...p.class_values, cash: p.cash, stocks: null },
+      class_values: {
+        ...p.class_values,
+        cash: p.cash,
+        ...(stockChanged ? { stocks: null } : {}),
+        ...(metalChanged ? { metals: null } : {}),
+      },
       class_allocation_percent: {
         cash: null,
         stocks: null,
         crypto: null,
         ...(pending === undefined ? {} : { bonds: null }),
+        ...(metals === undefined ? {} : { metals: null }),
       },
       prices_as_of: pending === undefined ? p.prices_as_of : oldestPortfolioMark(holdings),
     };
@@ -338,10 +466,16 @@ export function usePortfolio(target: PortfolioTarget | null) {
         )
           throw new Error("Portfolio session changed");
         const received_at = performance.now();
-        return projectPortfolio(client, g, {
-          ...body,
-          transport: { received_at, round_trip_ms: Math.max(0, received_at - started) },
-        });
+        return projectPortfolio(
+          client,
+          g,
+          {
+            ...body,
+            transport: { received_at, round_trip_ms: Math.max(0, received_at - started) },
+          },
+          "detail",
+          true,
+        );
       } catch (error) {
         if (
           scope.current() &&
@@ -380,12 +514,8 @@ export function usePortfolio(target: PortfolioTarget | null) {
           client.getQueryCache().find({ queryKey: key, exact: true })?.setState({ data: safe });
           writing = false;
         }
-        const upper = Math.max(upperAt(safe, performance.now()), g.clock?.upper ?? 0);
-        const deadlines = safe.holdings.flatMap((h) =>
-          h.stock_mark?.valid_until ? [Date.parse(h.stock_mark.valid_until) - upper] : [],
-        );
-        if (deadlines.length)
-          timer = setTimeout(update, Math.max(1, Math.min(...deadlines, 2_147_483_647)));
+        const delay = portfolioDeadlineDelay(g, safe.holdings);
+        if (delay !== undefined) timer = setTimeout(update, delay);
       }
       tick();
     };

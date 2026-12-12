@@ -1,0 +1,349 @@
+{
+  "as_of": "2026-12-10T13:42:32.670756+00:00",
+  "metals": [
+    {
+      "daily": {
+        "observation": {
+          "ask": null,
+          "bid": null,
+          "carried": false,
+          "clock_basis": "daily_publication",
+          "computed_at": null,
+          "currency": "USD",
+          "direction": "currency_per_unit",
+          "final": true,
+          "identity": {
+            "basis": "utc_daily_composite_close",
+            "endpoint": "https://worldspotrate.com/api/data/metals-daily.csv",
+            "mode": "daily",
+            "price_kind": "daily_reference",
+            "provider": "worldspotrate",
+            "symbol": "XAU",
+            "tier": "keyless"
+          },
+          "observation_precision": "date",
+          "observed_at": "2026-12-09T00:00:00Z",
+          "price_date": "2026-12-09",
+          "published_at": "2026-12-10T13:42:32.670756Z",
+          "reference": "3832.465",
+          "retrieved_at": "2026-12-10T13:42:32.670756Z",
+          "stale": false,
+          "unit": "toz"
+        },
+        "policy": {
+          "grace_seconds": 14400,
+          "identity": {
+            "basis": "utc_daily_composite_close",
+            "endpoint": "https://worldspotrate.com/api/data/metals-daily.csv",
+            "mode": "daily",
+            "price_kind": "daily_reference",
+            "provider": "worldspotrate",
+            "symbol": "XAU",
+            "tier": "keyless"
+          },
+          "max_age_seconds": 187200,
+          "next_publication_at": "2026-12-11T00:00:00Z",
+          "observation_precision": "date",
+          "price_date": "2026-12-09",
+          "publication_reference": "https://worldspotrate.com/data/",
+          "publication_zone": "UTC"
+        },
+        "receipt_sha256": "c4b0ddd4e623e8cca6ab8fa7beef73dc7f0cf94da9644104e40f4653f69216c4",
+        "review": {
+          "attribution": "WorldSpotRate (https://worldspotrate.com/data/), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). USD daily close used as a simulation reference.",
+          "identity": {
+            "basis": "utc_daily_composite_close",
+            "endpoint": "https://worldspotrate.com/api/data/metals-daily.csv",
+            "mode": "daily",
+            "price_kind": "daily_reference",
+            "provider": "worldspotrate",
+            "symbol": "XAU",
+            "tier": "keyless"
+          },
+          "purposes": [
+            "collection",
+            "display",
+            "simulated_execution",
+            "valuation",
+            "receipt_retention",
+            "encrypted_backup_restore"
+          ],
+          "receipt_fields": [
+            "symbol",
+            "price",
+            "observed_at",
+            "price_basis",
+            "price_date"
+          ],
+          "retention_conditions": "Keep the selected close and minimum receipt in user history and restricted encrypted recovery. Preserve the source and licence notice with the record. The licensed CSV is the scope; other site material and third-party inputs are outside it.",
+          "retirement_terms": "CC BY 4.0 continues for compliant existing observations. Retain the source and licence with restored receipts. End new observations when the route, right, basis or eligibility changes.",
+          "reviewed_at": "2026-12-10T13:42:31.598464+00:00",
+          "revision": "CC BY 4.0 dataset reviewed 2026-12-10; general terms 2026-11-19",
+          "terms_url": "https://worldspotrate.com/data/",
+          "valid_until": "2027-01-09T13:42:31.598464+00:00"
+        }
+      },
+      "intraday": {
+        "refusal": "intraday_evidence_incomplete"
+      },
+      "symbol": "XAU"
+    },
+    {
+      "daily": {
+        "observation": {
+          "ask": null,
+          "bid": null,
+          "carried": false,
+          "clock_basis": "daily_publication",
+          "computed_at": null,
+          "currency": "USD",
+          "direction": "currency_per_unit",
+          "final": true,
+          "identity": {
+            "basis": "utc_daily_composite_close",
+            "endpoint": "https://worldspotrate.com/api/data/metals-daily.csv",
+            "mode": "daily",
+            "price_kind": "daily_reference",
+            "provider": "worldspotrate",
+            "symbol": "XAG",
+            "tier": "keyless"
+          },
+          "observation_precision": "date",
+          "observed_at": "2026-12-09T00:00:00Z",
+          "price_date": "2026-12-09",
+          "published_at": "2026-12-10T13:42:32.670756Z",
+          "reference": "46.9825",
+          "retrieved_at": "2026-12-10T13:42:32.670756Z",
+          "stale": false,
+          "unit": "toz"
+        },
+        "policy": {
+          "grace_seconds": 14400,
+          "identity": {
+            "basis": "utc_daily_composite_close",
+            "endpoint": "https://worldspotrate.com/api/data/metals-daily.csv",
+            "mode": "daily",
+            "price_kind": "daily_reference",
+            "provider": "worldspotrate",
+            "symbol": "XAG",
+            "tier": "keyless"
+          },
+          "max_age_seconds": 187200,
+          "next_publication_at": "2026-12-11T00:00:00Z",
+          "observation_precision": "date",
+          "price_date": "2026-12-09",
+          "publication_reference": "https://worldspotrate.com/data/",
+          "publication_zone": "UTC"
+        },
+        "receipt_sha256": "c4b0ddd4e623e8cca6ab8fa7beef73dc7f0cf94da9644104e40f4653f69216c4",
+        "review": {
+          "attribution": "WorldSpotRate (https://worldspotrate.com/data/), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). USD daily close used as a simulation reference.",
+          "identity": {
+            "basis": "utc_daily_composite_close",
+            "endpoint": "https://worldspotrate.com/api/data/metals-daily.csv",
+            "mode": "daily",
+            "price_kind": "daily_reference",
+            "provider": "worldspotrate",
+            "symbol": "XAG",
+            "tier": "keyless"
+          },
+          "purposes": [
+            "collection",
+            "display",
+            "simulated_execution",
+            "valuation",
+            "receipt_retention",
+            "encrypted_backup_restore"
+          ],
+          "receipt_fields": [
+            "symbol",
+            "price",
+            "observed_at",
+            "price_basis",
+            "price_date"
+          ],
+          "retention_conditions": "Keep the selected close and minimum receipt in user history and restricted encrypted recovery. Preserve the source and licence notice with the record. The licensed CSV is the scope; other site material and third-party inputs are outside it.",
+          "retirement_terms": "CC BY 4.0 continues for compliant existing observations. Retain the source and licence with restored receipts. End new observations when the route, right, basis or eligibility changes.",
+          "reviewed_at": "2026-12-10T13:42:31.598464+00:00",
+          "revision": "CC BY 4.0 dataset reviewed 2026-12-10; general terms 2026-11-19",
+          "terms_url": "https://worldspotrate.com/data/",
+          "valid_until": "2027-01-09T13:42:31.598464+00:00"
+        }
+      },
+      "intraday": {
+        "refusal": "intraday_evidence_incomplete"
+      },
+      "symbol": "XAG"
+    },
+    {
+      "daily": {
+        "observation": {
+          "ask": null,
+          "bid": null,
+          "carried": false,
+          "clock_basis": "daily_publication",
+          "computed_at": null,
+          "currency": "USD",
+          "direction": "currency_per_unit",
+          "final": true,
+          "identity": {
+            "basis": "utc_daily_composite_close",
+            "endpoint": "https://worldspotrate.com/api/data/metals-daily.csv",
+            "mode": "daily",
+            "price_kind": "daily_reference",
+            "provider": "worldspotrate",
+            "symbol": "XPT",
+            "tier": "keyless"
+          },
+          "observation_precision": "date",
+          "observed_at": "2026-12-09T00:00:00Z",
+          "price_date": "2026-12-09",
+          "published_at": "2026-12-10T13:42:32.670756Z",
+          "reference": "1390.015",
+          "retrieved_at": "2026-12-10T13:42:32.670756Z",
+          "stale": false,
+          "unit": "toz"
+        },
+        "policy": {
+          "grace_seconds": 14400,
+          "identity": {
+            "basis": "utc_daily_composite_close",
+            "endpoint": "https://worldspotrate.com/api/data/metals-daily.csv",
+            "mode": "daily",
+            "price_kind": "daily_reference",
+            "provider": "worldspotrate",
+            "symbol": "XPT",
+            "tier": "keyless"
+          },
+          "max_age_seconds": 187200,
+          "next_publication_at": "2026-12-11T00:00:00Z",
+          "observation_precision": "date",
+          "price_date": "2026-12-09",
+          "publication_reference": "https://worldspotrate.com/data/",
+          "publication_zone": "UTC"
+        },
+        "receipt_sha256": "c4b0ddd4e623e8cca6ab8fa7beef73dc7f0cf94da9644104e40f4653f69216c4",
+        "review": {
+          "attribution": "WorldSpotRate (https://worldspotrate.com/data/), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). USD daily close used as a simulation reference.",
+          "identity": {
+            "basis": "utc_daily_composite_close",
+            "endpoint": "https://worldspotrate.com/api/data/metals-daily.csv",
+            "mode": "daily",
+            "price_kind": "daily_reference",
+            "provider": "worldspotrate",
+            "symbol": "XPT",
+            "tier": "keyless"
+          },
+          "purposes": [
+            "collection",
+            "display",
+            "simulated_execution",
+            "valuation",
+            "receipt_retention",
+            "encrypted_backup_restore"
+          ],
+          "receipt_fields": [
+            "symbol",
+            "price",
+            "observed_at",
+            "price_basis",
+            "price_date"
+          ],
+          "retention_conditions": "Keep the selected close and minimum receipt in user history and restricted encrypted recovery. Preserve the source and licence notice with the record. The licensed CSV is the scope; other site material and third-party inputs are outside it.",
+          "retirement_terms": "CC BY 4.0 continues for compliant existing observations. Retain the source and licence with restored receipts. End new observations when the route, right, basis or eligibility changes.",
+          "reviewed_at": "2026-12-10T13:42:31.598464+00:00",
+          "revision": "CC BY 4.0 dataset reviewed 2026-12-10; general terms 2026-11-19",
+          "terms_url": "https://worldspotrate.com/data/",
+          "valid_until": "2027-01-09T13:42:31.598464+00:00"
+        }
+      },
+      "intraday": {
+        "refusal": "intraday_evidence_incomplete"
+      },
+      "symbol": "XPT"
+    }
+  ],
+  "schema_version": 1,
+  "source_receipts": [
+    {
+      "checked_at": "2026-12-10T13:42:32.670756+00:00",
+      "sha256": "c4b0ddd4e623e8cca6ab8fa7beef73dc7f0cf94da9644104e40f4653f69216c4",
+      "uri": "https://worldspotrate.com/api/data/metals-daily.csv"
+    },
+    {
+      "checked_at": "2026-12-10T13:37:28.183210+00:00",
+      "sha256": "ce75acc1a0d7b528ded1beaa5be98bd4f50d41cc419fc8e68d134e98b01d73d0",
+      "uri": "https://standardbullion.com/api/v1/spot-prices"
+    },
+    {
+      "checked_at": "2026-12-10T13:37:28.284631+00:00",
+      "sha256": "e55e9efdc4b24f69707417e52fd36b70ae86f9c3526a36ecdcd5e0bbf7050c73",
+      "uri": "https://standardbullion.com/spot-prices.json"
+    },
+    {
+      "checked_at": "2026-12-10T13:37:28.491214+00:00",
+      "sha256": "f1ae278f61a433cedb754275036a84be03d87fe740f13fbb5a1db89d69cc8ff2",
+      "uri": "https://api.goldprice.dev/v1/prices?include=sources"
+    },
+    {
+      "checked_at": "2026-12-10T13:38:37.692478+00:00",
+      "sha256": "15a08aef023e96ee7396b3d9f83cdebebea8c2059e1c197bca427a381b577d33",
+      "uri": "https://standardbullion.com/api/v1/spot-prices"
+    },
+    {
+      "checked_at": "2026-12-10T13:38:37.791884+00:00",
+      "sha256": "1bca5bfd67490043253d674fbe557e973d7e1caf6a9a2c2e914565541ac9c493",
+      "uri": "https://standardbullion.com/spot-prices.json"
+    },
+    {
+      "checked_at": "2026-12-10T13:38:37.958373+00:00",
+      "sha256": "96c2269810a2dc98c7dc425164a254690c7cfeb1786521c8f3616ce8147ccabf",
+      "uri": "https://api.goldprice.dev/v1/prices?include=sources"
+    },
+    {
+      "checked_at": "2026-12-10T13:40:42.195489+00:00",
+      "sha256": "7912c5e90b5dbf5affd4d3853fb23208dbf670944d8fe37fbec78b161a23d659",
+      "uri": "https://standardbullion.com/api/v1/spot-prices"
+    },
+    {
+      "checked_at": "2026-12-10T13:40:42.299596+00:00",
+      "sha256": "2924a513d5294228d1b687738ffc054c3d540f399aa51001d2c99d5e1fe971cc",
+      "uri": "https://standardbullion.com/spot-prices.json"
+    },
+    {
+      "checked_at": "2026-12-10T13:40:42.483560+00:00",
+      "sha256": "38f0462119a9501257484f201c7be73b7ac00d9b2e557af00804f9ed6037c26e",
+      "uri": "https://api.goldprice.dev/v1/prices?include=sources"
+    },
+    {
+      "checked_at": "2026-12-10T13:41:51.821737+00:00",
+      "sha256": "9b032a2d6c3b20d78d0fe283716f9bdde5c3f9f3e7c20ebf0e0c0119e06734aa",
+      "uri": "https://standardbullion.com/api/v1/spot-prices"
+    },
+    {
+      "checked_at": "2026-12-10T13:41:51.929649+00:00",
+      "sha256": "36ab245e78acfc5cff160b6d8e209d0c0ab6ae322fee471481c3901f84bcccc9",
+      "uri": "https://standardbullion.com/spot-prices.json"
+    },
+    {
+      "checked_at": "2026-12-10T13:41:52.080624+00:00",
+      "sha256": "b1db0b05904d42abc5f7adb61e88875fd2c457f0b6ccf7846405d29e6c4cfa48",
+      "uri": "https://api.goldprice.dev/v1/prices?include=sources"
+    },
+    {
+      "checked_at": "2026-12-10T13:41:53.365730+00:00",
+      "sha256": "19c3575d29cd3314c40fd026a75e2687da6b1c141b61ef3168ce958b6c5d71a0",
+      "uri": "https://standardbullion.com/api/v1/market/history?metal=XAU&range=3m"
+    },
+    {
+      "checked_at": "2026-12-10T13:41:53.469984+00:00",
+      "sha256": "60f8ae89709b812b00d78667e853c7fe67e85eb7b7e9792dd4bea8f33f3ee571",
+      "uri": "https://standardbullion.com/api/v1/market/history?metal=XAG&range=3m"
+    },
+    {
+      "checked_at": "2026-12-10T13:41:53.574136+00:00",
+      "sha256": "5fd1da9755011878fbe6d7cc9fd0bf06744a36fad298da881a351f860523d088",
+      "uri": "https://standardbullion.com/api/v1/market/history?metal=XPT&range=3m"
+    }
+  ]
+}

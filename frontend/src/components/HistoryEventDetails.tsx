@@ -1,5 +1,6 @@
 import { useCallback, useId, useRef, useState, type ReactNode } from "react";
 import type { DividendTerms, EventHistoryItem } from "@/api/eventHistory";
+import { formatMetalDate, formatMetalPrice, METAL_SOURCE } from "@/api/metals";
 import { Button } from "@/components/ui/button";
 import { formatQuantity, formatStockPrice, formatUnitPrice, formatUsd } from "@/lib/money";
 import type { PortfolioTarget } from "@/hooks/usePortfolioTarget";
@@ -36,6 +37,7 @@ function eventTitle(item: EventHistoryItem): string {
     case "trade":
       return item.side === "buy" ? "Buy" : "Sell";
     case "bond_trade":
+    case "metal_trade":
       return item.side === "buy" ? "Bought" : "Sold";
     case "dividend":
       return "Dividend";
@@ -163,6 +165,20 @@ function OwnedEventDetails({
       <dl className="grid min-w-0 gap-x-6 gap-y-3 sm:grid-cols-2">
         {item.asset_type === "bond" ? (
           <BondDetails item={item} />
+        ) : item.kind === "metal_trade" ? (
+          <>
+            <Detail label="Price per troy ounce">{formatMetalPrice(item.mark.price)}</Detail>
+            <Detail label="Daily reference">
+              <time dateTime={item.mark.price_date}>{formatMetalDate(item.mark.price_date)}</time>
+              <p className="text-muted-foreground [&>a]:rounded-sm [&>a]:underline [&>a]:underline-offset-4 [&>a:focus-visible]:outline-2 [&>a:focus-visible]:outline-ring">
+                <a href={METAL_SOURCE.data}>WorldSpotRate</a> ·{" "}
+                <a href={METAL_SOURCE.license}>CC BY 4.0</a>
+              </p>
+            </Detail>
+            <Detail label="Filled">
+              <HistoryEventTime value={item.filled_at} />
+            </Detail>
+          </>
         ) : item.kind === "trade" ? (
           <>
             <Detail label={item.asset_type === "stock" ? "Shares" : "Quantity"}>

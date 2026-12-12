@@ -601,6 +601,7 @@ async def test_actual_stock_portfolio_wire_preserves_plain_strings_and_mark_iden
         "stocks": "202.00",
         "crypto": "0.00",
         "bonds": "0.00",
+        "metals": "0.00",
     }
     assert value["pending_bond_cash"] == []
     holding = value["holdings"][0]

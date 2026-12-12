@@ -256,10 +256,10 @@ def assert_current_ts_parser(page, directory):
         'export const apiFetch = () => { throw new Error("unused"); };\n'
         "export const guardedJsonRequest = apiFetch;\n"
     )
-    dependencies = ("bonds", "client", "history", "portfolios")
-    for name in ("bonds", "eventHistory", "history", "portfolios"):
+    api_modules = ("bonds", "eventHistory", "history", "metals", "portfolios")
+    for name in api_modules:
         source = (sources / f"{name}.ts").read_text()
-        for dependency in dependencies:
+        for dependency in (*api_modules, "client"):
             source = source.replace(f'from "./{dependency}"', f'from "./{dependency}.ts"')
         (directory / f"{name}.ts").write_text(source)
     module = directory / "eventHistory.ts"

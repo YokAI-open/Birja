@@ -45,6 +45,7 @@ def package_current_archive(archive, *, successor=False, phase=21):
         package = {
             21: producer.bundle_package_v7, 24: producer.bundle_package_v8,
             27: producer.bundle_package_v9, 31: producer.bundle_package_v10,
+            35: producer.bundle_package_v11,
         }[phase]
         package(archive, recovery=r)
     else:
@@ -63,9 +64,32 @@ def archive_profile(archive, sha):
                       ('deploy-recovery-v8', 7, '0027'),
                       ('deploy-recovery-v9', 8, '0028'),
                       ('deploy-recovery-v10', 9, '0029'),
-                      ('deploy-recovery-v11', 10, '0031')}:
+                      ('deploy-recovery-v11', 10, '0031'),
+                      ('deploy-recovery-v12', 11, '0033')}:
         raise ValueError('unsupported authenticated campaign family')
     return family[0]
+
+
+def package_retained_bond_archive(archive, current, current_sha):
+    """Build the legacy-compatible toolkit from the authenticated 0031 source."""
+    sources = portfolio_sources()
+    sources.source_archive("portfolio0031", archive=current, archive_sha=current_sha)
+    pinned = sources.PORTFOLIO0031["commit"]
+    archive.parent.mkdir(mode=0o700)
+    with tempfile.TemporaryDirectory(prefix="birja-backup-test-bond-source-") as directory:
+        checkout = Path(directory) / "retained"
+        r.call(["/usr/bin/git", "clone", "--shared", "--no-checkout", str(ROOT), str(checkout)])
+        r.call(["/usr/bin/git", "-C", str(checkout), "checkout", "--detach", pinned])
+        assert r.call(["/usr/bin/git", "-C", str(checkout), "rev-parse", "HEAD"]).decode().strip() == pinned
+        expected = {name: (checkout / name).read_bytes() for name in r.CORE}
+        subprocess.run(["bash", "deploy/recovery-bundle.sh", "package-v11", "--output", str(archive)],
+                       cwd=checkout, env=r.ENV, check=True, timeout=360)
+    digest = r.digest(archive)
+    r.bundle_verify(archive, digest, required_profile="deploy-recovery-v11")
+    with tarfile.open(archive, "r:") as contents:
+        if any(contents.extractfile(name).read() != data for name, data in expected.items()):
+            raise ValueError("wrong retained 0031 toolkit source")
+    return {"archive_sha256": digest, "profile": "deploy-recovery-v11", "source": pinned}
 
 
 def load_fixture(name, path=None):
@@ -1163,6 +1187,7 @@ def installed_recovery(archive_arg=None):
             package_current_archive(archive)
         sha = r.private(str(archive) + ".sha256").read_text().strip()
         profile = archive_profile(archive, sha)
+        staged_profile = profile in {r.BOND_RECOVERY_PROFILE, r.METAL_RECOVERY_PROFILE}
         bind_source_archive(archive, sha)
         old = root / "old"
         old.mkdir(mode=0o700)
@@ -1195,7 +1220,7 @@ def installed_recovery(archive_arg=None):
                 "python3",
                 str(bootstrap / "verify-restore.py"),
                 "bundle",
-                "stage" if profile == r.BOND_RECOVERY_PROFILE else "install",
+                "stage" if staged_profile else "install",
                 "--archive",
                 str(archive),
                 "--sha",
@@ -1213,7 +1238,7 @@ def installed_recovery(archive_arg=None):
         wrapper.write_text('#!/bin/bash\nexec /usr/bin/docker "$@"\n')
         wrapper.chmod(0o700)
         tools = root / "host/usr/local/sbin"
-        if profile == r.BOND_RECOVERY_PROFILE:
+        if staged_profile:
             # Retained synthetic cases use the verified tools directly. The
             # active production-style pointer is tested by the bond campaign.
             tools.mkdir(parents=True, mode=0o700)

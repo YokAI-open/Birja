@@ -304,6 +304,7 @@ async def amain(stop: asyncio.Event | None = None) -> None:
     stock_http: httpx.AsyncClient | None = None
     action_http: httpx.AsyncClient | None = None
     halt_http: httpx.AsyncClient | None = None
+    metal_http: httpx.AsyncClient | None = None
     try:
         from app.tasks.market_history import (
             HISTORY_CHECK_INTERVAL_SECONDS,
@@ -356,6 +357,22 @@ async def amain(stop: asyncio.Event | None = None) -> None:
             (cycle, settings.price_poll_interval_seconds)
         ]
         background_checks: list[tuple[Callable[[], Awaitable[CycleResult]], float]] = []
+        if settings.metal_collection_enabled:
+            from app.services.metal_daily import new_daily_client
+            from app.tasks.metal_scheduler import CHECK_INTERVAL_SECONDS as METAL_CHECK_SECONDS
+            from app.tasks.metal_scheduler import run_metal_cycle
+
+            metal_http = new_daily_client()
+
+            async def metal_cycle() -> CycleResult:
+                assert metal_http is not None  # noqa: S101 - created before loop
+                try:
+                    return await run_metal_cycle(sessionmaker=sessionmaker, http=metal_http)
+                except Exception as exc:
+                    logger.warning("metal loop failed: %s", type(exc).__name__)
+                    return CycleResult("source_error")
+
+            background_checks.append((metal_cycle, METAL_CHECK_SECONDS))
         if settings.stock_data_enabled:
             from app.services.stock_quote_demand import POLL_SECONDS
             from app.tasks.stock_catalog_quotes import CatalogQuoteCursor, run_catalog_quote_cycle
@@ -535,6 +552,8 @@ async def amain(stop: asyncio.Event | None = None) -> None:
             for callback, interval in background_checks:
                 group.create_task(run(cycle=callback, interval=interval, stop=stop, heartbeat=None))
     finally:
+        if metal_http is not None:
+            await metal_http.aclose()
         if halt_http is not None:
             await halt_http.aclose()
         if action_http is not None:

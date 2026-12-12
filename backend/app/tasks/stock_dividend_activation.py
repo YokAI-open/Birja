@@ -16,7 +16,7 @@ from app.db.portfolio_migrate import require_migrator
 from app.db.schema_contract import SchemaAdmissionError, require_schema
 from app.services.access_list import personal_stock_collection_allowed
 
-_SUPPORTED_REVISIONS = frozenset({"0029", "0030", "0031"})
+_SUPPORTED_REVISIONS = frozenset({"0029", "0030", "0031", "0032", "0033"})
 _SCHEDULER_ROLE = text("""
     SELECT current_user = 'birja_scheduler'
        AND (NOT :authenticated OR session_user = current_user)

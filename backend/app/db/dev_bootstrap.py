@@ -20,6 +20,8 @@ from app.db.portfolio_bootstrap import (
     ACL_0029_SHA256,
     ACL_0030_SHA256,
     ACL_0031_SHA256,
+    ACL_0032_SHA256,
+    ACL_0033_SHA256,
     ACL_SQL,
     BOND_FUNCTIONS,
     BOND_PAYMENT_FUNCTIONS,
@@ -37,6 +39,12 @@ from app.db.portfolio_bootstrap import (
     GRANTS_0029_SQL,
     GRANTS_0030_SQL,
     GRANTS_0031_SQL,
+    GRANTS_0032_SQL,
+    GRANTS_0033_SQL,
+    METAL_DAILY_FUNCTIONS,
+    METAL_DAILY_TABLES,
+    METAL_FUNCTIONS,
+    METAL_TABLES,
     PORTFOLIO_PREFLIGHT_SQL,
 )
 
@@ -131,7 +139,7 @@ FUNCTION_SIGNATURES = frozenset(
 
 def migration_objects(revision: str | None) -> tuple[frozenset[str], frozenset[str]]:
     """Finite migration-only inventories, distinct from runtime admission."""
-    if revision is not None and revision not in {f"{n:04}" for n in range(7, 32)}:
+    if revision is not None and revision not in {f"{n:04}" for n in range(7, 34)}:
         raise ValueError("Unsupported migration revision inventory")
     if revision not in {"0021", "0022", *PORTFOLIO_PREFLIGHT_SQL}:
         return TABLES, FUNCTION_SIGNATURES
@@ -150,9 +158,9 @@ def migration_objects(revision: str | None) -> tuple[frozenset[str], frozenset[s
             "close_portfolio(bigint,bigint,uuid,text,text)",
             "check_stock_terminal_clock()",
         }
-    if revision in {"0025", "0026", "0027", "0028", "0029", "0030", "0031"}:
+    if revision in {"0025", "0026", "0027", "0028", "0029", "0030", "0031", "0032", "0033"}:
         tables |= CATALOGUE_TABLES
-    if revision in {"0026", "0027", "0028", "0029", "0030", "0031"}:
+    if revision in {"0026", "0027", "0028", "0029", "0030", "0031", "0032", "0033"}:
         tables |= CATALOGUE_FINANCE_TABLES
         signatures |= {
             "stock_catalog_scope_current(bigint,text,stock_catalog_instruments,"
@@ -163,13 +171,13 @@ def migration_objects(revision: str | None) -> tuple[frozenset[str], frozenset[s
             "timestampwithtimezone,timestampwithtimezone,boolean)",
             "check_stock_catalog_split_movements()",
         }
-    if revision in {"0028", "0029", "0030", "0031"}:
+    if revision in {"0028", "0029", "0030", "0031", "0032", "0033"}:
         tables |= {"portfolio_daily_values"}
         signatures |= {
             "lock_portfolio_daily_value_root(bigint,bigint)",
             "check_portfolio_daily_value_root()",
         }
-    if revision in {"0029", "0030", "0031"}:
+    if revision in {"0029", "0030", "0031", "0032", "0033"}:
         tables |= {"stock_dividend_launch_policy"}
         signatures |= {
             "bind_stock_dividend_launch(date)",
@@ -178,12 +186,18 @@ def migration_objects(revision: str | None) -> tuple[frozenset[str], frozenset[s
             "stock_dividend_observation(stock_action_revisions,stock_action_state,"
             "stock_instruments,bigint,jsonb,jsonb,timestampwithtimezone)",
         }
-    if revision in {"0030", "0031"}:
+    if revision in {"0030", "0031", "0032", "0033"}:
         tables |= BOND_TABLES
         signatures |= BOND_FUNCTIONS
-    if revision == "0031":
+    if revision in {"0031", "0032", "0033"}:
         tables |= BOND_PAYMENT_TABLES
         signatures |= BOND_PAYMENT_FUNCTIONS
+    if revision in {"0032", "0033"}:
+        tables |= METAL_TABLES
+        signatures |= METAL_FUNCTIONS
+    if revision == "0033":
+        tables |= METAL_DAILY_TABLES
+        signatures |= METAL_DAILY_FUNCTIONS
     return frozenset(tables), frozenset(signatures)
 
 
@@ -195,18 +209,25 @@ def require_complete_migration_inventory(
     if revision not in {"0021", "0022", *PORTFOLIO_PREFLIGHT_SQL}:
         return
     tables, functions = migration_objects(revision)
-    nonidentity = {
-        "alembic_version",
-        "prices",
-        "stock_instruments",
-        "stock_quotes",
-        "stock_action_state",
-        "stock_fill_facts",
-        "stock_status_evidence",
-        "stock_dividend_launch_policy",
-        "bond_fill_facts",
-        "bond_contract_heads",
-    } | CATALOGUE_FINANCE_TABLES
+    nonidentity = (
+        {
+            "alembic_version",
+            "prices",
+            "stock_instruments",
+            "stock_quotes",
+            "stock_action_state",
+            "stock_fill_facts",
+            "stock_status_evidence",
+            "stock_dividend_launch_policy",
+            "bond_fill_facts",
+            "bond_contract_heads",
+            "metal_source_reviews",
+            "metal_collection_slots",
+            "metal_fill_facts",
+        }
+        | CATALOGUE_FINANCE_TABLES
+        | METAL_DAILY_TABLES
+    )
     if (
         {name for name, kind, _ in relations if kind == "r"} != tables
         or {name for name, kind, _ in relations if kind == "S"}
@@ -225,6 +246,8 @@ async def _authorize_portfolios(conn: asyncpg.Connection, revision: str) -> None
         "0029": (GRANTS_0029_SQL, ACL_SQL, ACL_0029_SHA256),
         "0030": (GRANTS_0030_SQL, ACL_SQL, ACL_0030_SHA256),
         "0031": (GRANTS_0031_SQL, ACL_SQL, ACL_0031_SHA256),
+        "0032": (GRANTS_0032_SQL, ACL_SQL, ACL_0032_SHA256),
+        "0033": (GRANTS_0033_SQL, ACL_SQL, ACL_0033_SHA256),
     }.get(revision, (GRANTS_0023_SQL, ACL_SQL, ACL_0023_SHA256))
     await conn.execute(PORTFOLIO_PREFLIGHT_SQL[revision])
     await conn.execute(grants_sql)
@@ -239,7 +262,7 @@ async def _migrate_dev(conn: asyncpg.Connection, database_url: str) -> None:
     revision = None
     if await conn.fetchval("SELECT to_regclass('public.alembic_version') IS NOT NULL"):
         rows = await conn.fetch("SELECT version_num FROM public.alembic_version")
-        if len(rows) != 1 or rows[0][0] not in {f"{n:04}" for n in range(7, 32)}:
+        if len(rows) != 1 or rows[0][0] not in {f"{n:04}" for n in range(7, 34)}:
             raise ValueError("Unsupported dev migration revision; refusing")
         revision = rows[0][0]
     await conn.execute("SELECT pg_advisory_lock(1026016001)")

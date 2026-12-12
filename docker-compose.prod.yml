@@ -189,6 +189,7 @@ services:
       ENV: "prod"
       DATABASE_URL: ${SCHEDULER_DATABASE_URL:?configure scheduler role after verified recovery}
       DATABASE_SSL_CA_FILE: /run/birja/db-ca.crt
+      METAL_COLLECTION_ENABLED: ${METAL_COLLECTION_ENABLED:-false}
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
       CATALOG_QUOTE_REDIS_URL: redis://:${REDIS_PASSWORD}@catalog-quote-redis:6379/0
       PRICE_SOURCE: "kraken"

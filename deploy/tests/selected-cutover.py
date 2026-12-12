@@ -369,7 +369,8 @@ def _integration(archive=None, *, current0014):
         port = server.server_port
         recovery_base = root / "host/var/lib/birja/recovery"
         inventory = json.loads(r.private(session.release / "INVENTORY.json").read_text())
-        recovery_tooling = (session.release if inventory["recovery_profile"] == r.BOND_RECOVERY_PROFILE
+        recovery_tooling = (session.release if inventory["recovery_profile"] in {
+                            r.BOND_RECOVERY_PROFILE, r.METAL_RECOVERY_PROFILE}
                             else recovery_base / "current")
         replacements = {
             "/etc/nginx/certs/nist.one/fullchain.pem": str(

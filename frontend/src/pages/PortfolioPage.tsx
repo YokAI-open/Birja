@@ -11,6 +11,8 @@ import { PortfolioFreshness } from "@/components/PortfolioFreshness";
 import { PortfolioHoldings } from "@/components/PortfolioHoldings";
 import { PortfolioAllocation } from "@/components/PortfolioAllocation";
 import { PortfolioToolbarSlot } from "@/components/PortfolioToolbarSlot";
+import { METAL_SOURCE } from "@/api/metals";
+import { oldestPortfolioMark } from "@/api/portfolio";
 import { formatUsd } from "@/lib/money";
 import { formatAge, freshnessStatus, oldestHoldingAge, statusLabel } from "@/lib/age";
 import { fullLocalTimestamp, outcome, signedPercent, signedUsd } from "@/lib/financialDisplay";
@@ -46,8 +48,10 @@ export default function PortfolioPage() {
   function refresh() {
     if (!isFetching) void refetch({ cancelRefetch: false });
   }
-  const oldest = data ? oldestHoldingAge(data.holdings, elapsed) : null;
-  const freshnessTimestamp = (oldest !== null && data?.prices_as_of) || data?.valued_at;
+  const liveHoldings = data?.holdings.filter((h) => h.asset_class !== "metal") ?? [];
+  const oldest = oldestHoldingAge(liveHoldings, elapsed);
+  const freshnessTimestamp =
+    (oldest !== null && oldestPortfolioMark(liveHoldings)) || data?.valued_at;
   const liveStatus =
     data && oldest !== null
       ? freshnessStatus(oldest, data.fresh_seconds, data.stale_seconds)
@@ -227,6 +231,18 @@ export default function PortfolioPage() {
             )}
             {data.holdings.some((h) => h.asset_class === "stock") && (
               <StockAttribution context="valuation" />
+            )}
+            {data.holdings.some((h) => h.metal_mark?.state === "valued") && (
+              <p className="text-sm text-muted-foreground">
+                Daily composite close by{" "}
+                <a className="underline underline-offset-2" href={METAL_SOURCE.data}>
+                  WorldSpotRate
+                </a>{" "}
+                ·{" "}
+                <a className="underline underline-offset-2" href={METAL_SOURCE.license}>
+                  CC BY 4.0
+                </a>
+              </p>
             )}
           </>
         )}

@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DDL = tuple(ROOT.glob("backend/alembic/sql/003[01]_bond_*.sql"))
 RETAINED_0029 = "c558d7d4deb2e13d005013033c6ae74d3ddffe4e"
 INITIAL_0031 = "13282395af9888544911f512c0e032499e08accc"
+REPLAY_FIX_0031 = "7eefbaf8da231fef8478db6d04d38fa590ef4cc2"
 
 
 def load_module(name, path):
@@ -49,11 +50,25 @@ def dump_sequence_rows(tables):
     ).encode()
 
 
+def copy_source(root, commit, names):
+    for name in names:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(subprocess.check_output(
+            ["git", "show", f"{commit}:{name}"], cwd=ROOT, timeout=10,
+        ))
+
+
 class BondSnapshotContract(unittest.TestCase):
+    def setUp(self):
+        source = self.enterContext(tempfile.TemporaryDirectory())
+        self.bond_root = Path(source)
+        copy_source(self.bond_root, INITIAL_0031, backup.BOND_INITIAL_SOURCE_SHA256)
+
     def test_exact_sources_keep_the_0029_manifest_projection(self):
-        backup.require_closure_source(ROOT, revision="0031", allow_successor=False)
+        backup.require_closure_source(self.bond_root, revision="0031", allow_successor=False)
         with self.assertRaises(ValueError):
-            backup.require_closure_source(ROOT, revision="0029", allow_successor=False)
+            backup.require_closure_source(self.bond_root, revision="0029", allow_successor=False)
         with tempfile.TemporaryDirectory() as directory:
             retained = Path(directory)
             for name in (
@@ -74,15 +89,10 @@ class BondSnapshotContract(unittest.TestCase):
             self.assertEqual(backup.schema_guard_sql("0029"), previous.schema_guard_sql("0029"))
 
     def test_exact_initial_and_replay_fix_sources_can_recover_0031(self):
-        backup.require_closure_source(ROOT, revision="0031", allow_successor=False)
+        backup.require_closure_source(self.bond_root, revision="0031", allow_successor=False)
         with tempfile.TemporaryDirectory() as directory:
             retained = Path(directory)
-            for name in backup.BOND_INITIAL_SOURCE_SHA256:
-                path = retained / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(subprocess.check_output(
-                    ["git", "show", f"{INITIAL_0031}:{name}"], cwd=ROOT, timeout=10,
-                ))
+            copy_source(retained, REPLAY_FIX_0031, backup.BOND_SOURCE_SHA256)
             backup.require_closure_source(retained, revision="0031", allow_successor=False)
             source = retained / "backend/app/services/corporate_actions.py"
             source.write_bytes(source.read_bytes() + b"\n# Unexpected change\n")
@@ -118,8 +128,11 @@ class BondSnapshotContract(unittest.TestCase):
             backup.dump_identity_state(dump_sequence_rows([*tables, "unowned_fixture"]), "0031")
 
     def test_projection_adds_bond_rows_and_reuses_bound_launch_policy(self):
-        legacy = backup.manifest_sql("0029")
-        successor = backup.manifest_sql("0031")
+        for name in ("backup-snapshot.py", "backup-manifest.sql"):
+            (self.bond_root / "deploy" / name).write_bytes((ROOT / "deploy" / name).read_bytes())
+        current = load_module("current_snapshot", self.bond_root / "deploy/backup-snapshot.py")
+        legacy = current.manifest_sql("0029")
+        successor = current.manifest_sql("0031")
         for table in bond_ddl()[0]:
             with self.subTest(table=table):
                 self.assertNotIn(f"FROM {table}", legacy)

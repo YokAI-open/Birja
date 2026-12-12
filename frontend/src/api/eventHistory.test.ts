@@ -196,6 +196,95 @@ const bondBuy = {
   },
 };
 
+const metalBuy = {
+  kind: "metal_trade",
+  id: "metal_trade:9007199254740993",
+  asset_type: "metal",
+  symbol: "XAU",
+  name: "Gold",
+  side: "buy",
+  quantity: "0.001",
+  cash_delta: "-3.83",
+  recorded_at: "2026-12-10T00:16:00.000001Z",
+  filled_at: "2026-12-10T00:16:00.000001Z",
+  mark: {
+    quote_id: "9007199254740995",
+    price: "3829.9999900000000000",
+    price_date: "2026-12-09",
+    observed_at: "2026-12-09T00:00:00Z",
+    published_at: "2026-12-10T00:15:00Z",
+    source: "worldspotrate",
+    mode: "daily_reference",
+    basis: "utc_daily_composite_close",
+  },
+};
+
+it("retains mixed metal fills and forwards the filtered v6 cursor unchanged", async () => {
+  const sell = { ...metalBuy, id: "metal_trade:2", side: "sell", cash_delta: "3.83" };
+  const filters = { activity: "buy", asset: "metal" } as const;
+  const cursor = token(
+    JSON.stringify({
+      v: 6,
+      portfolio_id: "1",
+      recorded_at: metalBuy.recorded_at,
+      kind_rank: 8,
+      source_id: "9007199254740993",
+      ...filters,
+    }),
+  );
+  const body = { items: [metalBuy], next_cursor: cursor };
+  const mock = vi.fn(() => Promise.resolve(new Response(JSON.stringify(body))));
+  vi.stubGlobal("fetch", mock);
+
+  expect(isEventHistoryPage(page([metalBuy, sell, bondBuy, trade, dividend]))).toBe(true);
+  expect(isEventHistoryPage(page([sell]), "1", { activity: "sell", asset: "metal" })).toBe(true);
+  expect(isEventHistoryPage(page([sell]), "1", filters)).toBe(false);
+  expect(isEventHistoryPage(page([metalBuy]), "1", { activity: "buy", asset: "stock" })).toBe(
+    false,
+  );
+  expect(isEventHistoryPage(body, "2", filters)).toBe(false);
+  expect(isEventHistoryPage(body, "1", { activity: "sell", asset: "metal" })).toBe(false);
+  expect(await fetchEventHistory("1", { cursor, ...filters })).toEqual(body);
+  expect(mock).toHaveBeenCalledWith(
+    `/api/v2/portfolios/1/event-history?cursor=${cursor}&activity=buy&asset=metal`,
+    expect.objectContaining({ cache: "no-store" }),
+  );
+});
+
+it("validates exact metal cash and reconciles half-even boundaries", () => {
+  for (const [price, amount] of [
+    ["3825", "-3.82"],
+    ["3825.00000001", "-3.83"],
+    ["3835", "-3.84"],
+  ]) {
+    expect(
+      isEventHistoryPage(
+        page([{ ...metalBuy, cash_delta: amount, mark: { ...metalBuy.mark, price } }]),
+      ),
+    ).toBe(true);
+  }
+  for (const mutated of [
+    { ...metalBuy, id: "trade:2" },
+    { ...metalBuy, asset_type: "stock" },
+    { ...metalBuy, name: "Silver" },
+    { ...metalBuy, catalog_id: "1" },
+    { ...metalBuy, quantity: "0.000" },
+    { ...metalBuy, quantity: "0.0010" },
+    { ...metalBuy, cash_delta: "3.83" },
+    { ...metalBuy, cash_delta: "-3.830" },
+    { ...metalBuy, cash_delta: "-3.84" },
+    { ...metalBuy, filled_at: "2026-12-10T00:16:00.000002Z" },
+    { ...metalBuy, mark: { ...metalBuy.mark, price: "3829.999999999" } },
+    { ...metalBuy, mark: { ...metalBuy.mark, quote_id: "9223372036854775808" } },
+    { ...metalBuy, mark: { ...metalBuy.mark, source: "unreviewed" } },
+    { ...metalBuy, mark: { ...metalBuy.mark, observed_at: "2026-12-09T00:00:00.000001Z" } },
+    { ...metalBuy, mark: { ...metalBuy.mark, published_at: "2026-12-11T00:00:00Z" } },
+    { ...metalBuy, mark: { ...metalBuy.mark, published_at: "2026-12-10T00:16:00.000002Z" } },
+  ]) {
+    expect(isEventHistoryPage(page([mutated])), JSON.stringify(mutated)).toBe(false);
+  }
+});
+
 it("preserves co-due receipts, New York fill dates and the full precision locked price", () => {
   const sell = { ...bondBuy, id: "bond_trade:2", side: "sell", cash_delta: "1918.15" };
   expect(isEventHistoryPage(page([bondPrincipal, bondCoupon, trade, bondBuy, sell]))).toBe(true);

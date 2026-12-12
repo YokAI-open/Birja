@@ -5,11 +5,17 @@ from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 
 import httpx
+import pytest
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.security import create_access_token
+from app.db.metal_bootstrap import enroll_metal_roster
 from app.main import create_app
 from app.services import portfolio_daily_values as history
+from tests.test_metal_daily_portfolio import record
+from tests.test_metal_valuation import VALUED, review
+from tests.test_metal_valuation import observation as metal_observation
 from tests.test_migrations import install_runtime_grants_for_revision
 from tests.test_portfolio_creation import authority, close, management_api, post
 from tests.test_portfolio_daily_schema import (
@@ -49,6 +55,130 @@ async def seed(conn, uid, root, day, total):
 def assert_private(response):
     assert response.headers["cache-control"] == "no-store"
     assert "cookie" in response.headers["vary"].lower()
+
+
+async def test_exact_frozen_metal_daily_points_add_only_owned_details(
+    management_api, authority, monkeypatch
+):
+    api = management_api
+    _, migrator, admin = authority
+    complete = await create(api, "Gold")
+    incomplete = await create(api, "Gold and silver")
+    sibling = await create(api, "Cash")
+    foreign = await create(api, "Foreign silver", foreign=True)
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return VALUED
+
+    monkeypatch.setattr(history, "datetime", FixedClock)
+    async with migrator.begin() as conn:
+        await enroll_metal_roster(conn)
+        metals = dict(
+            (await conn.execute(text("SELECT symbol,id FROM coins WHERE asset_class='metal'")))
+            .tuples()
+            .all()
+        )
+        await seed(conn, api.uid, complete, VALUED.date() - timedelta(days=1), "10000.00")
+        for owner_id, root, symbol, basis in (
+            (api.uid, complete, "XAU", "3.83"),
+            (api.uid, incomplete, "XAU", "3.83"),
+            (api.uid, incomplete, "XAG", "0.05"),
+            (api.other_uid, foreign, "XAG", "1.11"),
+        ):
+            await conn.execute(
+                text("""
+                    INSERT INTO holdings(user_id,portfolio_id,coin_id,quantity,cost_basis)
+                    VALUES (:owner,:root,:coin,0.001,:basis)
+                """),
+                {"owner": owner_id, "root": root, "coin": metals[symbol], "basis": Decimal(basis)},
+            )
+    async with async_sessionmaker(migrator).begin() as db:
+        db.add(review())
+        await db.flush()
+        quote = metal_observation(coin_id=metals["XAU"])
+        del quote.id
+        db.add(quote)
+    for owner_id, root in (
+        (api.uid, complete),
+        (api.uid, incomplete),
+        (api.uid, sibling),
+        (api.other_uid, foreign),
+    ):
+        assert await record(admin, owner_id, root)
+    async with async_sessionmaker(migrator).begin() as db:
+        db.add(review(2, reviewed_at=VALUED, withdrawn=True))
+
+    res = await api.client.get(URL)
+    assert_private(res)
+    assert res.status_code == 200, res.text
+    gold = {
+        "symbol": "XAU",
+        "quantity": "0.00100000",
+        "cost_basis": "3.83000000",
+        "current_value": "3.90",
+        "unrealized_pl": "0.07",
+        "unrealized_pl_percent": "1.83",
+        "allocation_percent": "0.04",
+        "unavailable_reason": None,
+    }
+    silver = {
+        "symbol": "XAG",
+        "quantity": "0.00100000",
+        "cost_basis": "0.05000000",
+        "current_value": None,
+        "unrealized_pl": None,
+        "unrealized_pl_percent": None,
+        "allocation_percent": None,
+        "unavailable_reason": "price_missing",
+    }
+    today = {
+        "utc_day": VALUED.date().isoformat(),
+        "captured_at": VALUED.isoformat().replace("+00:00", "Z"),
+        "total_value": "10000.00",
+        "valuation_complete": True,
+    }
+    saved = res.json()["portfolios"]
+    assert saved == [
+        {
+            "portfolio_id": str(complete),
+            "points": [
+                {**today, "utc_day": "2026-12-09", "captured_at": "2026-12-09T22:15:00Z"},
+                {**today, "total_value": "10003.90", "metal_holdings": [gold]},
+            ],
+        },
+        {
+            "portfolio_id": str(incomplete),
+            "points": [
+                {
+                    **today,
+                    "total_value": None,
+                    "valuation_complete": False,
+                    "metal_holdings": [{**gold, "allocation_percent": None}, silver],
+                }
+            ],
+        },
+        {"portfolio_id": str(sibling), "points": [today]},
+    ]
+    other = await api.other.get(URL)
+    assert other.json()["portfolios"] == [
+        {
+            "portfolio_id": str(foreign),
+            "points": [
+                {
+                    **today,
+                    "total_value": None,
+                    "valuation_complete": False,
+                    "metal_holdings": [{**silver, "cost_basis": "1.11000000"}],
+                }
+            ],
+        }
+    ]
+    await close(api, str(complete))
+    after_close = await api.client.get(URL)
+    assert after_close.status_code == 200
+    assert after_close.json()["portfolios"] == saved[1:]
 
 
 async def test_exact_private_daily_series_bounds_and_independent_owners(
@@ -171,14 +301,15 @@ async def test_close_commits_between_hydration_and_final_history_authority(
     assert response.json() == {"detail": {"code": "portfolio_unavailable"}}
 
 
-async def test_admitted_0027_current_statements_survive_daily_refusal(
-    authority, scratch_database, settings
+@pytest.mark.parametrize("revision", ["0027", "0032"])
+async def test_predecessor_admission_preserves_exact_daily_and_current_wire(
+    authority, scratch_database, settings, monkeypatch, revision
 ):
     restricted, _, _ = authority
     admin, migrator = scratch_database
-    await run_migration(migrator, "0027")
+    await run_migration(migrator, revision)
     async with admin.begin() as conn:
-        await install_runtime_grants_for_revision(conn, "0027")
+        await install_runtime_grants_for_revision(conn, revision)
     uid = await owner(migrator)
     async with migrator.begin() as conn:
         sid = await conn.scalar(
@@ -203,11 +334,40 @@ async def test_admitted_0027_current_statements_survive_daily_refusal(
         response = await post(None, "Predecessor", client=client)
         assert response.status_code == 201, response.text
         root = response.json()["id"]
-        failed = await client.get(URL)
-        assert_private(failed)
-        assert failed.status_code == 503 and failed.json() == {
-            "detail": {"code": "service_unavailable"}
-        }
+        if revision == "0032":
+
+            class FixedClock(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return VALUED
+
+            monkeypatch.setattr(history, "datetime", FixedClock)
+            assert await record(admin, uid, int(root))
+            daily = await client.get(URL)
+            assert_private(daily)
+            assert daily.status_code == 200 and daily.json() == {
+                "start_day": "2026-11-11",
+                "end_day": "2026-12-10",
+                "portfolios": [
+                    {
+                        "portfolio_id": root,
+                        "points": [
+                            {
+                                "utc_day": "2026-12-10",
+                                "captured_at": "2026-12-10T22:15:00Z",
+                                "total_value": "10000.00",
+                                "valuation_complete": True,
+                            }
+                        ],
+                    }
+                ],
+            }
+        else:
+            failed = await client.get(URL)
+            assert_private(failed)
+            assert failed.status_code == 503 and failed.json() == {
+                "detail": {"code": "service_unavailable"}
+            }
         overview = await client.get("/api/v2/portfolios/overview")
         current = await client.get(f"/api/v2/portfolios/{root}")
         orders = await client.get(f"/api/v2/portfolios/{root}/holdings/BTC")

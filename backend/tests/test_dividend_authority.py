@@ -88,18 +88,23 @@ async def test_acl_bootstrap_accepts_exact_current_authority(engine, migrated):
       ROLLBACK;
     """
     script = script.rsplit("COMMIT;", 1)[0] + matrix
+    from tests.guard import recovery_postgres_exec
+
+    prefix = await asyncio.to_thread(recovery_postgres_exec) or [
+        "docker",
+        "compose",
+        "--env-file",
+        "/dev/null",
+        "-f",
+        str(root / "docker-compose.test.yml"),
+        "exec",
+        "-T",
+        "postgres",
+    ]
     result = await asyncio.to_thread(
         subprocess.run,
         [
-            "docker",
-            "compose",
-            "--env-file",
-            "/dev/null",
-            "-f",
-            str(root / "docker-compose.test.yml"),
-            "exec",
-            "-T",
-            "postgres",
+            *prefix,
             "psql",
             "-U",
             "birja_test",
@@ -228,7 +233,7 @@ async def authority_case(dividend_case, request):
         ids,
     )
     revision = await conn.scalar(text("SELECT version_num FROM public.alembic_version"))
-    if revision in {"0029", "0030", "0031"}:
+    if revision in {"0029", "0030", "0031", "0032", "0033"}:
         await bind_synthetic_launch(conn, date.fromisoformat(terms["payable_date"]))
         await complete_featured_dividend_fixture(conn, ids["event_id"])
     else:

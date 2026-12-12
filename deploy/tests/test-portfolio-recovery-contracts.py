@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 RETAINED_0023 = "07d3aa5c627b5ba550aa2d11baa13e2becaf3aa9"
 RETAINED_0024 = "33b9b5fdc6f89ef810d588bd7c7b2962b2c80352"
 RETAINED_0025 = "31cba00ca3f0c9d4214b6bb0b66892a4c81779fb"
+RETAINED_0031_STOCK_TIMING = "9b639056d3032c973d21a9592b39cda02eb75e8f"
 
 
 def load(name, root=ROOT):
@@ -596,6 +597,17 @@ class PortfolioRecoveryContracts(unittest.TestCase):
         with tarfile.open(fileobj=io.BytesIO(sources.source_archive('portfolio0029'))) as archive:
             archive.extractall(cls.retained_0029, filter='data')
 
+        # The deployed stock timing hotfix still serves the 0031 bond schema.
+        directory = tempfile.TemporaryDirectory(prefix='birja-retained-0031-stock-timing-')
+        cls.addClassCleanup(directory.cleanup)
+        cls.retained_0031_stock_timing = Path(directory.name)
+        source = source_git('archive', '--format=tar', RETAINED_0031_STOCK_TIMING,
+                            *producer.BOND_STOCK_ACTION_TIMING_SOURCE_SHA256)
+        with tarfile.open(fileobj=io.BytesIO(source)) as archive:
+            archive.extractall(cls.retained_0031_stock_timing, filter='data')
+        producer.require_closure_source(cls.retained_0031_stock_timing, revision='0031',
+                                        allow_successor=False)
+
     def test_ops_archive_family_is_authenticated_and_finite(self):
         spec=importlib.util.spec_from_file_location('ops_contracts',ROOT/'deploy/tests/ops-fixtures.py')
         ops=importlib.util.module_from_spec(spec);spec.loader.exec_module(ops)
@@ -748,7 +760,9 @@ class PortfolioRecoveryContracts(unittest.TestCase):
             ('0027', self.retained_0027, current, current.CATALOG_NYSE_SOURCE_SHA256),
             ('0028', self.retained_0028, current, current.DAILY_VALUE_SOURCE_SHA256),
             ('0029', self.retained_0029, current, current.DIVIDEND_LAUNCH_SOURCE_SHA256),
-            ('0031', ROOT, current, current.BOND_STOCK_ACTION_TIMING_SOURCE_SHA256),
+            ('0031', self.retained_0031_stock_timing, current,
+             current.BOND_STOCK_ACTION_TIMING_SOURCE_SHA256),
+            ('0033', ROOT, current, current.METAL_SOURCE_SHA256),
         )
         for revision, source, producer, pins in profiles:
             with tempfile.TemporaryDirectory(prefix='birja-closure-source-') as tmp:
@@ -849,7 +863,8 @@ class PortfolioRecoveryContracts(unittest.TestCase):
                 self.assertEqual(current.readlink(), old)
                 self.assertEqual(launcher.read_bytes(), old_launcher)
                 with producer.acquire_operation_lock(lock_path) as lock:
-                    options = dict(previous_sha=old_sha, source_root=ROOT, transition=receipt,
+                    options = dict(previous_sha=old_sha, source_root=self.retained_0031_stock_timing,
+                                   transition=receipt,
                                    inherited_fd=str(lock.fileno()), synthetic_root=host)
                     for wrong in (
                         {'previous_sha': '2' * 64},

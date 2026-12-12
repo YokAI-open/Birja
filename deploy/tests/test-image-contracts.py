@@ -28,7 +28,7 @@ r = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(r)
 PG = "cgr.dev/chainguard/postgres@sha256:adbf3d8db097696ed6e997b108b51393786be999c04d543502f8959e1bafa8de"
 REDIS = "cgr.dev/chainguard/redis@sha256:26bb2dd4412f902f3decd44fba5dfaef4360d97004d44f6cff7f28d6aba19c48"
-NODE = "cgr.dev/chainguard/wolfi-base@sha256:24f549a7fcace88e69b9557941168c74645688ecc4acf7fb6d734a6b74e9019d"
+NODE = "docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf"
 WOLFI = "cgr.dev/chainguard/wolfi-base@sha256:24f549a7fcace88e69b9557941168c74645688ecc4acf7fb6d734a6b74e9019d"
 
 
@@ -476,7 +476,7 @@ class Identity(unittest.TestCase):
         for section in ("postgres", "redis"):
             service = prod.split("  " + section + ":\n", 1)[1].split("\n\n", 1)[0]
             self.assertIn("pull_policy: never", service)
-        self.assertIn("FROM " + WOLFI, (ROOT / "frontend/Dockerfile").read_text())
+        self.assertIn("FROM " + NODE + " AS toolchain", (ROOT / "frontend/Dockerfile").read_text())
         self.assertIn(
             "NODE_BASE_IMAGE=" + NODE, (ROOT / "deploy/deploy.sh").read_text()
         )
@@ -527,9 +527,17 @@ class Identity(unittest.TestCase):
         self.assertIn("python-3.14-base=3.14.10_git20261111-r0", backend)
         for pin in ("openssl-4.0-libcrypto=4.0.4-r0", "openssl-4.0-libssl=4.0.4-r0"):
             self.assertIn(pin, backend)
-            self.assertIn(pin, frontend)
-        self.assertIn("nodejs-24=24.22.3-r0", frontend)
-        for pin in ("icu79-data-full=79.1-r1", "libicu79=79.1-r1", "libstdc++=16.2.0-r2"):
+        for pin in (
+            "nodejs=24.24.0-r0",
+            "icu-data-full=78.1-r0",
+            "icu-libs=78.1-r0",
+            "libstdc++=15.2.0-r5",
+            "libcrypto3=3.5.10-r0",
+            "libssl3=3.5.10-r0",
+            "busybox=1.37.0-r32",
+            "busybox-binsh=1.37.0-r32",
+            "ssl_client=1.37.0-r32",
+        ):
             self.assertIn(pin, frontend)
         self.assertIn("ghcr.io/astral-sh/uv:0.13.5", backend)
         for source in [backend, frontend]:
@@ -578,9 +586,10 @@ class Identity(unittest.TestCase):
         self.assertIn("AS toolchain", dockerfile)
         for pin in (
             "12.27.0",
-            "793a9f711e7fad7d13e2feacf2c561a18c86804d86e2cebc35a0d6f036733f8a",
-            "6b0aafd6ce9018203dc8121818f011f74a822dbc55c172f96061f67f9e0d2e0a",
+            "8182e2397e5bfc81b6db60713330774332f35e680f1dcf838a28a479f6302a29",
+            "6e4c6b73b212e31e934eca04574bf59d693f8bd3482c3b74307a46f6f1e53a79",
             "https://github.com/pnpm/pnpm/releases/download/",
+            "pnpm-linux-${process.arch}-musl.tar.gz",
             "AbortSignal.timeout(90_000)",
             "32 * 1024 * 1024",
             "for await",

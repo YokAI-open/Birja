@@ -59,7 +59,8 @@ function EventCard({
   const recorded = new Date(item.recorded_at);
   const time = timeFormat.format(recorded);
   const bond = item.asset_type === "bond";
-  const identity = bond ? item.name : item.symbol;
+  const metal = item.kind === "metal_trade";
+  const identity = bond || metal ? item.name : item.symbol;
   const subtitle = bond ? item.symbol : item.name;
   const effective = bond ? new Date(item.effective_on + "T00:00:00Z") : null;
   const showEffective = effective && effectiveDay.format(effective) !== dayFormat.format(recorded);
@@ -70,16 +71,26 @@ function EventCard({
         <summary className="history-event-summary hover:bg-accent/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
           <span className="history-event-identity">
             <span className="history-asset-tile" data-asset={item.asset_type} aria-hidden="true">
-              {item.asset_type === "crypto" && item.symbol === "BTC" ? "₿" : item.symbol.charAt(0)}
+              {item.asset_type === "crypto" && item.symbol === "BTC"
+                ? "₿"
+                : (metal ? item.name : item.symbol).charAt(0)}
             </span>
             <span className="min-w-0 wrap-anywhere">
               <span className="block font-semibold [&>span]:font-semibold">
                 <HistoryEventTitle item={item} />
-                {" · "}
+                {metal ? " " : " · "}
                 <span>{identity}</span>
               </span>
-              <span className="history-event-meta">
-                {subtitle !== identity && <span className="history-event-name">{subtitle} ·</span>}
+              <span className={metal ? "history-event-meta flex-wrap" : "history-event-meta"}>
+                {metal ? (
+                  <span className="min-w-0 wrap-anywhere">
+                    <span aria-hidden="true">{item.quantity} oz t</span>
+                    <span className="sr-only">{item.quantity} troy ounces</span>
+                    {" ·"}
+                  </span>
+                ) : (
+                  subtitle !== identity && <span className="history-event-name">{subtitle} ·</span>
+                )}
                 <time
                   dateTime={item.recorded_at}
                   title={item.recorded_at}
@@ -105,7 +116,7 @@ function EventCard({
           />
         </summary>
         <div className="mx-4 border-t border-border py-4 sm:mx-6 sm:py-5">
-          {!bond && item.name !== item.symbol && (
+          {!bond && !metal && item.name !== item.symbol && (
             <p className="mb-3 text-sm font-medium wrap-anywhere">
               {item.name}{" "}
               <span className="font-normal text-muted-foreground">
@@ -114,7 +125,7 @@ function EventCard({
             </p>
           )}
           <HistoryEventDetails item={item} target={target} anchorPrefix={prefix} />
-          {!bond && item.catalog_id && (
+          {!bond && !metal && item.catalog_id && (
             <Link
               to={`/portfolios/${target.portfolioId}/trade/catalog/${item.catalog_id}`}
               aria-label={`View stock ticket for ${item.symbol}`}
@@ -310,6 +321,7 @@ function OwnedHistory({ target }: { target: PortfolioTarget }) {
             <option value="stock">Stocks</option>
             <option value="crypto">Crypto</option>
             <option value="bond">Bonds</option>
+            <option value="metal">Metals</option>
           </select>
         </div>
       </div>

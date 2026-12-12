@@ -27,6 +27,57 @@ it("preserves exact owner IDs and prices, missing days and explicit null observa
   expect(decoded.portfolios[0].points).toHaveLength(2);
 });
 
+it("retains immutable optional metal details without changing the historical aggregate", () => {
+  const value = payload();
+  const valued = {
+    symbol: "XAU",
+    quantity: "0.00100000",
+    cost_basis: "0.00000000",
+    current_value: "0.00",
+    unrealized_pl: "0.00",
+    unrealized_pl_percent: null,
+    allocation_percent: "0.00",
+    unavailable_reason: null,
+  };
+  const unavailable = {
+    ...valued,
+    symbol: "XPT",
+    cost_basis: "900719925474.09930000",
+    current_value: null,
+    unrealized_pl: null,
+    allocation_percent: null,
+    unavailable_reason: "price_expired",
+  };
+  const [first, second] = value.portfolios;
+  const [complete, incomplete] = first.points;
+  const wire = (points: unknown[]) => ({ ...value, portfolios: [{ ...first, points }, second] });
+  const points = [
+    { ...complete, metal_holdings: [valued] },
+    { ...incomplete, metal_holdings: [{ ...valued, allocation_percent: null }, unavailable] },
+  ];
+  const decoded = parsePortfolioValueHistory(wire(points), ids);
+  expect(decoded.portfolios[0].points).toEqual(points);
+  expect(Object.isFrozen(decoded.portfolios[0].points[0].metal_holdings)).toBe(true);
+  expect(Object.isFrozen(decoded.portfolios[0].points[0].metal_holdings?.[0])).toBe(true);
+  for (const changes of [
+    [],
+    [valued, valued],
+    [unavailable],
+    [{ ...valued, quantity: "0.00100001" }],
+    [{ ...valued, cost_basis: "-0.01" }],
+    [{ ...valued, allocation_percent: "100.01" }],
+    [{ ...valued, unrealized_pl_percent: "0.00" }],
+    [{ ...valued, current_value: null }],
+  ]) {
+    expect(() =>
+      parsePortfolioValueHistory(wire([{ ...complete, metal_holdings: changes }]), ids),
+    ).toThrow();
+  }
+  expect(() =>
+    parsePortfolioValueHistory(wire([{ ...incomplete, metal_holdings: [valued] }]), ids),
+  ).toThrow();
+});
+
 it("rejects incorrect bounds, civil dates, membership and extra data", () => {
   const value = payload();
   const [first, second] = value.portfolios;
