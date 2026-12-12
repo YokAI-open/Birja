@@ -25,7 +25,7 @@ from app.db.base import Base
 from tests.helpers import unique_email
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
-EXPECTED_HEAD = "0031"
+EXPECTED_HEAD = "0033"
 
 # Fixed application inventory: never REASSIGN OWNED or transfer arbitrary objects.
 MIGRATION_TABLES = frozenset(
@@ -133,6 +133,8 @@ _SUCCESSOR_REVISIONS = {
     "0029",
     "0030",
     "0031",
+    "0032",
+    "0033",
 }
 
 
@@ -154,18 +156,18 @@ def migration_inventory(revision: str | None) -> tuple[frozenset[str], frozenset
                 "check_stock_terminal_clock()",
             }
         tables = MIGRATION_TABLES | _CLOSURE_TABLES
-        if revision in {"0025", "0026", "0027", "0028", "0029", "0030", "0031"}:
+        if revision in {"0025", "0026", "0027", "0028", "0029", "0030", "0031", "0032", "0033"}:
             tables |= STOCK_CATALOG_TABLES
-        if revision in {"0026", "0027", "0028", "0029", "0030", "0031"}:
+        if revision in {"0026", "0027", "0028", "0029", "0030", "0031", "0032", "0033"}:
             tables |= _CATALOG_FINANCE_TABLES
             functions |= _CATALOG_FINANCE_FUNCTIONS
-        if revision in {"0028", "0029", "0030", "0031"}:
+        if revision in {"0028", "0029", "0030", "0031", "0032", "0033"}:
             tables |= {"portfolio_daily_values"}
             functions |= {
                 "lock_portfolio_daily_value_root(bigint,bigint)",
                 "check_portfolio_daily_value_root()",
             }
-        if revision in {"0029", "0030", "0031"}:
+        if revision in {"0029", "0030", "0031", "0032", "0033"}:
             tables |= {"stock_dividend_launch_policy"}
             functions |= {
                 "bind_stock_dividend_launch(date)",
@@ -174,14 +176,14 @@ def migration_inventory(revision: str | None) -> tuple[frozenset[str], frozenset
                 "stock_dividend_observation(stock_action_revisions,stock_action_state,"
                 "stock_instruments,bigint,jsonb,jsonb,timestampwithtimezone)",
             }
-        if revision in {"0030", "0031"}:
+        if revision in {"0030", "0031", "0032", "0033"}:
             tables |= {"bond_issues", "bond_input_versions", "bond_fill_facts"}
             functions |= {
                 "check_bond_issue_identity()",
                 "reject_bond_evidence_mutation()",
                 "check_bond_fill_integrity()",
             }
-        if revision == "0031":
+        if revision in {"0031", "0032", "0033"}:
             tables |= {
                 "bond_contract_reviews",
                 "bond_contract_heads",
@@ -194,6 +196,25 @@ def migration_inventory(revision: str | None) -> tuple[frozenset[str], frozenset
                 "bond_payment_candidates(date,bigint,bigint,integer)",
                 "apply_bond_payments(bigint,bigint)",
                 "check_bond_scheduler_quantity()",
+            }
+        if revision in {"0032", "0033"}:
+            tables |= {
+                "metal_source_reviews",
+                "metal_observations",
+                "metal_collection_slots",
+                "metal_fill_facts",
+            }
+            functions |= {
+                "reject_metal_evidence_mutation()",
+                "check_metal_observation()",
+                "check_metal_collection_transition()",
+                "check_metal_fill_integrity()",
+            }
+        if revision == "0033":
+            tables |= {"portfolio_daily_metal_values"}
+            functions |= {
+                "append_portfolio_daily_value("
+                "bigint,bigint,date,timestampwithtimezone,numeric,numeric,boolean,jsonb)"
             }
         return tables, frozenset(functions)
     if revision is not None and revision not in {f"{n:04}" for n in range(1, 21)}:
@@ -380,6 +401,10 @@ async def ensure_dividend_test_owner() -> None:
                     "stock_dividend_launch_policy",
                     "bond_fill_facts",
                     "bond_contract_heads",
+                    "metal_source_reviews",
+                    "metal_collection_slots",
+                    "metal_fill_facts",
+                    "portfolio_daily_metal_values",
                 }
                 expected_sequences = {
                     f"{t}_id_seq" for t in allowed_tables - nonidentity - _CATALOG_FINANCE_TABLES
@@ -412,7 +437,9 @@ async def ensure_dividend_test_owner() -> None:
 
 async def install_current_test_grants() -> None:
     """Explicit test bootstrap after final migration; partial revisions never admit app."""
-    test_migration_url()
+    from app.db.metal_bootstrap import enroll_metal_roster
+
+    migrator_dsn = test_migration_url()
     engine = create_async_engine(os.environ["DATABASE_URL"])
     try:
         async with engine.begin() as conn:
@@ -426,6 +453,13 @@ async def install_current_test_grants() -> None:
             for role in ("birja_app", "birja_scheduler"):
                 password = secrets.token_hex(32)
                 await conn.execute(text(f"ALTER ROLE {role} LOGIN PASSWORD '{password}'"))  # noqa: S608
+        if revision in {"0032", "0033"}:
+            migrator = create_async_engine(migrator_dsn)
+            try:
+                async with migrator.begin() as conn:
+                    await enroll_metal_roster(conn)
+            finally:
+                await migrator.dispose()
     finally:
         await engine.dispose()
 
@@ -439,6 +473,8 @@ async def install_runtime_grants_for_revision(conn, revision: str) -> None:
         GRANTS_0029_SQL,
         GRANTS_0030_SQL,
         GRANTS_0031_SQL,
+        GRANTS_0032_SQL,
+        GRANTS_0033_SQL,
         PORTFOLIO_PREFLIGHT_SQL,
     )
 
@@ -452,6 +488,8 @@ async def install_runtime_grants_for_revision(conn, revision: str) -> None:
         "0029": GRANTS_0029_SQL,
         "0030": GRANTS_0030_SQL,
         "0031": GRANTS_0031_SQL,
+        "0032": GRANTS_0032_SQL,
+        "0033": GRANTS_0033_SQL,
     }[revision]
     await conn.execute(text(PORTFOLIO_PREFLIGHT_SQL[revision]))
     # The grant contract includes a dollar-quoted block.
@@ -567,12 +605,39 @@ async def test_catalog_upgrade_preserves_0024_and_guards_retained_evidence(
 
 
 async def test_current_fixture_installs_exact_restricted_authority(engine, migrated) -> None:
-    from app.db.portfolio_bootstrap import ACL_0031_SHA256, ACL_SQL
+    from app.db.portfolio_bootstrap import ACL_0033_SHA256, ACL_SQL
     from app.db.schema_contract import require_schema
 
     async with engine.connect() as conn:
         assert await require_schema(conn) == EXPECTED_HEAD
-        assert (await conn.execute(text(ACL_SQL))).scalar_one() == ACL_0031_SHA256
+        assert await require_schema(conn, consumer="metal_daily") == EXPECTED_HEAD
+        assert (await conn.execute(text(ACL_SQL))).scalar_one() == ACL_0033_SHA256
+        assert await conn.scalar(
+            text("""
+            SELECT has_table_privilege('birja_app','portfolio_daily_metal_values','SELECT')
+             AND NOT has_any_column_privilege(
+                'birja_scheduler','portfolio_daily_metal_values','SELECT')
+             AND NOT has_any_column_privilege(
+                'birja_app','portfolio_daily_metal_values','INSERT,UPDATE')
+             AND NOT has_any_column_privilege(
+                'birja_scheduler','portfolio_daily_metal_values','INSERT,UPDATE')
+             AND NOT has_table_privilege(
+                'birja_app','portfolio_daily_metal_values','DELETE,TRUNCATE')
+             AND NOT has_table_privilege(
+                'birja_scheduler','portfolio_daily_metal_values','DELETE,TRUNCATE')
+             AND NOT has_any_column_privilege(
+                'birja_app','portfolio_daily_values','INSERT,UPDATE')
+             AND NOT has_any_column_privilege(
+                'birja_scheduler','portfolio_daily_values','INSERT,UPDATE')
+             AND NOT has_sequence_privilege(
+                'birja_scheduler','portfolio_daily_values_id_seq','USAGE')
+             AND has_column_privilege('birja_scheduler','portfolio_daily_values','utc_day','SELECT')
+             AND has_function_privilege('birja_scheduler','public.append_portfolio_daily_value(
+                bigint,bigint,date,timestamptz,numeric,numeric,boolean,jsonb)','EXECUTE')
+             AND NOT has_function_privilege('birja_app','public.append_portfolio_daily_value(
+                bigint,bigint,date,timestamptz,numeric,numeric,boolean,jsonb)','EXECUTE')
+            """)
+        )
         roles = (
             await conn.execute(
                 text("""SELECT rolname,rolcanlogin,rolinherit,rolsuper,

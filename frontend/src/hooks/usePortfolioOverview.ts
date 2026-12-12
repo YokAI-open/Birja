@@ -11,7 +11,12 @@ import { ApiError } from "@/api/client";
 import { fetchPortfolioOverview, type PortfolioOverview } from "@/api/portfolioOverview";
 import { useMe } from "./useMe";
 import { eventHistorySession } from "./useEventHistory";
-import { portfolioGuardFor, projectPortfolio, type TimedPortfolio } from "./usePortfolio";
+import {
+  portfolioDeadlineDelay,
+  portfolioGuardFor,
+  projectPortfolio,
+  type TimedPortfolio,
+} from "./usePortfolio";
 import { subscribeMetadataEvents } from "@/lib/portfolioMetadataEvents";
 import { stockInstant } from "@/api/stocks";
 import {
@@ -73,7 +78,7 @@ export function usePortfolioOverview() {
     };
   }, [scope]);
   const project = useCallback(
-    (rows: TimedOverview): TimedOverview => {
+    (rows: TimedOverview, authenticated = false): TimedOverview => {
       let changed = false;
       const safe = rows
         .filter((row) => {
@@ -94,6 +99,7 @@ export function usePortfolioOverview() {
             portfolioGuardFor(client, owner, id, epoch),
             detail,
             "overview",
+            authenticated,
           );
           // Preserve authenticated current metadata even if an older financial snapshot is refused.
           if (guarded === detail) return row;
@@ -143,7 +149,10 @@ export function usePortfolioOverview() {
         // independent local unknown deletion remains quarantined by its lease.
         scope.hints.clear();
         scope.masked.clear();
-        return project(rows.map((row) => ({ ...row, transport })));
+        return project(
+          rows.map((row) => ({ ...row, transport })),
+          true,
+        );
       } catch (error) {
         if (current() && error instanceof ApiError && error.status === 401)
           client.setQueryData(["me"], null);
@@ -166,25 +175,13 @@ export function usePortfolioOverview() {
           writing = false;
         }
         const bounds = safe.flatMap((row) => {
-          const clock = portfolioGuardFor(client, owner, row.id, epoch).clock;
-          if (!clock) return [];
-          return row.holdings.flatMap((holding) => {
-            const mark = holding.stock_mark;
-            return mark
-              ? [
-                  mark.valid_until,
-                  mark.historical_admission_until,
-                  mark.retained_until,
-                  ...(mark.authority?.admissions.map((a) => a.valid_until) ?? []),
-                ]
-                  .filter((value): value is string => value !== null)
-                  .map((value) => Date.parse(value) - clock.upper)
-                  .filter((value) => value > 0)
-              : [];
-          });
+          const delay = portfolioDeadlineDelay(
+            portfolioGuardFor(client, owner, row.id, epoch),
+            row.holdings,
+          );
+          return delay === undefined ? [] : [delay];
         });
-        if (bounds.length)
-          deadline = setTimeout(update, Math.max(1, Math.min(...bounds, 2_147_483_647)));
+        if (bounds.length) deadline = setTimeout(update, Math.min(...bounds));
       }
       tick();
     };

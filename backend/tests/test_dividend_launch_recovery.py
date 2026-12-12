@@ -3,8 +3,11 @@
 import asyncio
 import hashlib
 import importlib.util
+import io
 import json
 import os
+import subprocess
+import tarfile
 import time
 from decimal import Decimal
 from pathlib import Path
@@ -37,6 +40,8 @@ from tests.portfolio_fixtures import reset_disposable_schema, restore_current_te
 from tests.test_migrations import run_test_migration
 
 ROOT = Path(__file__).resolve().parents[2]
+RETAINED_RECOVERY_COMMIT = "13282395af9888544911f512c0e032499e08accc"
+RETAINED_RECOVERY_SHA256 = "ab0bb3a8492503df028432c64f69a7f4504e6c5befb3323e77fe447369faa53d"
 
 
 @pytest.fixture
@@ -49,7 +54,46 @@ def recovery_stack():
     )
 
 
-def recovery_module(name, root=ROOT):
+def _extract_retained_recovery_source(source: bytes, destination: Path) -> None:
+    if hashlib.sha256(source).hexdigest() != RETAINED_RECOVERY_SHA256:
+        raise ValueError("Retained recovery source checksum mismatch")
+    with tarfile.open(fileobj=io.BytesIO(source), mode="r:") as archive:
+        members = archive.getmembers()
+        if any(not (member.isfile() or member.isdir()) for member in members):
+            raise ValueError("Retained recovery source must contain regular files and directories")
+        destination.mkdir()
+        archive.extractall(destination, members=members, filter="data")
+
+
+@pytest.fixture(scope="session")
+def retained_recovery_source(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    source = subprocess.check_output(  # noqa: S603 - fixed Git archive command
+        [
+            "/usr/bin/git",
+            "-c",
+            "tar.umask=0002",
+            "archive",
+            "--format=tar",
+            RETAINED_RECOVERY_COMMIT,
+            "backend",
+            "deploy",
+        ],
+        cwd=ROOT,
+        timeout=30,
+    )
+    destination = tmp_path_factory.mktemp("retained-recovery") / "source"
+    _extract_retained_recovery_source(source, destination)
+    return destination
+
+
+def test_damaged_retained_recovery_source_is_refused_before_extraction(tmp_path: Path) -> None:
+    destination = tmp_path / "source"
+    with pytest.raises(ValueError, match="Retained recovery source checksum mismatch"):
+        _extract_retained_recovery_source(b"damaged archive", destination)
+    assert not destination.exists()
+
+
+def recovery_module(name, root):
     spec = importlib.util.spec_from_file_location(name, root / "deploy" / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -89,16 +133,17 @@ async def refresh_synthetic_observation(factory, target):
 
 
 @pytest.fixture
-def recovery_tooling():
+def recovery_tooling(request: pytest.FixtureRequest) -> Path:
     installed = os.environ.get("BIRJA_DIVIDEND_TEST_RECOVERY_ROOT")
-    tooling = Path(installed).resolve() if installed else ROOT
-    if installed:
-        inventory = json.loads((tooling / "INVENTORY.json").read_text())
-        payload = inventory["portfolio_payload"]
-        assert (inventory["recovery_profile"], payload["version"], payload["revision"]) in {
-            ("deploy-recovery-v10", 9, "0029"),
-            ("deploy-recovery-v11", 10, "0031"),
-        }
+    if not installed:
+        return request.getfixturevalue("retained_recovery_source")
+    tooling = Path(installed).resolve()
+    inventory = json.loads((tooling / "INVENTORY.json").read_text())
+    payload = inventory["portfolio_payload"]
+    assert (inventory["recovery_profile"], payload["version"], payload["revision"]) in {
+        ("deploy-recovery-v10", 9, "0029"),
+        ("deploy-recovery-v11", 10, "0031"),
+    }
     return tooling
 
 

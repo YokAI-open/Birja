@@ -1,5 +1,7 @@
 """Actual revision admission and refusal before startup or request writes."""
 
+import asyncio
+
 import httpx
 import pytest
 from sqlalchemy import text
@@ -14,7 +16,11 @@ from tests.portfolio_fixtures import (
     seed_owned_crypto_trade,
     seed_portfolio_world,
 )
-from tests.test_migrations import install_current_test_grants, test_migration_url
+from tests.test_migrations import (
+    install_current_test_grants,
+    run_test_migration,
+    test_migration_url,
+)
 
 __all__ = ["portfolio_migration_db"]
 
@@ -171,10 +177,13 @@ async def test_catalog_current_upgrade_preserves_retained_0025_ledger(portfolio_
     async with engine.connect() as conn:
         assert await require_schema(conn, consumer="retained0025") == "0025"
 
+    # Stage the exact predecessor authority required by the 0033 preflight.
+    await asyncio.to_thread(run_test_migration, "0031")
+    await install_current_test_grants()
     await migrate_to("head")
     await install_current_test_grants()
     async with engine.connect() as conn:
-        assert await require_schema(conn) == "0031"
+        assert await require_schema(conn) == "0033"
         with pytest.raises(SchemaAdmissionError, match="incompatible_schema"):
             await require_schema(conn, consumer="retained0025")
         assert await economic_snapshot(conn) == before
@@ -191,12 +200,12 @@ async def test_catalog_current_upgrade_preserves_retained_0025_ledger(portfolio_
 )
 async def test_catalog_runtime_refuses_schema_or_authority_drift(engine, migrated, drift):
     async with engine.connect() as conn, conn.begin():
-        assert await require_schema(conn) == "0031"
+        assert await require_schema(conn) == "0033"
         with pytest.raises(SchemaAdmissionError, match="incompatible_authority"):
             async with conn.begin_nested():
                 await conn.execute(text(drift))
                 await require_schema(conn)
-        assert await require_schema(conn) == "0031"
+        assert await require_schema(conn) == "0033"
 
 
 async def test_uninitialized_schema_refuses_instead_of_auto_migrating(portfolio_migration_db):
@@ -246,7 +255,7 @@ async def test_actual_malformed_revision_metadata_refuses(portfolio_migration_db
 async def test_restricted_runtime_role_can_read_schema_admission(engine, migrated, role):
     async with engine.connect() as conn, conn.begin():
         await conn.execute(text(f"SET LOCAL ROLE {role}"))  # noqa: S608 - fixed role matrix
-        assert await require_schema(conn) == "0031"
+        assert await require_schema(conn) == "0033"
         assert not (
             await conn.execute(
                 text("SELECT has_table_privilege(current_user,'alembic_version','UPDATE')")

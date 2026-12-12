@@ -948,6 +948,228 @@ it("preserves stored starting cash, realised cash and a truthful empty state", a
   expect(screen.getByText("No holdings yet")).toBeVisible();
   expect(screen.getByRole("link", { name: "Explore Markets" })).toHaveAttribute("href", "/");
 });
+it("shows an unpriced metal position with exact ounces and cost without an unrelated trade link", async () => {
+  const p = cashPortfolio();
+  show({
+    ...p,
+    cash: "9996.17",
+    known_value: "9996.17",
+    valuation_complete: false,
+    unvalued_holding_count: 1,
+    total_value: null,
+    total_pl: null,
+    total_pl_percent: null,
+    cash_allocation_percent: null,
+    class_values: { ...p.class_values, cash: "9996.17", bonds: "0.00" },
+    class_allocation_percent: { cash: null, stocks: null, crypto: null, bonds: null },
+    pending_bond_cash: [],
+    holdings: [
+      {
+        ...stockHolding(),
+        asset_class: "metal",
+        symbol: "XAU",
+        name: "Gold",
+        quantity: "0.00100000",
+        cost_basis: "3.83",
+        average_cost: "3830.00000000",
+        stock_mark: null,
+        provider_asset_id: null,
+        mid: null,
+        current_value: null,
+        unrealized_pl: null,
+        unrealized_pl_percent: null,
+        allocation_percent: null,
+        as_of: null,
+        age_seconds: null,
+        status: "unpriced",
+      },
+    ],
+  });
+  expect(await screen.findByRole("region", { name: "Cash" })).toHaveTextContent("$9,996.17");
+  const holding = within(screen.getByRole("list", { name: "Holdings" })).getByRole("listitem");
+  expect(within(holding).getByRole("heading", { name: "Gold" })).toBeVisible();
+  expect(holding).toHaveTextContent("XAU · Metal");
+  expect(holding).toHaveTextContent("Valuation unavailable");
+  expect(holding).toHaveTextContent("0.001 troy oz · Cost $3.83");
+  expect(within(holding).queryByRole("link")).toBeNull();
+});
+
+function portfolioWithGold(): Portfolio {
+  const portfolio = cashPortfolio();
+  return {
+    ...portfolio,
+    cash: "9619.92",
+    known_value: "10000.17",
+    total_value: "10000.17",
+    total_pl: "0.17",
+    cash_allocation_percent: "96.20",
+    class_values: { ...portfolio.class_values, cash: "9619.92", bonds: "0.00", metals: "380.25" },
+    class_allocation_percent: {
+      ...portfolio.class_allocation_percent,
+      cash: "96.20",
+      bonds: "0.00",
+      metals: "3.80",
+    },
+    pending_bond_cash: [],
+    prices_as_of: "2026-11-09T00:00:00Z",
+    holdings: [
+      {
+        ...stockHolding(),
+        coin_id: "99",
+        asset_class: "metal",
+        symbol: "XAU",
+        name: "Gold",
+        provider_asset_id: null,
+        stock_mark: null,
+        quantity: "0.10000000",
+        cost_basis: "380.08",
+        average_cost: "3800.80000000",
+        mid: "3802.50000000",
+        current_value: "380.25",
+        unrealized_pl: "0.17",
+        unrealized_pl_percent: "0.04",
+        allocation_percent: "3.80",
+        as_of: "2026-11-09T00:00:00Z",
+        age_seconds: 140410,
+        metal_mark: {
+          state: "valued",
+          reason: null,
+          price_date: "2026-11-09",
+          source: "worldspotrate",
+          basis: "utc_daily_composite_close",
+          attribution: "WorldSpotRate",
+          license_url: "https://creativecommons.org/licenses/by/4.0/",
+          valid_until: "2026-11-10T23:59:59Z",
+          observation_id: "9007199254740993",
+          review_revision: "9223372036854775807",
+        },
+      },
+    ],
+  };
+}
+
+it("shows owned daily gold value, allocation and credit, then switches to a cash-only portfolio", async () => {
+  const p = portfolioWithGold();
+  const sibling = {
+    ...cashPortfolio(),
+    portfolio_id: "2",
+    name: "Sibling",
+    pending_bond_cash: [],
+    class_values: { ...cashPortfolio().class_values, bonds: "0.00", metals: "0.00" },
+    class_allocation_percent: {
+      ...cashPortfolio().class_allocation_percent,
+      bonds: "0.00",
+      metals: "0.00",
+    },
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: RequestInfo | URL) =>
+      Promise.resolve(new Response(JSON.stringify(String(input).endsWith("/1") ? p : sibling))),
+    ),
+  );
+  const { user } = mount({
+    metadata: [
+      { id: "1", name: p.name },
+      { id: "2", name: sibling.name },
+    ],
+  });
+  const cards = await screen.findByRole("list", { name: "Holdings" });
+  await user.selectOptions(screen.getByRole("combobox", { name: "Filter holdings" }), "metal");
+  const gold = within(cards).getByRole("listitem");
+  expect(within(gold).getByRole("heading", { name: "Gold" })).toBeVisible();
+  expect(gold).toHaveTextContent("$380.25");
+  expect(gold).toHaveTextContent("+$0.17 · +0.04%");
+  expect(gold).toHaveTextContent("0.1 troy oz · Cost $380.08");
+  expect(gold).toHaveTextContent("Daily reference · Nov 9, 2026 (UTC)");
+  expect(gold.querySelector("time")).toHaveAttribute("datetime", "2026-11-09");
+  expect(within(gold).getByRole("link", { name: "Trade Gold" })).toHaveAttribute(
+    "href",
+    "/portfolios/1/trade/metals/XAU",
+  );
+  const allocation = screen.getByRole("region", { name: "Portfolio allocation" });
+  expect(allocation).toHaveTextContent("Metals3.80%$380.25");
+  expect(allocation).toHaveTextContent("Cash96.20%$9,619.92");
+  expect(screen.getByRole("link", { name: "WorldSpotRate" })).toHaveAttribute(
+    "href",
+    "https://worldspotrate.com/data/",
+  );
+  expect(screen.getByRole("link", { name: "CC BY 4.0" })).toBeVisible();
+  expect(screen.getByText("Values include daily metal prices.")).toHaveAttribute("role", "status");
+  expect(screen.queryByText("Some prices are out of date.", { exact: false })).toBeNull();
+  await user.click(within(gold).getByText("Cost and price", { exact: false }));
+  expect(within(gold).getByText("Price per troy ounce")).toBeVisible();
+  expect(within(gold).getByText("$3,802.50")).toBeVisible();
+
+  await user.selectOptions(screen.getByRole("combobox", { name: "Open portfolio" }), "2");
+  expect(await screen.findByText("No holdings yet")).toBeVisible();
+  expect(screen.queryByRole("heading", { name: "Gold" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "WorldSpotRate" })).toBeNull();
+  expect(screen.getByRole("region", { name: "Cash" })).toHaveTextContent("$10,000.00");
+  expect(screen.getByRole("region", { name: "Portfolio allocation" })).not.toHaveTextContent(
+    "Metals",
+  );
+});
+
+it("keeps a missing daily mark's ounces and basis beside independent stock values", async () => {
+  const p = portfolioWithGold();
+  const stock = stockHolding();
+  const {
+    holdings: [gold],
+  } = p;
+  show({
+    ...p,
+    known_value: "9821.92",
+    total_value: null,
+    total_pl: null,
+    total_pl_percent: null,
+    valuation_complete: false,
+    unvalued_holding_count: 1,
+    cash_allocation_percent: null,
+    class_values: { ...p.class_values, metals: null, stocks: "202.00" },
+    class_allocation_percent: { cash: null, stocks: null, crypto: null, bonds: null, metals: null },
+    prices_as_of: stock.as_of,
+    holdings: [
+      {
+        ...gold,
+        mid: null,
+        current_value: null,
+        unrealized_pl: null,
+        unrealized_pl_percent: null,
+        allocation_percent: null,
+        as_of: null,
+        age_seconds: null,
+        status: "unpriced",
+        metal_mark: {
+          state: "unavailable",
+          reason: "price_missing",
+          price_date: null,
+          source: null,
+          basis: null,
+          attribution: null,
+          license_url: null,
+          valid_until: null,
+          observation_id: null,
+          review_revision: "9223372036854775807",
+        },
+      },
+      { ...stock, allocation_percent: null },
+    ],
+  });
+  expect(await screen.findByText("Known value: $9,821.92 — incomplete")).toBeVisible();
+  const cards = await screen.findByRole("list", { name: "Holdings" });
+  const goldCard = within(cards).getByRole("heading", { name: "Gold" }).closest("li")!;
+  expect(goldCard).toHaveTextContent("0.1 troy oz · Cost $380.08");
+  expect(goldCard).toHaveTextContent("Waiting for a new daily price.");
+  expect(goldCard).not.toHaveTextContent("$0.00");
+  expect(within(goldCard).queryByRole("link")).toBeNull();
+  expect(screen.queryByRole("link", { name: "WorldSpotRate" })).toBeNull();
+  expect(cards).toHaveTextContent("AAPL");
+  expect(cards).toHaveTextContent("$202.00");
+  expect(screen.getByRole("region", { name: "Portfolio allocation" })).toHaveTextContent(
+    "MetalsUnavailable",
+  );
+});
 it("hides unvalidated financial projections after refresh failure and preserves retry focus", async () => {
   const p = cashPortfolio();
   vi.stubGlobal(

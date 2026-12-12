@@ -7,13 +7,39 @@ import os
 import subprocess
 import tempfile
 import time
+from decimal import Decimal
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def stage_program(revision):
-    assert revision in ("0015", "0016", "0024", "0025")
+    assert revision in ("0015", "0016", "0024", "0025", "0031", "0032")
+    # At this exact stage the normal 0033 migration child has not enrolled metals.
+    metal_child = """
+import asyncio
+import os
+import subprocess
+import sys
+
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from app.db.metal_bootstrap import enroll_metal_roster
+from app.db.portfolio_migrate import require_migrator
+
+subprocess.run([sys.executable, "-m", "alembic", "upgrade", "0032"], check=True, timeout=120)
+
+async def enroll():
+    engine = create_async_engine(os.environ["DATABASE_URL"])
+    try:
+        async with engine.begin() as conn:
+            assert await require_migrator(conn) == "0032"
+            await enroll_metal_roster(conn)
+    finally:
+        await engine.dispose()
+
+asyncio.run(enroll())
+"""
     return r'''
 import asyncio,os,sys
 import asyncpg
@@ -22,6 +48,8 @@ from app.db.dev_bootstrap import bootstrap
 original=asyncio.create_subprocess_exec
 target=TARGET
 async def child(*args,**kwargs):
+ if target=='0032':
+  return await original(sys.executable,'-c',METAL_CHILD,**kwargs)
  return await original(sys.executable,'-m','alembic','upgrade',target,**kwargs)
 async def main():
  try:
@@ -48,7 +76,7 @@ async def main():
   print('actual_staged_migration_durable=true revision='+target,flush=True)
  finally:await c.close()
 asyncio.run(main())
-'''.replace('TARGET', repr(revision))
+'''.replace('TARGET', repr(revision)).replace('METAL_CHILD', repr(metal_child))
 
 
 def retained_catalog_program():
@@ -79,18 +107,22 @@ asyncio.run(main())
 '''
 
 
-def financial_program():
+def financial_program(revision="0033"):
+    if revision not in {"0031", "0032", "0033"}:
+        raise ValueError("Unsupported financial fixture revision")
     return r'''
 import asyncio,os
 from decimal import Decimal as D
 import asyncpg
-from app.db.portfolio_bootstrap import PREFLIGHT_0031_SQL
+from app.db.portfolio_bootstrap import FINANCIAL_PREFLIGHT
+revision=FINANCIAL_REVISION
+append_daily='append_portfolio_daily_value(bigint,bigint,date,timestamptz,numeric,numeric,boolean,jsonb)'
 async def main():
  c=await asyncpg.connect(os.environ['DATABASE_URL'].replace('postgresql+asyncpg://','postgresql://'))
  try:
   assert await c.fetchval("SELECT current_database()='birja' AND session_user='birja'")
-  assert await c.fetchval("SELECT version_num FROM alembic_version")=='0031'
-  await c.execute(PREFLIGHT_0031_SQL)
+  assert await c.fetchval("SELECT version_num FROM alembic_version")==revision
+  await c.execute(FINANCIAL_PREFLIGHT)
   from app.db.schema_contract import require_schema, SchemaAdmissionError
   # Disposable administrative fixture only: retain the original custom-baseline
   # economic oracle without granting ordinary account INSERT or rewriting a baseline.
@@ -108,6 +140,19 @@ async def main():
   assert await c.fetchval("SELECT has_table_privilege(current_user,'bond_fill_facts','INSERT')")
   assert not await c.fetchval("SELECT has_table_privilege(current_user,'bond_fill_facts','UPDATE,DELETE')")
   assert not await c.fetchval("SELECT has_function_privilege(current_user,'apply_bond_payments(bigint,bigint)','EXECUTE')")
+  if revision in ('0032','0033'):
+   metals=await c.fetch("SELECT symbol FROM public.coins WHERE asset_class='metal' ORDER BY symbol")
+   assert [row['symbol'] for row in metals]==['XAG','XAU','XPT']
+   assert await c.fetchval("SELECT has_table_privilege(current_user,'metal_observations','SELECT')")
+   assert not await c.fetchval("SELECT has_table_privilege(current_user,'metal_observations','INSERT')")
+   assert await c.fetchval("SELECT has_table_privilege(current_user,'metal_fill_facts','INSERT')")
+   assert not await c.fetchval("SELECT has_table_privilege(current_user,'metal_fill_facts','UPDATE,DELETE')")
+  if revision=='0033':
+   assert await c.fetchval("SELECT has_table_privilege(current_user,'portfolio_daily_metal_values','SELECT')")
+   assert not await c.fetchval("SELECT has_table_privilege(current_user,'portfolio_daily_metal_values','INSERT,UPDATE,DELETE')")
+   assert not await c.fetchval("SELECT has_function_privilege(current_user,$1::text,'EXECUTE')",append_daily)
+  else:
+   assert await c.fetchval("SELECT to_regclass('public.portfolio_daily_metal_values') IS NULL")
   try:await c.execute("INSERT INTO accounts(user_id,cash,starting_cash) VALUES ($1,123.45,7777)",uid)
   except asyncpg.InsufficientPrivilegeError:pass
   else:raise AssertionError('ordinary account INSERT admitted')
@@ -121,6 +166,16 @@ async def main():
   assert await c.fetchval("SELECT has_function_privilege(current_user,'lock_stock_portfolio_roots(bigint)','EXECUTE')")
   assert not await c.fetchval("SELECT has_function_privilege(current_user,'check_portfolio_financial_write()','EXECUTE')")
   assert not await c.fetchval("SELECT has_table_privilege(current_user,'portfolio_stock_closures','INSERT,UPDATE,DELETE')")
+  if revision in ('0032','0033'):
+   assert await c.fetchval("SELECT has_table_privilege(current_user,'metal_observations','INSERT')")
+   assert not await c.fetchval("SELECT has_table_privilege(current_user,'metal_fill_facts','INSERT')")
+   assert not await c.fetchval("SELECT has_table_privilege(current_user,'metal_source_reviews','INSERT')")
+  assert await c.fetchval("SELECT has_column_privilege(current_user,'portfolio_daily_values','portfolio_id','SELECT')")
+  assert await c.fetchval("SELECT has_column_privilege(current_user,'portfolio_daily_values','total_value','INSERT')") == (revision!='0033')
+  assert await c.fetchval("SELECT has_sequence_privilege(current_user,'portfolio_daily_values_id_seq','USAGE')") == (revision!='0033')
+  if revision=='0033':
+   assert await c.fetchval("SELECT has_function_privilege(current_user,$1::text,'EXECUTE')",append_daily)
+   assert not await c.fetchval("SELECT has_table_privilege(current_user,'portfolio_daily_metal_values','INSERT,UPDATE,DELETE')")
   await c.execute("RESET ROLE")
   before=await c.fetch("SELECT id,user_id,cash,starting_cash,name,closed_at FROM accounts ORDER BY id")
   from app.db.dev_bootstrap import bootstrap
@@ -138,7 +193,8 @@ async def main():
    for change,undo,reason in [
     ('GRANT CREATE ON SCHEMA public TO PUBLIC','REVOKE CREATE ON SCHEMA public FROM PUBLIC','Unsafe migration schema'),
     ('ALTER ROLE birja_app CREATEROLE','ALTER ROLE birja_app NOCREATEROLE','Unsafe migration schema'),
-    ("UPDATE alembic_version SET version_num='0018'","UPDATE alembic_version SET version_num='0031'",'migration_only')]:
+    ("UPDATE alembic_version SET version_num='0018'",
+     "UPDATE alembic_version SET version_num='"+revision+"'",'migration_only')]:
     await c.execute(change)
     try:
      async with e.connect() as x:
@@ -164,13 +220,63 @@ async def main():
   print('actual_dev_final_roles_exact_cash_baseline_repeat_no_grant=true',flush=True)
  finally:await c.close()
 asyncio.run(main())
-'''
+'''.replace("FINANCIAL_PREFLIGHT", f"PREFLIGHT_{revision}_SQL").replace("FINANCIAL_REVISION", repr(revision))
+
+
+def seed_retained_finance(sql):
+    # Synthetic trade, position and aggregate booked against their own strategy before 0033.
+    sql("""
+      INSERT INTO users(email) VALUES ('captured@example.test');
+      INSERT INTO accounts(user_id,name,name_key,cash,starting_cash)
+      SELECT id,'Previous capture',portfolio_name_key('Previous capture'),9949.75,10000
+      FROM users WHERE email='captured@example.test';
+      INSERT INTO portfolio_initializations(user_id,origin)
+      SELECT id,'legacy' FROM users WHERE email='captured@example.test';
+      INSERT INTO trades(portfolio_id,user_id,coin_id,side,input_kind,input_value,quantity,
+                         mid_price,price_as_of,exec_price,fee,cash_delta,cash_after,idempotency_key)
+      SELECT account.id,account.user_id,coin.id,'buy','quantity',0.001,0.001,
+             50000,TIMESTAMPTZ '2026-12-09 16:00+00',50000,0.25,-50.25,9949.75,
+             '4736a6b0-29fd-4365-9984-412ccc5ccc21'
+      FROM accounts AS account JOIN users AS owner ON owner.id=account.user_id
+      CROSS JOIN coins AS coin
+      WHERE owner.email='captured@example.test' AND coin.asset_class='crypto' AND coin.symbol='BTC';
+      INSERT INTO holdings(portfolio_id,user_id,coin_id,quantity,cost_basis)
+      SELECT portfolio_id,user_id,coin_id,quantity,-cash_delta
+      FROM trades WHERE idempotency_key='4736a6b0-29fd-4365-9984-412ccc5ccc21'
+    """)
+    sql("""
+      INSERT INTO portfolio_daily_values(portfolio_id,user_id,utc_day,captured_at,
+                                         starting_cash,total_value,valuation_complete)
+      SELECT account.id,account.user_id,DATE '2026-12-09',TIMESTAMPTZ '2026-12-09 22:00+00',
+             account.starting_cash,9999.75,true
+      FROM accounts AS account JOIN users AS owner ON owner.id=account.user_id
+      WHERE owner.email='captured@example.test'
+    """)
+
+
+def retained_finance(sql):
+    return json.loads(sql("""
+      SELECT jsonb_build_object('cash',account.cash,'starting_cash',account.starting_cash,
+                                'trade',to_jsonb(trade),'holding',to_jsonb(holding),
+                                'capture',to_jsonb(capture))
+      FROM accounts AS account
+      JOIN users AS owner ON owner.id=account.user_id
+      JOIN trades AS trade ON trade.portfolio_id=account.id AND trade.user_id=owner.id
+      JOIN holdings AS holding
+        ON holding.portfolio_id=account.id AND holding.user_id=owner.id
+        AND holding.coin_id=trade.coin_id
+      JOIN portfolio_daily_values AS capture
+        ON capture.portfolio_id=account.id AND capture.user_id=owner.id
+      WHERE owner.email='captured@example.test'
+    """), parse_float=Decimal)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", default="birja-backend-runtime:pr31-dns")
-    parser.add_argument("--staged", action="store_true")
+    lane_type = parser.add_mutually_exclusive_group()
+    lane_type.add_argument("--staged", action="store_true")
+    lane_type.add_argument("--revision", choices=("0031", "0032", "0033"), default="0033")
     args = parser.parse_args()
     env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG") if key in os.environ}
     env.update(COMPOSE_DISABLE_ENV_FILE="1", ENV="dev", POSTGRES_USER="birja",
@@ -204,6 +310,12 @@ def main():
                 # replace its authenticated source with host-owned files,
                 # whose private checkout modes need not be readable by app.
                 services[name]["volumes"] = "RESET"
+            for name, mount in (
+                ("postgres", "/var/lib/postgresql:size=268435456"),
+                ("redis", "/data:size=67108864,uid=65532,gid=65532,mode=0750"),
+            ):
+                services[name]["volumes"] = "RESET"
+                services[name]["tmpfs"] = [mount]
             services["backend"]["ports"] = "RESET"
             services["frontend"]["ports"] = "RESET"
             override = Path(directory) / (lane + ".yml")
@@ -241,6 +353,13 @@ def main():
                     assert sql("SELECT to_regclass('public.stock_catalog_instruments') IS NULL") == "t"
                     command(dc + ["run", "--rm", "--no-deps", "-T", "backend", "python", "-"],
                             input=retained_catalog_program())
+                    command(dc + ["run", "--rm", "--no-deps", "-T", "backend", "python", "-"],
+                            input=stage_program("0031"))
+                    command(dc + ["run", "--rm", "--no-deps", "-T", "backend", "python", "-m",
+                                  "app.db.dev_bootstrap", "--after-migrations"])
+                    assert sql("SELECT version_num FROM alembic_version") == "0031"
+                    assert sql("SELECT to_regclass('public.metal_observations') IS NULL") == "t"
+                    assert sql("SELECT cash||':'||starting_cash FROM accounts WHERE user_id=(SELECT id FROM users WHERE email='retained@example.test')") == "321.12000000:8765.00000000"
                 if lane in ("0015", "0016"):
                     command(dc + ["run", "--rm", "--no-deps", "-T", "backend", "python", "-"],
                             input=stage_program(lane))
@@ -252,16 +371,45 @@ def main():
                         input=prefix + (ROOT / "deploy/db/bootstrap-roles.sql").read_text(), check=False)
                     assert result.returncode and "migration_only" in result.stdout
                     assert sql("SELECT cash||':'||starting_cash FROM accounts") == before
-                command(dc + ["run", "--rm", "--no-deps", "backend", "python", "-m", "app.db.dev_bootstrap", "--migrate"])
+                predecessor_finance = None
+                if args.revision == "0032" or (args.revision == "0033" and lane == "upgrade"):
+                    command(dc + ["run", "--rm", "--no-deps", "-T", "backend", "python", "-"],
+                            input=stage_program("0032"))
+                    command(dc + ["run", "--rm", "--no-deps", "backend", "python", "-m",
+                                  "app.db.dev_bootstrap", "--after-migrations"])
+                    assert sql("SELECT version_num FROM alembic_version") == "0032"
+                    assert sql("SELECT to_regclass('public.portfolio_daily_metal_values') IS NULL") == "t"
+                    assert sql("SELECT has_column_privilege('birja_scheduler','portfolio_daily_values','total_value','INSERT')") == "t"
+                    assert sql("SELECT has_sequence_privilege('birja_scheduler','portfolio_daily_values_id_seq','USAGE')") == "t"
+                    if args.revision == "0033":
+                        seed_retained_finance(sql)
+                        predecessor_finance = retained_finance(sql)
+                        assert predecessor_finance["cash"] == Decimal("9949.75")
+                        assert predecessor_finance["trade"]["cash_delta"] == Decimal("-50.25")
+                        assert predecessor_finance["holding"]["quantity"] == Decimal("0.001")
+                        assert predecessor_finance["capture"]["total_value"] == Decimal("9999.75")
+                if args.revision == "0033":
+                    command(dc + ["run", "--rm", "--no-deps", "backend", "python", "-m",
+                                  "app.db.dev_bootstrap", "--migrate"])
+                elif args.revision == "0031" and lane == "fresh":
+                    command(dc + ["run", "--rm", "--no-deps", "-T", "backend", "python", "-"],
+                            input=stage_program("0031"))
+                    command(dc + ["run", "--rm", "--no-deps", "backend", "python", "-m",
+                                  "app.db.dev_bootstrap", "--after-migrations"])
+                if predecessor_finance is not None:
+                    assert retained_finance(sql) == predecessor_finance
+                    assert sql("SELECT count(*) FROM portfolio_daily_metal_values") == "0"
+                    print("actual_0032_finance_and_aggregate_preserved=true", flush=True)
                 prefix = "\\set bootstrap 'birja'\n\\set db_name 'birja'\n\\set apply true\n" + "".join(
                     "\\set " + role + "_password '" + "c" * 64 + "'\n"
                     for role in ("app", "scheduler", "migrator"))
                 command(dc + ["exec", "-T", "postgres", "psql", "-XqAt", "-U", "birja",
                               "-d", "birja", "-v", "ON_ERROR_STOP=1"],
                         input=prefix + (ROOT / "deploy/db/bootstrap-roles.sql").read_text())
-                command(dc + ["run", "--rm", "--no-deps", "-T", "backend", "python", "-"], input=financial_program())
+                command(dc + ["run", "--rm", "--no-deps", "-T", "backend", "python", "-"],
+                        input=financial_program(args.revision))
                 command(dc + ["run", "--rm", "--no-deps", "-T", "backend", "python", "-m", "app.db.dev_bootstrap", "--after-migrations"])
-                assert sql("SELECT version_num FROM alembic_version") == "0031"
+                assert sql("SELECT version_num FROM alembic_version") == args.revision
                 assert sql("SELECT cash||':'||starting_cash FROM accounts WHERE user_id=(SELECT id FROM users WHERE email='bootstrap@example.test')") == "124.45000000:7777.00000000"
                 if lane != "fresh":
                     assert sql("SELECT cash||':'||starting_cash FROM accounts WHERE user_id=(SELECT id FROM users WHERE email='retained@example.test')") == "321.12000000:8765.00000000"

@@ -109,3 +109,38 @@ it("binds v5 bond boundaries to the same strategy, version and compatible filter
     isPortfolioHistoryCursor(token({ ...scoped, v: 4, kind_rank: 3 }), "mixed", "1", filter),
   ).toBe(false);
 });
+
+it("keeps canonical v6 metal boundaries scoped to their strategy and trade filters", () => {
+  const token = (body: object) =>
+    btoa(JSON.stringify(body)).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+  const base = {
+    v: 6,
+    portfolio_id: "1",
+    recorded_at: item.created_at,
+    kind_rank: 8,
+    source_id: item.id,
+  };
+  const filters = { activity: "sell", asset: "metal" } as const;
+  const scoped = { ...base, ...filters };
+  expect(isPortfolioHistoryCursor(token(base), "mixed", "1")).toBe(true);
+  expect(isPortfolioHistoryCursor(token(scoped), "mixed", "1", filters)).toBe(true);
+  expect(isPortfolioHistoryCursor(token(scoped), "mixed", "2", filters)).toBe(false);
+  expect(isPortfolioHistoryCursor(token(scoped), "trade", "1")).toBe(false);
+  expect(isPortfolioHistoryCursor(token(scoped), "mixed", "1")).toBe(false);
+  expect(isPortfolioHistoryCursor(token({ ...filters, ...base }), "mixed", "1", filters)).toBe(
+    false,
+  );
+  for (const change of [{ v: 5 }, { kind_rank: 4, v: 4 }, { source_id: "01" }]) {
+    expect(isPortfolioHistoryCursor(token({ ...scoped, ...change }), "mixed", "1", filters)).toBe(
+      false,
+    );
+  }
+  for (const unsupported of [
+    { activity: "sell", asset: "stock" },
+    { activity: "coupon", asset: "metal" },
+  ] as const) {
+    expect(
+      isPortfolioHistoryCursor(token({ ...base, ...unsupported }), "mixed", "1", unsupported),
+    ).toBe(false);
+  }
+});

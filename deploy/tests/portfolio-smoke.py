@@ -107,11 +107,11 @@ def authenticate_campaign_images(archive, archive_sha, *, inspect_image=None):
             raise ValueError("private campaign image record required")
         binding = json.loads(record.read_text())
         lane = record.name.removesuffix("-image-binding.json")
-        if lane in {"current0023", "current0026", "current0027", "current0028", "current0029", "current0031", "predecessor0023", "current0020", "current0017",
+        if lane in {"current0023", "current0026", "current0027", "current0028", "current0029", "current0031", "current0033", "predecessor0023", "current0020", "current0017",
                     "retained0020-refusal", "retained0017-refusal"}:
             if lane == "predecessor0023" and binding["source_commit"] != PREDECESSOR_0023:
                 raise ValueError("predecessor image source changed")
-            prefix = ("birja-portfolio-current:" if lane in {"current0023", "current0026", "current0027", "current0028", "current0029", "current0031", "predecessor0023"}
+            prefix = ("birja-portfolio-current:" if lane in {"current0023", "current0026", "current0027", "current0028", "current0029", "current0031", "current0033", "predecessor0023"}
                       else "birja-portfolio-retained:")
             alias = campaign_image_tag(prefix + binding["source_commit"][:12] + "-" + binding["context_sha256"][:20], archive)
         elif lane in sources.FIXED_RELEASES:

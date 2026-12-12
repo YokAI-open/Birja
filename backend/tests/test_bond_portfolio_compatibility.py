@@ -193,6 +193,7 @@ async def test_mixed_held_bond_marks_both_signed_in_views_incomplete(
         "crypto": "10.00",
         "stocks": "202.00",
         "bonds": None,
+        "metals": "0.00",
     }
     assert detail["valuation_complete"] is False
     assert detail["unvalued_bond_count"] == detail["unvalued_holding_count"] == 1

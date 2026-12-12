@@ -280,6 +280,7 @@ def test_production_route_inventory_has_no_implicit_financial_consumer(app):
     }
     base = "/api/v2/portfolios/{portfolio_id}"
     bond = base + "/bonds/{issue_key}/trade"
+    metal = base + "/metals/{symbol}/trade"
     assert v2 == {
         ("POST", "/api/v2/auth/verify-code"),
         ("GET", "/api/v2/me"),
@@ -311,6 +312,12 @@ def test_production_route_inventory_has_no_implicit_financial_consumer(app):
         ("POST", bond + "/preview"),
         ("POST", bond + "/confirm"),
         ("GET", bond + "/receipts/{idempotency_key}"),
+        ("GET", "/api/v2/metals"),
+        ("GET", "/api/v2/metals/{symbol}"),
+        ("GET", metal),
+        ("POST", metal + "/preview"),
+        ("POST", metal + "/confirm"),
+        ("GET", metal + "/receipts/{idempotency_key}"),
     }
     # These actual registered callables can only refuse. None imports a
     # financial user_id service or can be masked by a test-only registration.

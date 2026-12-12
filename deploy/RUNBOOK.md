@@ -1098,3 +1098,99 @@ count and receipt digest.
 python3 /var/lib/birja/ops/current/deploy/bond-release-stage.py \
   --verify-live-receipt /etc/birja/bond-inputs/live-receipt.json
 ```
+
+## Selected metals release
+
+Use the protected full checkout of the tested main commit for this operation.
+Keep the sparse serving checkout separate. Put the authenticated Phase 35
+workflow output and v12 tooling archive under `/etc/birja/metal-inputs/ci`.
+Use the same archive digest for preflight, staging and activation. Keep the
+v11 release and encrypted `0031` predecessor restore evidence available.
+
+The operator creates a root-owned mode `0600` `cutover.json` in
+`/etc/birja/metal-inputs`. Use `format` 1 and these measured fields.
+
+- `approved_host`, `release`, `hosted_run_id`, `archive_sha256` and
+  `receipt_sha256` identify the target and the authenticated GitHub main run.
+- `previous_release`, `previous_revision`, `previous_collection_enabled`,
+  `previous_ops_sha256` and `previous_archive_sha256` bind the live
+  predecessor. The retained v12 transition supports a v11 `0031` predecessor
+  with collection disabled. The `0032` upgrade fixture does not authorize a
+  production transition without a compatible predecessor recovery profile.
+- `prod_env_sha256` binds protected Compose input. Set the approved scheduler
+  flag `METAL_COLLECTION_ENABLED=true` in that input and retain the other
+  application and scheduler settings. Verify its digest privately.
+- `review_sha256`, `review_revision` and `review_digest` bind mode `0600`
+  `review.json` in the same directory. The first digest binds its bytes. The
+  second binds the normalized database review produced by the candidate
+  `MetalReviewInput` and `_review_values` authority. Match the exact reviewed
+  WorldSpotRate product, all three symbols and an unexpired reviewed interval.
+- `maintenance_start` and `maintenance_end` are UTC times in one day's
+  closed-open collection interval from 00:15 to 04:00 UTC. Account for the
+  approved backup, restore, copy, migration and cutover time. The ledger
+  independently determines whether slot 1 or 2 is still unspent.
+- `volumes` names `pgdata` and `redisdata` pairs. Each pair has `original`
+  and `candidate` objects containing `name`, `created_at`, `driver` and
+  `scope`. Use four distinct inspected local volumes. The candidate pair
+  must be empty and have room for the original data.
+
+Run the preparation check while the predecessor still serves. It checks
+release provenance, available capacity, restricted TLS roles, recovery and
+the proposed Compose configuration. Provider requests occur only after
+fencing writers and verifying the frozen predecessor snapshot.
+
+```bash
+python3 deploy/metal-release-stage.py --metal-preflight --tested-source "$release_sha"
+bash deploy/deploy-entrypoint.sh --metal-cutover \
+  --approved-operation metal-0033-cutover --tested-source "$release_sha"
+```
+
+Start the second command only for the approved maintenance scope. It runs the
+usual predecessor backup and isolated restore, copies the canonical frozen
+volumes, then migrates the copy in the separate `birja-prod-metal-candidate`
+project. It persists one source/day/slot claim under
+`/var/lib/birja/ops/metal-cutover/collection.json` before the scoped collector
+requests a price. All three executable marks must match the admitted review
+and actual slot before serving routes and writers move. The report is read
+again on the selected volumes before opening the writers.
+
+The private maintenance receipt is
+`/var/lib/birja/ops/metal-cutover/<request-sha256>/maintenance.json`.
+The controller reserves the final four minutes of the maintenance window
+for pre-marker recovery of the verified predecessor. Both paths use the
+same approved end time. Keep stopped candidate volumes and spent request records
+intact. A subsequent operation needs a newly measured copy and authorized
+window. Resume an interrupted pre-marker recovery on the same request. After
+the window closes this continuation only reopens the verified predecessor
+under a four-minute recovery deadline and reports an incomplete cutover.
+After the writer boundary
+use the exact receipt and candidate ledger for checked resumption. A stale
+quote holds further execution under the ordinary app rule. Switch the backup
+inventory to the current v12 package once the selected runtime is verified.
+
+Use `/usr/local/sbin/birja-deploy --metal-status` for the serving source,
+collector and quote readiness, and the retained stage to verify the private
+maintenance receipt. To verify the serving trades, provide a root-owned mode
+`0600` evidence file under the protected input directory. Populate `format` 1,
+`release`, `archive_sha256`, `maintenance_sha256`, `hosted_run_id` and
+`hosted_receipt_sha256` from the exact rollout. `user_id` and `portfolio_id`
+are the approved original positive IDs as strings. Each `before` and `after`
+state contains exact `cash`, `quantities` keyed by XAU, XAG and XPT, and
+`trade_count`. `fills` contains six ordered entries. Each entry contains the
+original `receipt`, the normally recovered `replay` receipt and the matching
+signed-in `history` item. Do not retain tokens or credentials in the evidence.
+
+At the `fills` stage set `later_collection` and `snapshot_id` to null. The
+`complete` stage includes the actual later successful collector event with
+`utc_day`, `slot`, `review_revision`, `finished_at` and each symbol's
+`results` from the serving status. Record an encrypted `0033` `snapshot_id`
+taken after that event and the six fills, then run `birja-restore-check` on
+that exact snapshot using the approved isolated clone. The verifier compares
+the serving ledger and private receipts against the retained recovery proof.
+
+```bash
+python3 /var/lib/birja/ops/current/deploy/metal-release-stage.py \
+  --verify-maintenance-receipt "$maintenance_file"
+python3 /var/lib/birja/ops/current/deploy/metal-release-stage.py \
+  --verify-serving-receipt "$evidence_file" --stage complete
+```
