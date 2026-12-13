@@ -174,6 +174,59 @@ def stage_report(at=NOW):
 
 
 class AdmissionContracts(unittest.TestCase):
+    def test_candidate_migration_applies_reviewed_role_bootstrap(self):
+        stage = load_stage()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            passwords = {"app": "a" * 64, "scheduler": "b" * 64, "migrator": "c" * 64}
+            paths = {}
+            for role, password in passwords.items():
+                file = root / role
+                file.write_text(password)
+                paths[Path("/etc/birja") / role] = file
+            grants = ROOT / "deploy/db/bootstrap-roles.sql"
+            configure = ROOT / "deploy/configure-db.sh"
+            paths.update({grants: grants, configure: configure})
+            collation_sql = subprocess.check_output(["/bin/bash", configure, "--print-collation-preflight"])
+            driver = object.__new__(stage.MetalCutover)
+            driver.ops = ROOT
+            driver.runtime = "approved-runtime"
+            driver.lock = object()
+            driver.assert_candidate = Mock()
+            driver.candidate_config = Mock(return_value=(["compose"], {}, "posture"))
+            driver.candidate = Mock(side_effect=[b"", b"collation_ok\n", b""])
+            driver.remaining = Mock(return_value=100)
+
+            with (patch.object(stage.ops, "protected", side_effect=lambda path, **_: paths[path]),
+                  patch.object(stage, "revision", return_value="0033")):
+                self.assertEqual(driver.migrate({}), {"revision": "0033", "runtime_image": driver.runtime})
+                migration, collation, bootstrap = driver.candidate.call_args_list
+                self.assertEqual(migration.args[-3:], ("python", "-m", "app.db.portfolio_migrate"))
+                self.assertEqual(bootstrap.args, ("exec", "-T", "postgres", "psql", "-XqAt", "-v",
+                                                  "ON_ERROR_STOP=1", "-U", "birja", "-d", "birja"))
+                self.assertEqual(collation.args, bootstrap.args)
+                self.assertEqual(collation.kwargs, {"data": collation_sql, "timeout": 15})
+                payload = bootstrap.kwargs["data"].decode()
+                self.assertTrue(payload.startswith("\\set apply 'true'\n"))
+                self.assertTrue(payload.endswith(grants.read_text()))
+                for role, password in passwords.items():
+                    self.assertIn(f"\\set {role}_password '{password}'\n", payload)
+                self.assertEqual(bootstrap.kwargs["timeout"], 100)
+
+                driver.candidate.reset_mock()
+                driver.candidate.side_effect = None
+                driver.candidate.return_value = b"collation_blocked\n"
+                with self.assertRaises(ValueError):
+                    driver.configure_candidate_roles()
+                driver.candidate.assert_called_once_with(*collation.args, **collation.kwargs)
+
+                driver.candidate.reset_mock()
+                driver.candidate.return_value = b"collation_ok\n"
+                paths[Path("/etc/birja/scheduler")].write_text("invalid")
+                with self.assertRaises(ValueError):
+                    driver.configure_candidate_roles()
+                driver.candidate.assert_called_once_with(*collation.args, **collation.kwargs)
+
     def test_candidate_rejects_stale_incomplete_or_different_review(self):
         stage = load_stage()
         report = stage_report()

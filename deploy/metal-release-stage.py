@@ -614,7 +614,7 @@ class MetalCutover(ops.ProductionCutover):
         self.maintenance_command(["/usr/local/sbin/birja-restore-check", "--snapshot", snapshot,
                                   "--approved-clone"], env=env, timeout=3600)
         output = self.maintenance_command(
-            ["/usr/bin/python3", "-I", recovery / "deploy/backup-snapshot.py", "recovery-gate",
+            ["/usr/bin/python3", "-B", "-I", recovery / "deploy/backup-snapshot.py", "recovery-gate",
              "--snapshot", snapshot, "--source-release", release, "--source-revision", revision,
              "--bundle-sha", recovery.name], env=env, timeout=240,
         )
@@ -687,7 +687,27 @@ class MetalCutover(ops.ProductionCutover):
                        *MIGRATION_ENV, "python", "-m", "app.db.portfolio_migrate", timeout=min(200, self.remaining()))
         cmd, env, _ = self.candidate_config()
         require(revision(cmd, env, self.lock) == "0033")
+        self.configure_candidate_roles()
         return {"revision": "0033", "runtime_image": self.runtime}
+
+    def configure_candidate_roles(self):
+        self.assert_candidate()
+        psql = ("exec", "-T", "postgres", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
+                "-U", "birja", "-d", "birja")
+        configure = ops.protected(self.ops / "deploy/configure-db.sh")
+        collation = ops.command(["/bin/bash", configure, "--print-collation-preflight"], timeout=10)
+        require(self.candidate(*psql, data=collation, timeout=min(15, self.remaining())) == b"collation_ok\n")
+        values = {"apply": "true", "bootstrap": "birja", "db_name": "birja"}
+        for role in ("app", "scheduler", "migrator"):
+            password = ops.protected(Path("/etc/birja") / role, private=True).read_text().strip()
+            require(re.fullmatch(r"[a-f0-9]{64}", password))
+            values[f"{role}_password"] = password
+        prefix = "".join(f"\\set {key} '{value}'\n" for key, value in values.items())
+        grants = ops.protected(self.ops / "deploy/db/bootstrap-roles.sql").read_text()
+        # The existing bootstrap verifies the incoming authority and exact
+        # final grants in one transaction on the fenced candidate.
+        self.candidate(*psql, data=(prefix + grants).encode(),
+                       timeout=min(150, self.remaining()))
 
     def scheduler_status(self, *, candidate=True):
         if candidate:
@@ -1235,7 +1255,7 @@ def verify_serving(file, stage):
             require(latest["snapshot_id"] == snapshot and latest["data_epoch"] > later.timestamp())
             require(latest["data_epoch"] > last.timestamp())
             expected = binding | {"source_release": value["release"], "source_revision": "0033"}
-            ops.command(["/usr/bin/python3", "-I", Path(backup.__file__), "recovery-gate", "--snapshot", snapshot,
+            ops.command(["/usr/bin/python3", "-B", "-I", Path(backup.__file__), "recovery-gate", "--snapshot", snapshot,
                          "--source-release", expected["source_release"], "--source-revision", expected["source_revision"],
                          "--bundle-sha", expected["bundle_sha256"]], lock=lock,
                         env={**ops.ENV, "BIRJA_BACKUP_LOCK_FD": str(lock.fileno())}, timeout=240)

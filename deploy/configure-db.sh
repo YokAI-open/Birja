@@ -70,6 +70,9 @@ ROLLBACK;
 def main():
     source = Path(sys.argv[1])
     args = sys.argv[2:]
+    if args == ["--print-collation-preflight"]:
+        print(COLLATION_PREFLIGHT, end="")
+        return
     require(len(args) >= 2)
     synthetic = args[0] == "--synthetic"
     if synthetic:
