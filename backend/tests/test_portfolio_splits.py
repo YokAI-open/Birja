@@ -238,10 +238,11 @@ async def test_closed_sibling_remains_exact_through_two_later_epochs(strategy_ev
     assert (await delete(api, roots[0], intent("Patient"))).status_code == 200
     async with api.migrator.connect() as conn:
         before = await frozen_financial_snapshot(conn, int(roots[0]))
-    for hours, quantity, epoch in ((24, 8, 1), (1, 16, 2)):
+    # Distinct dates keep these two splits separate even just after midnight.
+    for days, quantity, epoch in ((2, 8, 1), (1, 16, 2)):
         split = split_action(
             replace(action, provider_event_id=str(uuid4()), payable_date=now.date()),
-            now - timedelta(hours=hours),
+            now - timedelta(days=days),
             new_rate=Decimal(2),
         )
         async with scheduler(engine) as db:
