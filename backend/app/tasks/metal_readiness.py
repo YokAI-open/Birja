@@ -18,7 +18,7 @@ from app.db.metal_bootstrap import METAL_ROSTER, METAL_SOURCE
 from app.db.schema_contract import SchemaAdmissionError, require_schema
 from app.models.metal import MetalCollectionSlot, MetalObservation, MetalSourceReview
 from app.schemas.metals import MetalMarkOut
-from app.services.metal_daily import new_daily_client
+from app.services.metal_daily import DailySourceError, new_daily_client
 from app.services.metal_markets import MetalMarketState, list_metal_markets
 from app.services.metal_trading import executable_mark
 from app.services.trade_math import TradeRefused
@@ -27,10 +27,12 @@ from app.tasks.metal_scheduler import (
     _RETRY,
     _STOP,
     CollectorClaim,
+    InitialCollection,
     _current_review,
     _scopes,
     _utc_now,
     collection_slot_at,
+    run_initial_metal_collection,
     run_metal_cycle,
 )
 
@@ -264,10 +266,37 @@ async def collect_once(
     return after, completed
 
 
-async def _run(claim: CollectorClaim | None) -> int:
+async def collect_initial(
+    sessions: async_sessionmaker[AsyncSession],
+    window: InitialCollection,
+    *,
+    collection_enabled: bool,
+    clock: Callable[[], datetime] = _utc_now,
+) -> MetalReadiness:
+    before = await read_status(sessions, collection_enabled=collection_enabled, clock=clock)
+    if (
+        not window.contains(before.checked_at)
+        or before.refusals != ["market_unavailable"]
+        or before.review is None
+        or before.review.source != METAL_SOURCE
+        or before.collection.slots
+        or any(market.mark is not None for market in before.markets)
+    ):
+        raise ReadinessRefused("initial_collection_unavailable")
+    try:
+        async with new_daily_client() as provider, sessions.begin() as db:
+            await run_initial_metal_collection(
+                db, provider, window, clock, review_revision=before.review.revision
+            )
+    except DailySourceError as exc:
+        raise ReadinessRefused(exc.reason) from None
+    return await read_status(sessions, collection_enabled=collection_enabled, clock=clock)
+
+
+async def _run(claim: CollectorClaim | None, initial: InitialCollection | None = None) -> int:
     settings = get_scheduler_settings()
     _validate_connection(settings)
-    if claim is not None and settings.env != "prod":
+    if (claim is not None or initial is not None) and settings.env != "prod":
         raise ReadinessRefused("production_scheduler_required")
     engine = create_async_engine(
         settings.database_url, connect_args=database_connect_args(settings)
@@ -275,16 +304,20 @@ async def _run(claim: CollectorClaim | None) -> int:
     try:
         sessions = async_sessionmaker(engine)
         enabled = settings.metal_collection_enabled
-        if claim is None:
-            status = await read_status(sessions, collection_enabled=enabled)
-            collected = True
-        else:
+        collected = True
+        if initial is not None:
+            status = await collect_initial(sessions, initial, collection_enabled=enabled)
+        elif claim is not None:
             status, collected = await collect_once(sessions, claim, collection_enabled=enabled)
+        else:
+            status = await read_status(sessions, collection_enabled=enabled)
     finally:
         await engine.dispose()
     payload = status.model_dump(mode="json")
     if claim is not None:
         payload["claimed_collection_completed"] = collected
+    if initial is not None:
+        payload["initial_collection_completed"] = True
     print(json.dumps(payload))
     return 0 if status.ready and collected else 1
 
@@ -299,14 +332,27 @@ def _utc_day(value: str) -> date:
     return day
 
 
+def _utc_datetime(value: str) -> datetime:
+    try:
+        at = datetime.fromisoformat(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected an ISO 8601 UTC timestamp") from None
+    if at.utcoffset() != timedelta():
+        raise argparse.ArgumentTypeError("expected an ISO 8601 UTC timestamp")
+    return at
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--status", action="store_true")
     mode.add_argument("--collect-once", action="store_true")
+    mode.add_argument("--collect-initial", action="store_true")
     parser.add_argument("--expected-source", choices=(METAL_SOURCE,))
     parser.add_argument("--expected-utc-day", type=_utc_day)
     parser.add_argument("--expected-slot", type=int, choices=(1, 2))
+    parser.add_argument("--maintenance-start", type=_utc_datetime)
+    parser.add_argument("--maintenance-end", type=_utc_datetime)
     args = parser.parse_args()
     expected = (args.expected_source, args.expected_utc_day, args.expected_slot)
     claim = None
@@ -316,8 +362,15 @@ def main() -> None:
         claim = CollectorClaim(*expected)
     elif any(value is not None for value in expected):
         parser.error("claim arguments require --collect-once")
+    initial = None
+    if args.collect_initial:
+        if args.maintenance_start is None or args.maintenance_end is None:
+            parser.error("--collect-initial requires a UTC maintenance start and end")
+        initial = InitialCollection(args.maintenance_start, args.maintenance_end)
+    elif args.maintenance_start is not None or args.maintenance_end is not None:
+        parser.error("maintenance arguments require --collect-initial")
     try:
-        result = asyncio.run(_run(claim))
+        result = asyncio.run(_run(claim, initial))
     except (ReadinessRefused, SchemaAdmissionError) as exc:
         print(json.dumps({"ready": False, "refusals": [str(exc)]}))
         result = 1

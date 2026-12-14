@@ -174,6 +174,79 @@ def stage_report(at=NOW):
 
 
 class AdmissionContracts(unittest.TestCase):
+    def test_daytime_admission_spends_one_host_claim_before_collection(self):
+        stage = load_stage()
+        start = NOW.replace(hour=10, minute=0)
+        end = start + timedelta(minutes=45)
+        approved = request() | {
+            "maintenance_start": start.isoformat(), "maintenance_end": end.isoformat(),
+        }
+        stage.validate_request(approved, SOURCE, socket.gethostname())
+        with self.assertRaises(ValueError):
+            stage.validate_request(
+                approved | {"maintenance_end": (end + timedelta(days=1)).isoformat()},
+                SOURCE, socket.gethostname(),
+            )
+        before = stage_report(start)
+        before["ready"] = False
+        before["refusals"] = ["market_unavailable"]
+        before["collection"]["current_slot"] = None
+        for market in before["markets"]:
+            market["mark"] = None
+        with self.assertRaises(ValueError):
+            stage.claim_initial_day(before, end, (start, end))
+        after = stage_report(start) | {"initial_collection_completed": True}
+        after["collection"]["current_slot"] = None
+        with tempfile.TemporaryDirectory() as temp:
+            driver = stage.MetalCutover.__new__(stage.MetalCutover)
+            driver.request = approved
+            driver.state = Path(temp)
+            driver.owner = "a" * 64
+            driver.backup = SimpleNamespace(atomic=lambda path, value: path.write_bytes(stage.ops.encode(value)))
+            driver.assert_candidate = Mock()
+            driver.remaining = Mock(return_value=100)
+            driver.scheduler_status = Mock(return_value=before)
+            driver.save = Mock()
+            path = driver.state / "collection.json"
+            attempts = []
+
+            def candidate(*args, **_):
+                if "--collect-initial" not in args:
+                    return b""
+                attempts.append(args)
+                self.assertEqual(args[-4:], ("--maintenance-start", start.isoformat(),
+                                             "--maintenance-end", end.isoformat()))
+                self.assertEqual(json.loads(path.read_bytes())[start.date().isoformat()]["1"]["status"],
+                                 "uncertain")
+                return stage.ops.encode(after)
+
+            driver.candidate = candidate
+            with (patch.object(stage, "now", return_value=start),
+                  patch.object(stage, "reviewed_source", return_value=b"synthetic"),
+                  patch.object(stage.ops, "read_record", side_effect=lambda file: json.loads(file.read_bytes()))):
+                record = {}
+                result = driver.admit(record)
+                self.assertEqual(set(result["quotes"]), stage.SYMBOLS)
+                self.assertTrue(record["claim"]["initial"])
+                self.assertEqual(json.loads(path.read_bytes())[start.date().isoformat()]["1"]["status"],
+                                 "complete")
+                with self.assertRaises(ValueError):
+                    driver.admit({})
+                self.assertEqual(len(attempts), 1)
+
+                path.unlink()
+                after.clear()
+                after.update(ready=False, refusals=["provider_rate_limited"])
+                refused = {}
+                with self.assertRaisesRegex(ValueError, "initial metal collection refused"):
+                    driver.admit(refused)
+                self.assertEqual(refused["initial_collection_refusal"], "provider_rate_limited")
+                self.assertEqual(json.loads(path.read_bytes())[start.date().isoformat()]["1"]["status"],
+                                 "uncertain")
+                with self.assertRaises(ValueError):
+                    driver.admit({})
+                self.assertEqual(len(attempts), 2)
+
     def test_candidate_migration_applies_reviewed_role_bootstrap(self):
         stage = load_stage()
         with tempfile.TemporaryDirectory() as directory:

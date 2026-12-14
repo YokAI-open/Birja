@@ -30,6 +30,12 @@ SYMBOLS = {"XAU", "XAG", "XPT"}
 PROVIDER = "worldspotrate"
 RECOVERY_RESERVE_SECONDS = 240
 GUARD_ERRORS = (ValueError, OSError, TypeError, KeyError, IndexError, subprocess.SubprocessError)
+INITIAL_REFUSALS = {
+    "daily_date_unavailable", "initial_collection_already_used", "initial_collection_incomplete",
+    "initial_collection_unavailable", "initial_collection_window_unavailable", "invalid_daily_rows",
+    "provider_rate_limited", "request_deadline_passed", "request_timeout", "request_transport_error",
+    "review_unavailable", "roster_unavailable", "unexpected_http_status",
+}
 
 
 def retained_operations():
@@ -59,6 +65,15 @@ def utc(value):
 
 def now():
     return datetime.now(timezone.utc)
+
+
+def initial_window(request):
+    start, end = (utc(request[key]) for key in ("maintenance_start", "maintenance_end"))
+    closing = start.replace(hour=4, minute=0, second=0, microsecond=0)
+    if start < closing:
+        return None
+    require(start < end <= closing.replace(hour=0) + timedelta(days=1))
+    return start, end
 
 
 def predecessor_configuration(current_backup, loaded, *, before, after, release, original_binding):
@@ -118,7 +133,8 @@ def validate_request(value, tested_source, hostname):
     start, end = (utc(value[key]) for key in ("maintenance_start", "maintenance_end"))
     opening = start.replace(hour=0, minute=15, second=0, microsecond=0)
     closing = start.replace(hour=4, minute=0, second=0, microsecond=0)
-    require(opening <= start < end <= closing)
+    if initial_window(value) is None:
+        require(opening <= start < end <= closing)
     volumes = value["volumes"]
     require(isinstance(volumes, dict) and volumes.keys() == ops.DATASTORES.keys())
     names = set()
@@ -276,6 +292,10 @@ def probe_predecessor_roles(release, runtime, lock):
 
 def prepare_inputs(request, backup, lock, expected_context):
     require(now() < utc(request["maintenance_end"]))
+    window = initial_window(request)
+    path = ops.OPS / "metal-cutover" / "collection.json"
+    if window is not None and (path.exists() or path.is_symlink()):
+        require(not ops.read_record(path).get(window[0].date().isoformat()))
     require(ops.digest(ops.protected(ops.PROD_ENV, private=True)) == request["prod_env_sha256"])
     previous_ops = ops.current_release(ops.OPS, request["previous_ops_sha256"])
     ops.current_release(ops.RECOVERY, request["previous_archive_sha256"])
@@ -348,6 +368,17 @@ def claim_slot(report, checked):
     require(collection["current_slot"] == collection["next_slot"] == slot
             and collection["can_advance"] is True and utc(collection["next_slot_at"]) == at)
     return checked.date().isoformat(), slot
+
+
+def claim_initial_day(report, checked, window):
+    start, end = window
+    at = utc(report["checked_at"])
+    require(start <= at <= checked < min(end, at + timedelta(minutes=1)))
+    collection = report["collection"]
+    require(report["refusals"] == ["market_unavailable"] and collection["can_advance"] is True
+            and collection["current_slot"] is None and not collection["slots"])
+    require(all(item["mark"] is None for item in report["markets"]))
+    return checked.date().isoformat()
 
 
 def reserve_day(ledger, day, slot, owner):
@@ -728,7 +759,15 @@ class MetalCutover(ops.ProductionCutover):
         require(report["schema_revision"] == "0033" and report["collection_enabled"] is True)
         require(report["review"]["revision"] == self.request["review_revision"]
                 and report["review"]["digest"] == self.request["review_digest"])
-        day, slot = claim_slot(report, now())
+        window = initial_window(self.request)
+        if window is None:
+            day, slot = claim_slot(report, now())
+            command = ("--collect-once", "--expected-source", PROVIDER,
+                       "--expected-utc-day", day, "--expected-slot", str(slot))
+        else:
+            day, slot = claim_initial_day(report, now(), window), 1
+            command = ("--collect-initial", "--maintenance-start", self.request["maintenance_start"],
+                       "--maintenance-end", self.request["maintenance_end"])
         path = self.state / "collection.json"
         ledger = ops.read_record(path) if path.exists() or path.is_symlink() else {}
         # Retain today's authority independently of the copy and operation receipt.
@@ -736,20 +775,35 @@ class MetalCutover(ops.ProductionCutover):
         reserve_day(ledger, day, slot, self.owner)
         self.backup.atomic(path, ledger)
         record["claim"] = {"source": PROVIDER, "utc_day": day, "slot": slot}
+        if window is not None:
+            record["claim"]["initial"] = True
         self.save(record)
         limit = min(45, self.remaining())
         output = self.candidate("run", "--rm", "--no-deps", "-T", "--entrypoint", "python", "scheduler",
-                                "-m", "app.tasks.metal_readiness", "--collect-once", "--expected-source", PROVIDER,
-                                "--expected-utc-day", day, "--expected-slot", str(slot), timeout=limit, accepted=(0, 1))
+                                "-m", "app.tasks.metal_readiness", *command, timeout=limit, accepted=(0, 1))
         result = ops.decode(output)
-        outcome = collection_outcome(result, day, slot)
-        if outcome is not None:
-            resolve_day(ledger, day, slot, self.owner, outcome)
-            self.backup.atomic(path, ledger)
-        require(outcome == "complete" and result["claimed_collection_completed"] is True)
+        if window is None:
+            outcome = collection_outcome(result, day, slot)
+            if outcome is not None:
+                resolve_day(ledger, day, slot, self.owner, outcome)
+                self.backup.atomic(path, ledger)
+            require(outcome == "complete" and result["claimed_collection_completed"] is True)
+        elif result.get("initial_collection_completed") is not True:
+            reasons = result.get("refusals")
+            reason = reasons[0] if isinstance(reasons, list) and len(reasons) == 1 else None
+            record["initial_collection_refusal"] = (
+                reason if isinstance(reason, str) and reason in INITIAL_REFUSALS else "readiness_unavailable"
+            )
+            self.save(record)
+            raise ValueError("initial metal collection refused")
+        else:
+            require(not result["collection"]["slots"])
         value = admission(result, self.request, now())
         authored = (datetime.fromisoformat(day) - timedelta(days=1)).date().isoformat()
         require(all(quote["price_date"] == authored for quote in value["quotes"].values()))
+        if window is not None:
+            resolve_day(ledger, day, slot, self.owner, "complete")
+            self.backup.atomic(path, ledger)
         return value
 
     def confirm_admission(self, record):
