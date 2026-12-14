@@ -273,7 +273,7 @@ test("owned metal valuation and daily observations reconcile with mixed History 
     ["XPT", "1.45"],
   ]);
   const completeCapture = capture("complete");
-  expect(completeCapture).toMatchObject({ revision: "0033", role: "birja_scheduler", rejected: 0 });
+  expect(completeCapture).toMatchObject({ revision: "0034", role: "birja_scheduler", rejected: 0 });
   expect(completeCapture.accepted).toBeGreaterThanOrEqual(1);
   const completeDaily = (await daily()).portfolios.find(
     ({ portfolio_id }) => portfolio_id === selected,
@@ -330,7 +330,7 @@ test("owned metal valuation and daily observations reconcile with mixed History 
     unvalued_holding_count: 1,
   });
   const partialCapture = capture("after-expiry");
-  expect(partialCapture).toMatchObject({ revision: "0033", role: "birja_scheduler", rejected: 0 });
+  expect(partialCapture).toMatchObject({ revision: "0034", role: "birja_scheduler", rejected: 0 });
   expect(partialCapture.accepted).toBeGreaterThanOrEqual(1);
   const points = (await daily()).portfolios.find(
     ({ portfolio_id }) => portfolio_id === selected,

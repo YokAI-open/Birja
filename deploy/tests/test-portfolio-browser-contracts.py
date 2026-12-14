@@ -76,13 +76,13 @@ class BrowserContracts(unittest.TestCase):
                 if mutation == 'metal-disabled': scheduler['environment']['METAL_COLLECTION_ENABLED'] = 'false'
                 output = json.dumps({'name': runner.PROJECT, 'services': services})
             if 'metal-prepare' in argv:
-                output = json.dumps({'revision': ('0032' if mutation == 'metal-revision' else '0033'),
+                output = json.dumps({'revision': ('0033' if mutation == 'metal-revision' else '0034'),
                                      'publisher': 'birja_migrator',
                                      'app': 'birja_app', 'scheduler': 'birja_scheduler'})
             if '/e2e/metal-price-fixture.py' in argv:
                 output = json.dumps({'accepted': 3, 'attempts': 1, 'role': 'birja_scheduler'})
             if 'bond-publish' in argv:
-                revision = '0032' if mutation == 'revision' else '0033'
+                revision = '0033' if mutation == 'revision' else '0034'
                 output = json.dumps({'revision': revision, 'publisher': 'birja_migrator'})
             if argv[-3:] == ['ps', '-q', 'backend']:
                 output = 'a' * 64
@@ -110,7 +110,7 @@ class BrowserContracts(unittest.TestCase):
                 day = '2026-12-14' if starts == 2 else '2026-12-09'
                 slot_day = '2026-12-15' if starts == 2 else '2026-12-10'
                 readiness = {
-                    'schema_revision': '0033', 'ready': True, 'refusals': [],
+                    'schema_revision': '0034', 'ready': True, 'refusals': [],
                     'collection_enabled': True, 'checked_at': slot_day + 'T00:16:00Z',
                     'review': {'source': 'worldspotrate'},
                     'collection': {'can_advance': True, 'slots': [
@@ -189,7 +189,7 @@ class BrowserContracts(unittest.TestCase):
         scheduler = next(i for i, call in enumerate(calls) if 'up' in call and call[-1] == 'scheduler')
         self.assertLess(enrolled, scheduler)
         bootstrap = next(call for call in calls if any(arg.endswith('test-dev-bootstrap.py') for arg in call))
-        self.assertEqual(bootstrap[-4:], ['--revision', '0033', '--image', 'sha256:' + 'b' * 64])
+        self.assertEqual(bootstrap[-4:], ['--revision', '0034', '--image', 'sha256:' + 'b' * 64])
         self.assertLess(calls.index(bootstrap), calls.index(browser))
 
     def test_metals_only_uses_compiled_app_and_controlled_scheduler(self):
