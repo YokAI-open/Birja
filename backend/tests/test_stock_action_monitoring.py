@@ -505,6 +505,50 @@ async def test_catalog_action_window_resumes_exact_page_and_proves_coverage(
         assert await db.get(StockCatalogActionCoverage, added.coin_id) is None
 
 
+@pytest.mark.parametrize("catalog_monitor", [1], indirect=True)
+async def test_catalog_action_window_publishes_two_selected_stocks(catalog_monitor, redis_client):
+    factory, settings, origin, binding, _ = catalog_monitor
+    async with factory() as db:
+        peer = await db.scalar(
+            select(StockCatalogInstrument)
+            .where(StockCatalogInstrument.coin_id != binding.coin_id)
+            .order_by(StockCatalogInstrument.coin_id)
+        )
+    assert peer is not None
+    for selected in (binding, peer):
+        await record_catalog_action_interest(
+            redis_client,
+            account=ACCOUNT,
+            server=SERVER,
+            catalog_id=selected.catalog_id,
+            listing_id=selected.listing_id,
+        )
+
+    with respx.mock() as router:
+        snapshot = router.get("https://data.alpaca.markets/v1/corporate-actions").respond(
+            200, json={"corporate_actions": {}, "next_page_token": None}
+        )
+        router.get(url__startswith="https://stream.data.alpaca.markets/").respond(
+            200, content=b"", headers={"content-type": "text/event-stream"}
+        )
+        async with httpx.AsyncClient(trust_env=False) as http:
+            result = await cycle(
+                (factory, settings, origin), redis_client, http, catalog_redis=redis_client
+            )
+        assert result.status == "ok"
+        assert snapshot.call_count == 1
+        assert set(snapshot.calls.last.request.url.params["symbols"].split(",")) == {"FDA0", "FQA"}
+
+    async with factory() as db:
+        for selected in (binding, peer):
+            state = await db.get(StockActionState, selected.coin_id)
+            coverage = await db.get(StockCatalogActionCoverage, selected.coin_id)
+            assert state is not None and coverage is not None
+            assert state.health == "current"
+            assert state.covered_until == coverage.covered_until
+            assert state.valid_until == coverage.valid_until and state.valid_until is not None
+
+
 async def test_catalog_action_candidates_keep_only_active_positive_holdings_when_unselected(
     catalog_monitor,
 ):
