@@ -11,7 +11,7 @@ from sqlalchemy import select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.db.metal_bootstrap import METAL_ROSTER, MetalReviewScope, lock_metal_symbol
+from app.db.metal_bootstrap import METAL_ROSTER, METAL_SOURCE, MetalReviewScope, lock_metal_symbol
 from app.db.schema_contract import SchemaAdmissionError, require_schema
 from app.models.metal import MetalCollectionSlot, MetalObservation, MetalSourceReview
 from app.models.price import Coin
@@ -56,6 +56,23 @@ class CollectorClaim:
             self.source == source
             and self.utc_day == now.date()
             and self.slot == collection_slot_at(now)
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class InitialCollection:
+    starts_at: datetime
+    ends_at: datetime
+
+    def contains(self, now: datetime) -> bool:
+        day = self.starts_at.date()
+        return (
+            self.starts_at.utcoffset() == self.ends_at.utcoffset() == now.utcoffset() == timedelta()
+            and datetime.combine(day, _STOP, UTC)
+            <= self.starts_at
+            <= now
+            < self.ends_at
+            <= datetime.combine(day + timedelta(days=1), time.min, UTC)
         )
 
 
@@ -119,14 +136,18 @@ async def _coins(db: AsyncSession) -> dict[str, int]:
     return {symbol: coin_id for symbol, coin_id in result}
 
 
-async def _reserve(
-    db: AsyncSession, day: date, clock: Callable[[], datetime], expected: CollectorClaim | None
-) -> Reservation | None:
-    await require_schema(await db.connection(), consumer="metal")
+async def _lock_collection_day(db: AsyncSession, day: date) -> None:
     await db.execute(
         text("SELECT pg_catalog.pg_advisory_xact_lock(:namespace,:day)"),
         {"namespace": _DAY_LOCK_NAMESPACE, "day": day.toordinal()},
     )
+
+
+async def _reserve(
+    db: AsyncSession, day: date, clock: Callable[[], datetime], expected: CollectorClaim | None
+) -> Reservation | None:
+    await require_schema(await db.connection(), consumer="metal")
+    await _lock_collection_day(db, day)
     now = clock()
     slot = collection_slot_at(now)
     if now.date() != day or slot is None:
@@ -265,8 +286,34 @@ async def _publish(
     if coins.keys() != METAL_ROSTER.keys():
         raise DailySourceError("roster_unavailable", byte_count=len(body))
 
+    results = await _publish_observations(
+        db, review, scopes, coins, latest, authored, received_at, now
+    )
+    accepted = sum(value == "advanced" for value in results.values())
+    rejected = sum(value not in {"advanced", "already_admitted"} for value in results.values())
+    state = "failed" if rejected == len(METAL_ROSTER) else "complete"
+    finished_at = clock()
+    if not now <= finished_at < reserved.deadline:
+        raise DailySourceError("request_deadline_passed", byte_count=len(body))
+    recorded = await _record(
+        db, reserved, finished_at=finished_at, state=state, results=results, byte_count=len(body)
+    )
+    if not recorded:
+        raise DailySourceError("reservation_unavailable", byte_count=len(body))
+    return CycleResult("source_error" if state == "failed" else "ok", accepted, rejected)
+
+
+async def _publish_observations(
+    db: AsyncSession,
+    review: MetalSourceReview,
+    scopes: dict[str, MetalReviewScope],
+    coins: dict[str, int],
+    latest: dict[int, MetalObservation],
+    authored: tuple[date, dict[str, str], dict[str, str]],
+    received_at: datetime,
+    now: datetime,
+) -> dict[str, str]:
     results: dict[str, str] = {}
-    accepted = 0
     for symbol, coin_id in coins.items():
         old = latest.get(coin_id)
         day = authored[0]
@@ -316,19 +363,62 @@ async def _publish(
                 attribution=review.attribution,
             )
         )
-        accepted += 1
         results[symbol] = "advanced"
-    rejected = sum(value not in {"advanced", "already_admitted"} for value in results.values())
-    state = "failed" if rejected == len(METAL_ROSTER) else "complete"
-    finished_at = clock()
-    if not now <= finished_at < reserved.deadline:
-        raise DailySourceError("request_deadline_passed", byte_count=len(body))
-    recorded = await _record(
-        db, reserved, finished_at=finished_at, state=state, results=results, byte_count=len(body)
+    return results
+
+
+async def run_initial_metal_collection(
+    db: AsyncSession,
+    http: httpx.AsyncClient,
+    window: InitialCollection,
+    clock: Callable[[], datetime],
+    *,
+    review_revision: int,
+) -> None:
+    """Admit all three marks into a new ledger after the host records its attempt."""
+    await require_schema(await db.connection(), consumer="metal")
+    await _lock_collection_day(db, window.starts_at.date())
+    for symbol in METAL_ROSTER:
+        await lock_metal_symbol(db, symbol)
+    if (
+        await db.scalar(select(MetalObservation.id).limit(1)) is not None
+        or await db.scalar(select(MetalCollectionSlot.slot).limit(1)) is not None
+    ):
+        raise DailySourceError("initial_collection_already_used")
+    review = await _current_review(db)
+    coins = await _coins(db)
+    started_at = clock()
+    if not window.contains(started_at):
+        raise DailySourceError("initial_collection_window_unavailable")
+    if (
+        review is None
+        or review.source != METAL_SOURCE
+        or review.revision != review_revision
+        or _scopes(review, started_at) is None
+    ):
+        raise DailySourceError("review_unavailable")
+    if coins.keys() != METAL_ROSTER.keys():
+        raise DailySourceError("roster_unavailable")
+    deadline = min(started_at + _REQUEST_BUDGET, review.valid_until, window.ends_at)
+    body = await fetch_daily_csv(http, budget_seconds=(deadline - started_at).total_seconds())
+    received_at = clock()
+    authored = completed_rows(daily_rows(body, runtime_bounds=True), received_at)
+    checked_at = clock()
+    if not started_at <= received_at <= checked_at < deadline:
+        raise DailySourceError("request_deadline_passed")
+    # The symbol locks also fence source review updates until this transaction ends.
+    scopes = _scopes(review, checked_at)
+    if scopes is None:
+        raise DailySourceError("review_unavailable")
+    if authored is None:
+        raise DailySourceError("daily_date_unavailable")
+    results = await _publish_observations(
+        db, review, scopes, coins, {}, authored, received_at, checked_at
     )
-    if not recorded:
-        raise DailySourceError("reservation_unavailable", byte_count=len(body))
-    return CycleResult("source_error" if state == "failed" else "ok", accepted, rejected)
+    if set(results.values()) != {"advanced"}:
+        raise DailySourceError("initial_collection_incomplete")
+    if not checked_at <= clock() < deadline:
+        raise DailySourceError("request_deadline_passed")
 
 
 async def run_metal_cycle(
