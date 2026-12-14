@@ -587,7 +587,7 @@ def test_successor_source_authentication_pins_every_current_and_retained_asset()
 
 @pytest.mark.parametrize("source", [None, "0032"], ids=["fresh", "populated-0032"])
 async def test_current_migration_and_dev_grant_pairs_are_repeatable(scratch_database, source):
-    from app.db.portfolio_bootstrap import ACL_0033_SHA256, ACL_SQL
+    from app.db.portfolio_bootstrap import ACL_0034_SHA256, ACL_SQL
     from app.db.schema_contract import require_schema
     from tests.portfolio_fixtures import economic_snapshot, seed_portfolio_world
 
@@ -618,10 +618,10 @@ async def test_current_migration_and_dev_grant_pairs_are_repeatable(scratch_data
     ):
         for _ in range(2):
             await migration.migrate(SimpleNamespace(env="dev", database_url=URL))
-            await authorize_dev(admin, "0033")
+            await authorize_dev(admin, "0034")
             async with admin.begin() as conn:
-                assert await require_schema(conn, consumer="metal_daily") == "0033"
-                assert await conn.scalar(text(ACL_SQL)) == ACL_0033_SHA256
+                assert await require_schema(conn, consumer="metal_daily") == "0034"
+                assert await conn.scalar(text(ACL_SQL)) == ACL_0034_SHA256
                 if source:
                     assert await economic_snapshot(conn) == prior
                     assert (
