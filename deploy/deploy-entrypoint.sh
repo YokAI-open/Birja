@@ -201,6 +201,13 @@ def main():
         require(os.environ.get('BIRJA_BACKUP_LOCK_FD') is None)
         selected_stage(source.parent/'metal-release-stage.py').cutover(args[4], stage_ops, activate_ops)
         return
+    if args and args[0] == '--stock-cutover':
+        require(len(args) == 5 and args[1:4] ==
+                ['--approved-operation', 'stock-0034-cutover', '--tested-source'])
+        require(os.environ.get('BIRJA_BACKUP_LOCK_FD') is None)
+        stage = selected_stage(source.parent/'metal-release-stage.py')
+        stage.cutover(args[4], stage_ops, activate_ops, stock=True)
+        return
     if args and args[0] == '--bond-cutover':
         require(len(args) == 5 and args[1:4] ==
                 ['--approved-operation', 'bond-0031-cutover', '--tested-source'])

@@ -49,23 +49,24 @@ def current_image(campaign, source):
         app_tree=app_tree, context_sha256=context,
     )
     sources.verify_image(identity, json.loads(campaign.docker("image", "inspect", identity["id"])))
-    sources.record_image_binding(campaign.archive, "current0033", identity)
+    sources.record_image_binding(campaign.archive, "current" + campaign.target, identity)
     return directory, identity
 
 
 @contextmanager
-def staged_campaign(archive, archive_sha):
+def staged_campaign(archive, archive_sha, *, target="0033"):
     """Keep the exact staged toolkit and its owned fixture alive between stages."""
     ops = load("ops-fixtures")
     recovery = ops.r
     witness = load("metal-recovery-fixture")
     archive = Path(archive).absolute()
     assert archive == archive.resolve(strict=True), "use the exact local recovery archive path"
-    inventory = recovery.bundle_verify(archive, archive_sha, required_profile="deploy-recovery-v12")
+    profile = "deploy-recovery-v13" if target == "0034" else "deploy-recovery-v12"
+    inventory = recovery.bundle_verify(archive, archive_sha, required_profile=profile)
     source = recovery.require_metal_source_binding(inventory)
     with tempfile.TemporaryDirectory(prefix="birja-backup-test-metal-recovery-") as temporary:
         root = Path(temporary)
-        campaign = witness.campaign(ops, root, archive, archive_sha)
+        campaign = witness.campaign(ops, root, archive, archive_sha, target=target)
         try:
             campaign.stage(source, current_image)
             yield campaign, source

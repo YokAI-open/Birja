@@ -331,6 +331,23 @@ async def _load_known_sweep(
     )
 
 
+async def _load_catalog_known_sweep(
+    db: AsyncSession,
+    coin_ids: list[int],
+    policy_key: str,
+    target: datetime,
+    saved: dict[str, Any] | None,
+) -> _KnownSweep:
+    saved_sweep = await _load_known_sweep(db, coin_ids, policy_key, target, saved)
+    if saved is not None:
+        # A replay can discover more IDs after the prior sweep began. A completed
+        # sweep can only authorize publication if it includes those IDs as well.
+        current = await _load_known_sweep(db, coin_ids, policy_key, target, None)
+        if current.high_water != saved_sweep.high_water:
+            return current
+    return saved_sweep
+
+
 async def _advance_known_sweep(
     sweep: _KnownSweep,
     names: dict[int, str],
@@ -1677,6 +1694,7 @@ async def _refresh_catalog(
     authorities: tuple[CatalogActionAuthority, ...],
     *,
     source_only: bool = False,
+    reserve_featured: bool = False,
 ) -> CycleResult:
     scope: _Scope = {"account": settings.stock_data_account, "server": settings.stock_data_server}
     policies = [a.policy for a in authorities if a.policy is not None]
@@ -1799,6 +1817,7 @@ async def _refresh_catalog(
     sweep: _KnownSweep | None = None
     id_coins: dict[str, int] = {}
     replay_attempted = False
+    replay_advanced = False
 
     def progress() -> dict[str, Any]:
         return {
@@ -1832,16 +1851,21 @@ async def _refresh_catalog(
             **bounds,
         )
 
-    async def replay_next() -> None:
+    async def replay_next(*, extra_slice: bool = False) -> None:
         nonlocal \
             replay_attempted, \
+            replay_advanced, \
             frontier, \
             next_replay_end, \
             terminal, \
             reason, \
             observations, \
             replay_cursor
-        if terminal is not None or replay_attempted or budget.attempts >= budget.max_attempts:
+        if (
+            terminal is not None
+            or (replay_attempted and not extra_slice)
+            or budget.attempts >= budget.max_attempts
+        ):
             return
         replay_attempted = True
         step = await _replay_step(
@@ -1852,6 +1876,14 @@ async def _refresh_catalog(
             replay_start,
             replay_cursor,
             allow_cursor=not source_only,
+        )
+        replay_advanced = step.frontier > frontier or (
+            step.cursor is not None
+            and (
+                replay_cursor is None
+                or step.cursor.position > replay_cursor.position
+                or (replay_cursor.terminal is None and step.cursor.terminal is not None)
+            )
         )
         frontier, next_replay_end, terminal = step.frontier, step.end, step.terminal
         replay_cursor, reason = step.cursor, step.reason
@@ -1869,7 +1901,7 @@ async def _refresh_catalog(
                 if complete and sweep is not None:
                     # Check the whole sweep under the scope lock before each publication.
                     await lock_catalog_action_scope(db)
-                    accepted = await _load_known_sweep(
+                    accepted = await _load_catalog_known_sweep(
                         db,
                         coin_ids,
                         policy_key,
@@ -1948,11 +1980,31 @@ async def _refresh_catalog(
             await replay_next()
         if next_date > window.horizon:
             await replay_next()
+            # Keep one full request for the known-ID sweep, plus two full
+            # attempts on the clock when the featured cohort is still due.
+            reserved_attempts = 3 if reserve_featured else 1
+            replay_headroom = budget.attempt_seconds * (reserved_attempts + 1)
+            quota = budget.observed_quota
+            if (
+                not source_only
+                and replay_advanced
+                and not blocked
+                and terminal is None
+                and budget.attempts + 1 < budget.max_attempts
+                and budget.mutations < budget.max_mutations
+                and budget.total_bytes < budget.max_total_bytes
+                and (
+                    quota is None or quota.resets_at <= now() or quota.remaining > reserved_attempts
+                )
+                and budget.remaining(persistence=True)
+                > replay_headroom + budget.persistence_reserve_seconds
+            ):
+                await replay_next(extra_slice=True)
             if any(batch.observations for batch in batches):
                 await save(progress(), False)
                 batches.clear()
             async with sessionmaker() as db:
-                sweep = await _load_known_sweep(
+                sweep = await _load_catalog_known_sweep(
                     db,
                     coin_ids,
                     policy_key,
@@ -2116,6 +2168,7 @@ async def run_stock_action_cycle(
                     now,
                     budget,
                     authorities,
+                    reserve_featured=legacy_approved,
                     **policy,
                 )
             except ActionError as exc:

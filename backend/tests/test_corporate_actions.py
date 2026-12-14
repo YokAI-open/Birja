@@ -1027,7 +1027,9 @@ async def test_revision_changes_preserve_history_and_cancel_hold(actions):
         assert revisions[0].normalized_terms["rate"] == "0.25"
         assert deleted.classification == "cancelled"
         state = await db.get(StockActionState, cid)
-        assert state.health == "reconciling" and state.next_blocking_at is not None
+        assert state.health == "current" and state.next_blocking_at is None
+        assert await service.persistent_action_holds(db, cid) == ("conflicting",)
+        assert await service.persistent_action_holds(db, cid, units_only=True) == ()
 
 
 async def test_ingest_suspected_alias_is_separate_held_event(actions):
@@ -1041,7 +1043,9 @@ async def test_ingest_suspected_alias_is_separate_held_event(actions):
         )[0]
         assert candidate.event_id != first.event_id
         assert candidate.classification == "uncertain"
-        assert (await db.get(StockActionState, cid)).health == "reconciling"
+        assert (await db.get(StockActionState, cid)).health == "current"
+        assert await service.persistent_action_holds(db, cid) == ("conflicting",)
+        assert await service.persistent_action_holds(db, cid, units_only=True) == ()
 
 
 async def test_ingest_known_missing_preserves_revision_and_audits(actions):
@@ -1330,7 +1334,7 @@ async def test_applied_split_cached_boundary_and_new_quote_project_current(actio
             await persist_action_batch(db, batch(split_action(action, cutoff)), auth)
             assert len(await apply_due_actions(db, cid)) == 1
             state = await db.get(StockActionState, cid)
-            assert state.next_blocking_at == cutoff
+            assert state.next_blocking_at is None and state.quote_not_before == cutoff
             mapping = next(item for item in await load_stock_catalog(db) if item.coin_id == cid)
             quote = validate_quote(
                 RawStockQuote(
@@ -1350,7 +1354,7 @@ async def test_applied_split_cached_boundary_and_new_quote_project_current(actio
             assert item.action.state == "current" and item.action.reason == "none"
             assert item.quote.mid == Decimal(101)
             assert item.valuation_reason == "available"
-            # The stale consumed marker cannot mask a different unresolved boundary.
+            # A settled split's quote boundary cannot mask a later unapplied split.
             future = observed + timedelta(seconds=30)
             from tests.stock_action_fixtures import synthetic_split
 

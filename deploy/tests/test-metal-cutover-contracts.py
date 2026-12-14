@@ -118,10 +118,24 @@ class RequestContracts(unittest.TestCase):
     def test_route_dispatch_requires_the_explicit_metal_operation(self):
         shell = (ROOT / "deploy/deploy-entrypoint.sh").read_text()
         self.assertIn("['--approved-operation', 'metal-0033-cutover', '--tested-source']", shell)
+        self.assertIn("['--approved-operation', 'stock-0034-cutover', '--tested-source']", shell)
         self.assertIn("'deploy/metal-release-stage.py'", shell)
         self.assertIn("['--approved-operation', 'bond-0031-cutover', '--tested-source']", shell)
         self.assertIn("['--approved-operation', 'bond-0031-runtime-update', '--tested-source']", shell)
         self.assertIn("'--dividend-status'", shell)
+
+    def test_stock_cutover_requires_serving_metals_and_can_start_at_any_hour(self):
+        stage = load_stage()
+        value = request() | {
+            "previous_revision": "0033", "previous_collection_enabled": True,
+            "maintenance_start": "2026-12-14T23:55:00Z", "maintenance_end": "2026-12-15T00:40:00Z",
+        }
+        self.assertEqual(stage.validate_request(value, SOURCE, socket.gethostname(), stock=True), value)
+        for invalid in (value | {"previous_collection_enabled": False}, request()):
+            with self.assertRaises(ValueError):
+                stage.validate_request(invalid, SOURCE, socket.gethostname(), stock=True)
+        with self.assertRaises(ValueError):
+            stage.validate_request(value, SOURCE, socket.gethostname())
 
     def test_candidate_config_uses_a_separate_network_and_pinned_volume_pair(self):
         stage = load_stage()
@@ -174,6 +188,19 @@ def stage_report(at=NOW):
 
 
 class AdmissionContracts(unittest.TestCase):
+    def test_stock_cutover_uses_existing_metal_marks(self):
+        stage = load_stage()
+        driver = object.__new__(stage.MetalCutover)
+        driver.request = request() | {"previous_revision": "0033", "previous_collection_enabled": True}
+        driver.assert_candidate = Mock()
+        driver.candidate = Mock()
+        driver.scheduler_status = Mock(return_value=stage_report() | {"schema_revision": "0034"})
+        with patch.object(stage, "now", return_value=NOW):
+            result = driver.admit({})
+        self.assertEqual(set(result["quotes"]), stage.SYMBOLS)
+        driver.assert_candidate.assert_called_once_with()
+        driver.candidate.assert_not_called()
+
     def test_daytime_admission_spends_one_host_claim_before_collection(self):
         stage = load_stage()
         start = NOW.replace(hour=10, minute=0)

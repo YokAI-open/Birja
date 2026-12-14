@@ -23,7 +23,7 @@ from app.models.stock import StockDataAdmission, StockInstrument, StockQuote, St
 from app.models.stock_catalog_finance import StockCatalogStatus
 from app.models.stock_execution import StockStatusEvidence
 from app.models.trade import Trade
-from app.services.corporate_actions import action_hold_queries
+from app.services.corporate_actions import action_hold_queries, stock_cash_review_policy
 from app.services.stock_admission import ProductAdmission, evaluate_admission
 from app.services.stock_catalog_promotion import CatalogFinancialBinding
 from app.services.stock_halts import SOURCE as REPORTED_HALT_SOURCE
@@ -144,7 +144,9 @@ async def has_unprocessed_catalog_action(
             ),
         )
     )
-    return bool(await db.scalar(select(due | changed | applicable_dividend)))
+    return bool(
+        await db.scalar(select(due | changed | (~stock_cash_review_policy() & applicable_dividend)))
+    )
 
 
 def session_json_rows(anchor: datetime) -> Any:
@@ -188,7 +190,7 @@ def session_rows(rows: list[dict[str, Any]]) -> list[RegularSession]:
 def action_rows() -> Any:
     """Twenty fixed-size authority facts; no event/audit payload crosses to Python."""
     state = StockActionState.__table__
-    held, missing = action_hold_queries(Coin.id)
+    held, missing = action_hold_queries(Coin.id, units_only=True)
     held = held.correlate(Coin)
     missing = missing.correlate(Coin)
     safe_reason = case(

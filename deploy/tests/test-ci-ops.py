@@ -11,7 +11,6 @@ import sys
 import tempfile
 import textwrap
 import unittest
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -90,11 +89,11 @@ def image_policy(image, aggregate):
 
 
 def recovery_policy(ops, runner_source=None):
-    runner = "python3 deploy/tests/run-portfolio-validation.py --phase 35 --suite recovery-successor"
+    runner = "python3 deploy/tests/run-portfolio-validation.py --phase 36 --suite recovery-successor"
     sudo = "sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID,GITHUB_SHA,GITHUB_EVENT_NAME -- "
     command = "run: " + sudo + runner
     preflight = f"run: {runner} --preflight"
-    clock = "- name: Wait for the archived recovery fixture clock window"
+    serial = "- name: Serial real PostgreSQL recovery roles TLS and old-image rollback"
     steps = [line.strip() for line in ops.splitlines()]
     if steps.count(command) != 1:
         raise ValueError("missing exact serial runner")
@@ -104,8 +103,10 @@ def recovery_policy(ops, runner_source=None):
     db_config = "bash deploy/tests/test-db-config.sh"
     if steps.count(build) != 1 or not steps.index(build) < steps.index(db_config) < steps.index(preflight):
         raise ValueError("database fixtures and successor recovery require the exact local datastore manifests")
-    if steps.count(clock) != 1 or not steps.index(preflight) < steps.index(clock) < steps.index(command):
-        raise ValueError("archived fixture wait must follow preflight and precede serial recovery")
+    if steps[steps.index(preflight) + 1 : steps.index(command)] != [serial, "timeout-minutes: 65"]:
+        raise ValueError("serial recovery must start directly after preflight")
+    if "Wait for the archived recovery fixture clock window" in ops:
+        raise ValueError("archived fixture clock wait is forbidden")
     source = runner_source if runner_source is not None else (ROOT / "deploy/tests/run-portfolio-validation.py").read_text()
     tree = ast.parse(source)
     constants = {node.targets[0].id: node.value for node in tree.body
@@ -124,13 +125,15 @@ def recovery_policy(ops, runner_source=None):
                         '24: ("deploy-recovery-v9", 8, "0028", DAILY_VALUE_STAGES), ' \
                         '27: ("deploy-recovery-v10", 9, "0029", DIVIDEND_LAUNCH_STAGES), ' \
                         '31: ("deploy-recovery-v11", 10, "0031", BOND_STAGES), ' \
-                        '35: ("deploy-recovery-v12", 11, "0033", METAL_STAGES)}'
+                        '35: ("deploy-recovery-v12", 11, "0033", METAL_STAGES), ' \
+                        '36: ("deploy-recovery-v13", 12, "0034", STOCK_CASH_STAGES)}'
     metal_graph = ("image-transition", "retained-roundtrip", "populated0031-upgrade", "native0032-upgrade",
                    "current0033-cold", "roles", "tls-upgraded", "tls-fresh", "selected-rollback")
     if ast.literal_eval(constants["METAL_STAGES"]) != metal_graph:
         raise ValueError("missing or reordered metals recovery stage")
     for constant, value in (("DAILY_VALUE_STAGES", expected_graph),
                             ("DIVIDEND_LAUNCH_STAGES", launch_graph), ("BOND_STAGES", bond_graph),
+                            ("STOCK_CASH_STAGES", '(*METAL_STAGES[:4], "current0034-cold", *METAL_STAGES[5:])'),
                             ("SUCCESSORS", expected_profiles)):
         if ast.dump(constants[constant]) != ast.dump(ast.parse(value, mode="eval").body):
             raise ValueError("wrong current recovery graph or profile: " + constant)
@@ -156,6 +159,7 @@ def recovery_policy(ops, runner_source=None):
         'validate_metal_evidence(proof, expected, inventory["source_binding"],',
         'encrypted_snapshot_id',
         'Path("/tmp/birja-backup-test-phase35-proof/recovery.tar.gz")',
+        'Path("/tmp/birja-backup-test-stock-cash-proof/recovery.tar.gz")',
         "successor_identity=identity, phase=phase",
         "execute_stages(selected, guard, stages=stages)", "recovery-successor",
         "Path(\"/tmp/birja-phase14-proof/recovery.tar.gz\")",
@@ -177,7 +181,7 @@ def recovery_policy(ops, runner_source=None):
     stage = ops.split("- name: Stage verified recovery tooling", 1)[1].split(
         "- name: Upload verified recovery tooling", 1,
     )[0]
-    selector = "recovery_archive=/tmp/birja-backup-test-phase35-proof/recovery.tar.gz"
+    selector = "recovery_archive=/tmp/birja-backup-test-stock-cash-proof/recovery.tar.gz"
     verify = f'verification=$({sudo}{runner} --verify-successor-receipt "$GITHUB_SHA")'
     if ("if: success()" not in stage or selector not in stage or verify not in stage
             or stage.index(verify) >= stage.index("sudo -- install")):
@@ -618,17 +622,14 @@ class CI(unittest.TestCase):
     def test_same_archive_recovery_rejects_missing_or_reordered_stages(self):
         ops = jobs()["ops"]
         recovery_policy(ops)
-        clock = "      - name: Wait for the archived recovery fixture clock window\n"
         serial = "      - name: Serial real PostgreSQL recovery roles TLS and old-image rollback\n"
-        upload = "      - name: Upload verified recovery tooling\n"
-        before, wait = ops.split(clock, 1)
-        wait, after = wait.split(serial, 1)
-        after, upload_steps = after.split(upload, 1)
+        wait = "      - name: Wait for the archived recovery fixture clock window\n        run: sleep 3600\n"
+        before, after = ops.split(serial, 1)
         for mutation in (
-            before + serial + after + upload + upload_steps,
-            before + serial + after + clock + wait + upload + upload_steps,
+            before + wait + serial + after,
+            before + serial + after + wait,
         ):
-            with self.assertRaisesRegex(ValueError, "archived fixture wait"):
+            with self.assertRaisesRegex(ValueError, "directly after preflight|clock wait"):
                 recovery_policy(mutation)
         source = (ROOT / "deploy/tests/run-portfolio-validation.py").read_text()
         for old in (
@@ -653,8 +654,8 @@ class CI(unittest.TestCase):
             with self.assertRaises(ValueError):
                 recovery_policy(ops, mutation)
         for mutation in (ops.replace(' --verify-successor-receipt "$GITHUB_SHA"', ""),
-                         ops.replace("--phase 35", "--phase 31"),
-                         ops.replace("phase35-proof/recovery.tar.gz", "phase31-proof/recovery.tar.gz")):
+                         ops.replace("--phase 36", "--phase 35"),
+                         ops.replace("stock-cash-proof/recovery.tar.gz", "phase35-proof/recovery.tar.gz")):
             with self.assertRaises(ValueError):
                 recovery_policy(mutation)
         for old in ("bash deploy/tests/test-deploy-compatibility.sh", "python3 deploy/tests/test-selected-cutover-contracts.py",
@@ -905,14 +906,15 @@ class CI(unittest.TestCase):
             ],
         )
         script = textwrap.dedent(preparation.split("run: |\n", 1)[1])
-        canonical = "/tmp/birja-backup-test-phase35-proof"
+        canonical = "/tmp/birja-backup-test-stock-cash-proof"
         self.assertIn(canonical + "/recovery.tar.gz", script)
         payload = b"public recovery tooling fixture\n"
-        receipt = b'{"phase":35,"revision":"0033","synthetic":true}\n'
-        retained_receipt = b'{"phase":31,"revision":"0031","synthetic":true}\n'
+        receipt = b'{"phase":36,"revision":"0034","synthetic":true}\n'
+        retained_receipt = b'{"phase":35,"revision":"0033","synthetic":true}\n'
         historical_binding = "retained0017-refusal-image-binding.json"
         for case in ("matching", "modified", "missing", "retained-receipt", "unverified",
-                     "missing-witness", "missing-predecessor", "invalid-binding-name"):
+                     "missing-witness", "missing-current", "missing-predecessor",
+                     "missing-immediate-predecessor", "invalid-binding-name"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 source, runner, tools = root / "source", root / "runner", root / "bin"
@@ -925,7 +927,10 @@ class CI(unittest.TestCase):
                 (source / "status.json").write_bytes(retained_receipt if case == "retained-receipt" else receipt)
                 if case != "missing-witness":
                     (source / "metal-evidence.json").write_text("{}")
-                (source / "current0033-image-binding.json").write_text("{}")
+                if case != "missing-current":
+                    (source / "current0034-image-binding.json").write_text("{}")
+                if case != "missing-immediate-predecessor":
+                    (source / "portfolio0033-image-binding.json").write_text("{}")
                 (source / "portfolio0031-image-binding.json").write_text("{}")
                 (source / historical_binding).write_text("{}")
                 if case == "invalid-binding-name":
@@ -940,7 +945,7 @@ class CI(unittest.TestCase):
                 python = tools / "python3"
                 python.write_text(
                     '#!/bin/sh\n'
-                    '[ "$*" = "deploy/tests/run-portfolio-validation.py --phase 35 --suite recovery-successor'
+                    '[ "$*" = "deploy/tests/run-portfolio-validation.py --phase 36 --suite recovery-successor'
                     ' --verify-successor-receipt $GITHUB_SHA" ] && [ "$VERIFIED" = 1 ] || exit 1\n'
                     'printf "%s %s\\n" "$ARCHIVE_DIGEST" "$RECEIPT_DIGEST"\n'
                 )
@@ -966,46 +971,10 @@ class CI(unittest.TestCase):
                 else:
                     self.assertNotEqual(result.returncode, 0)
 
-    def test_ops_recovery_budget_and_actual_utc_boundaries(self):
+    def test_ops_recovery_has_bounded_runtime_without_clock_wait(self):
         ops = jobs()["ops"]
-        wait = ops.split("- name: Wait for the archived recovery fixture clock window\n", 1)[1]
-        serial = "- name: Serial real PostgreSQL recovery roles TLS and old-image rollback\n"
-        wait, recovery = wait.split(serial, 1)
+        recovery_policy(ops)
         self.assertRegex(ops, r"(?m)^    timeout-minutes: 225$")
-        self.assertRegex(wait, r"(?m)^        timeout-minutes: 126$")
-        self.assertTrue(recovery.startswith("        timeout-minutes: 65\n"))
-
-        python = wait.split("          python3 - <<'PY'\n", 1)[1].split("          PY\n", 1)[0]
-        parsed = ast.parse(textwrap.dedent(python))
-        body = [node for node in parsed.body if not isinstance(node, ast.ImportFrom)]
-        code = compile(ast.Module(body=body, type_ignores=[]), "<actual-utc-wait-step>", "exec")
-
-        for hour, minute, second, wait_seconds in (
-            (0, 0, 0, 3600),
-            (1, 0, 0, 0),
-            (22, 54, 59, 0),
-            (22, 55, 0, 125 * 60),
-        ):
-            with self.subTest(hour=hour, minute=minute, second=second):
-                started = datetime(2026, 11, 26, hour, minute, second, tzinfo=UTC)
-                clock = started
-                expected = started + timedelta(seconds=wait_seconds)
-
-                def sleep(seconds):
-                    nonlocal clock
-                    self.assertGreater(seconds, 0)
-                    self.assertLessEqual(seconds, 20)
-                    clock += timedelta(seconds=seconds)
-                    self.assertLessEqual(clock, expected)
-
-                exec(code, {
-                    "UTC": UTC,
-                    "datetime": SimpleNamespace(now=lambda tz: clock.astimezone(tz)),
-                    "timedelta": timedelta,
-                    "sleep": sleep,
-                    "print": lambda *args, **kwargs: None,
-                })
-                self.assertEqual(clock, expected)
 
     def test_ops_runs_real_serial_producers_with_verified_tool(self):
         ops = jobs().get("ops", "")
@@ -1017,7 +986,7 @@ class CI(unittest.TestCase):
         self.assertRegex(
             ops, r"(?m)^          sudo -- bash deploy/check-nginx-config\.sh$"
         )
-        self.assertIn("-- python3 deploy/tests/run-portfolio-validation.py --phase 35 --suite recovery-successor", ops)
+        self.assertIn("-- python3 deploy/tests/run-portfolio-validation.py --phase 36 --suite recovery-successor", ops)
         recovery_policy(ops)
         self.assertNotIn("sudo -- bash deploy/tests/test-db-config.sh", ops)
         for forbidden in ["sudo -E", "safe.directory=*", "git config --global"]:

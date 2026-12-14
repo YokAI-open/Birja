@@ -301,7 +301,7 @@ async def prepare_legacy14(engine, *, private=True):
     return child, root
 
 
-@pytest.mark.parametrize("target", ["0023", "0033"])
+@pytest.mark.parametrize("target", ["0023", "0034"])
 @pytest.mark.parametrize("private", [False, True], ids=["builtin-default", "private-default"])
 async def test_real_legacy14_entry_and_final_bootstrap_preserve_original_finances(
     portfolio_migration_db, private, target
@@ -309,7 +309,7 @@ async def test_real_legacy14_entry_and_final_bootstrap_preserve_original_finance
     from app.db.dev_bootstrap import _authorize_portfolios
     from app.db.portfolio_bootstrap import (
         ACL_0023_FROM_0014_SHA256,
-        ACL_0033_SHA256,
+        ACL_0034_SHA256,
         ACL_SQL,
         CATALOGUE_0023_SQL,
         DEFAULT_ACL_0020_BUILTIN_SHA256,
@@ -333,7 +333,7 @@ async def test_real_legacy14_entry_and_final_bootstrap_preserve_original_finance
             }
             print("legacy14_entry=" + json.dumps(state, sort_keys=True))
             assert await migration.require_migrator(conn) == "0014"
-        await migrate_to("head" if target == "0033" else target)
+        await migrate_to("head" if target == "0034" else target)
         async with child.connect() as conn:
             state = {
                 key: await conn.scalar(text(query))
@@ -355,7 +355,7 @@ async def test_real_legacy14_entry_and_final_bootstrap_preserve_original_finance
                 DEFAULT_ACL_0023_SHA256 if private else DEFAULT_ACL_0020_BUILTIN_SHA256
             )
             assert await migration.require_migrator(conn) == target
-        if target == "0033":
+        if target == "0034":
             # Before the final roles are applied, an empty downgrade preserves
             # the inherited legacy privileges and the original financial rows.
             await asyncio.to_thread(run_test_migration, "0032", down=True)
@@ -374,7 +374,7 @@ async def test_real_legacy14_entry_and_final_bootstrap_preserve_original_finance
                 raw = await conn.get_raw_connection()
                 await _authorize_portfolios(raw.driver_connection, target)
                 assert await require_schema(conn, consumer="metal_daily") == target
-                assert await conn.scalar(text(ACL_SQL)) == ACL_0033_SHA256
+                assert await conn.scalar(text(ACL_SQL)) == ACL_0034_SHA256
                 assert (
                     await conn.execute(
                         text("SELECT cash,starting_cash FROM accounts WHERE id=:p"), {"p": root}
@@ -799,12 +799,12 @@ async def test_child_finalization_and_failure_cleanup(outcome, capsys):
     identity = AsyncMock(
         side_effect=ValueError("identity")
         if outcome == "identity"
-        else ["0014", "0016" if outcome == "revision" else "0033"]
+        else ["0014", "0016" if outcome == "revision" else "0034"]
     )
     if outcome == "preflight":
 
         async def execute(statement):
-            if str(statement) == migration.PORTFOLIO_PREFLIGHT_SQL["0033"]:
+            if str(statement) == migration.PORTFOLIO_PREFLIGHT_SQL["0034"]:
                 raise ValueError("preflight")
 
         conn.execute.side_effect = execute
@@ -822,7 +822,7 @@ async def test_child_finalization_and_failure_cleanup(outcome, capsys):
             await migration.migrate(settings)
             assert (
                 capsys.readouterr().out
-                == "portfolio_migration_to_final=true source_revision=0014 final=0033\n"
+                == "portfolio_migration_to_final=true source_revision=0014 final=0034\n"
             )
             conn.rollback.assert_awaited_once()
             enroll.assert_awaited_once_with(conn)
@@ -842,7 +842,7 @@ async def test_child_finalization_and_failure_cleanup(outcome, capsys):
         assert statements[0] == "SELECT pg_advisory_lock(1026016017)"
         assert statements[-1] == "SELECT pg_advisory_unlock(1026016017)"
         assert conn.commit.await_count == (3 if outcome == "success" else 2)
-        assert spawn.call_args.args[-2:] == ("upgrade", "0033")
+        assert spawn.call_args.args[-2:] == ("upgrade", "0034")
         assert spawn.call_args.kwargs["cwd"] == migration.BACKEND_DIR
     assert child.kill.call_count == (outcome == "timeout")
     assert child.wait.await_count == (outcome == "timeout")

@@ -46,6 +46,7 @@ def package_current_archive(archive, *, successor=False, phase=21):
             21: producer.bundle_package_v7, 24: producer.bundle_package_v8,
             27: producer.bundle_package_v9, 31: producer.bundle_package_v10,
             35: producer.bundle_package_v11,
+            36: producer.bundle_package_v12,
         }[phase]
         package(archive, recovery=r)
     else:
@@ -65,7 +66,8 @@ def archive_profile(archive, sha):
                       ('deploy-recovery-v9', 8, '0028'),
                       ('deploy-recovery-v10', 9, '0029'),
                       ('deploy-recovery-v11', 10, '0031'),
-                      ('deploy-recovery-v12', 11, '0033')}:
+                      ('deploy-recovery-v12', 11, '0033'),
+                      ('deploy-recovery-v13', 12, '0034')}:
         raise ValueError('unsupported authenticated campaign family')
     return family[0]
 

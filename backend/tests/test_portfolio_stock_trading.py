@@ -10,6 +10,7 @@ import pytest_asyncio
 from fastapi import HTTPException
 from sqlalchemy import func, select, text, update
 
+from app.models.dividend import StockDividendPayment
 from app.models.price import Coin
 from app.models.stock import StockDataAdmission
 from app.models.stock_execution import StockFillFacts
@@ -17,10 +18,13 @@ from app.models.trade import Holding, Trade
 from app.models.user import Account
 from app.schemas.stock_trades import QuoteIn, TradeIn
 from app.services import stock_trading, trading
+from app.services.corporate_actions import apply_due_actions, persistent_action_holds
+from app.services.portfolio import get_portfolio
 from app.services.portfolios import OwnedActivePortfolio
 from app.services.trade_math import TradeRefused
 from tests.helpers import put_price
 from tests.portfolio_fixtures import close_empty_test_root
+from tests.stock_action_fixtures import seed_stock_action_review
 from tests.stock_trade_fixtures import ownership, status_case, stock_trade_case
 
 __all__ = ["ownership", "status_case", "stock_trade_case"]
@@ -120,6 +124,90 @@ async def test_preview_context_and_exact_buy_sell_are_root_scoped(stock_books, s
     assert sold.cash_after == 896 and sold.held_after == 1
     assert (await snapshot(factory, root))[1] == [(cid, Decimal(1), Decimal(102))]
     assert await snapshot(factory, sibling) == before
+
+
+@pytest.mark.parametrize("review", ["cash", "historical_cash"])
+async def test_featured_stock_can_settle_through_an_unresolved_cash_review(
+    stock_books, settings, review
+):
+    factory, cid, (root, *_), now = stock_books
+    async with factory.begin() as db:
+        event = await seed_stock_action_review(db, cid, now, review)
+        # A legacy cash hold could leave a stale timing boundary even after a
+        # fresh feed poll restored the monitor's lease.
+        await db.execute(
+            text("UPDATE stock_action_state SET next_blocking_at=:at WHERE coin_id=:coin"),
+            {"coin": cid, "at": now},
+        )
+        await db.execute(text("SET LOCAL ROLE birja_scheduler"))
+        assert await apply_due_actions(db, cid) == ()
+        assert await persistent_action_holds(db, cid) == ("conflicting",)
+
+    before = await snapshot(factory, root)
+    async with factory() as db:
+        await db.execute(text("SET LOCAL ROLE birja_app"))
+        preview = await stock_trading.quote(
+            db,
+            portfolio=root,
+            order=QuoteIn(symbol="AAPL", side="buy", quantity="2"),
+            settings=settings,
+        )
+    assert preview.cash_after == 796
+    assert await snapshot(factory, root) == before
+
+    async with factory() as db:
+        await db.execute(text("SET LOCAL ROLE birja_app"))
+        purchase, created = await stock_trading.execute(
+            db, portfolio=root, order=order(), settings=settings
+        )
+        assert created and (purchase.cash_after, purchase.held_after) == (Decimal(796), 2)
+
+    async with factory() as db:
+        await db.execute(text("SET LOCAL ROLE birja_app"))
+        portfolio = await get_portfolio(db, portfolio=root, settings=settings, now=now)
+        assert portfolio.unvalued_holding_count == 0
+        (holding,) = portfolio.holdings
+        assert (holding.mid, holding.current_value) == (Decimal(101), Decimal(202))
+        sale, created = await stock_trading.execute(
+            db,
+            portfolio=root,
+            order=order(side="sell", expected_exec_price="100"),
+            settings=settings,
+        )
+        assert created and (sale.cash_after, sale.held_after) == (Decimal(996), 0)
+
+    async with factory() as db:
+        assert (
+            await db.scalar(
+                select(StockDividendPayment.id).where(StockDividendPayment.event_id == event.id)
+            )
+            is None
+        )
+        assert await persistent_action_holds(db, cid) == ("conflicting",)
+
+
+@pytest.mark.parametrize(
+    "review", ["split", "historical_split", "unverified", "identity_review", "missing_source"]
+)
+async def test_featured_stock_review_still_refuses_unsettled_units(stock_books, settings, review):
+    factory, cid, (root, *_), now = stock_books
+    async with factory.begin() as db:
+        await seed_stock_action_review(db, cid, now, review)
+    before = await snapshot(factory, root)
+    async with factory() as db:
+        await db.execute(text("SET LOCAL ROLE birja_app"))
+        with pytest.raises(TradeRefused) as exc:
+            await stock_trading.quote(
+                db,
+                portfolio=root,
+                order=QuoteIn(symbol="AAPL", side="buy", quantity="2"),
+                settings=settings,
+            )
+        assert exc.value.code == "action_unavailable"
+    with pytest.raises(TradeRefused) as exc:
+        await execute(factory, root, settings)
+    assert exc.value.code == "action_unavailable"
+    assert await snapshot(factory, root) == before
 
 
 async def test_same_owner_sibling_same_symbol_keeps_independent_basis(stock_books, settings):

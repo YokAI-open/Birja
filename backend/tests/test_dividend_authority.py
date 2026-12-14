@@ -12,6 +12,7 @@ import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from app.db.portfolio_bootstrap import CURRENT_PORTFOLIO_REVISION
 from tests.dividend_fixtures import bind_synthetic_launch, complete_featured_dividend_fixture
 from tests.portfolio_fixtures import migrate_to, portfolio_migration_db
 from tests.test_dividend_rules import TARGET_VECTORS
@@ -233,7 +234,7 @@ async def authority_case(dividend_case, request):
         ids,
     )
     revision = await conn.scalar(text("SELECT version_num FROM public.alembic_version"))
-    if revision in {"0029", "0030", "0031", "0032", "0033"}:
+    if revision in {"0029", "0030", "0031", "0032", "0033", CURRENT_PORTFOLIO_REVISION}:
         await bind_synthetic_launch(conn, date.fromisoformat(terms["payable_date"]))
         await complete_featured_dividend_fixture(conn, ids["event_id"])
     else:

@@ -413,6 +413,32 @@ def _digest(value: object) -> str:
     ).hexdigest()
 
 
+def stock_cash_review_policy() -> Any:
+    """Use cash-only trading checks once both database finalizers support them."""
+    return func.pg_catalog.to_regprocedure("public.stock_action_is_cash_only(bigint)").is_not(None)
+
+
+def _cash_only_action(event_id: Any) -> Any:
+    revision = StockActionRevision.__table__.alias("cash_review_revision")
+    history = select(revision.c.id).where(revision.c.event_id == event_id)
+    terms = {
+        "event_type": "cash_dividend",
+        "identity_verified": True,
+        "identity_changed": False,
+        "same_boundary_split": False,
+    }
+    return and_(
+        stock_cash_review_policy(),
+        history.exists(),
+        ~history.where(
+            or_(
+                revision.c.reason.not_in(("none", "conflicting")),
+                ~revision.c.normalized_terms.contains(terms),
+            )
+        ).exists(),
+    )
+
+
 def _terms(action: NormalizedAction) -> dict[str, Any]:
     return {
         key: value.isoformat()
@@ -905,9 +931,12 @@ async def persist_action_batch(
             event.current_revision_id = revision.id
             state.epoch += 1
             if kind not in ("supported_dividend", "supported_forward_split"):
-                await _hold(db, state, now)
+                if not await db.scalar(select(_cash_only_action(event.id))):
+                    await _hold(db, state, now)
             elif action.economic_at is not None and (
-                catalog is None or kind == "supported_forward_split"
+                kind == "supported_forward_split"
+                or catalog is None
+                and not await db.scalar(select(stock_cash_review_policy()))
             ):
                 state.next_blocking_at = (
                     min(state.next_blocking_at, action.economic_at)
@@ -1009,7 +1038,7 @@ async def apply_due_actions(
     ):
         await _hold(db, state, checked)
         return ()
-    if await persistent_action_holds(db, coin_id):
+    if await persistent_action_holds(db, coin_id, units_only=True):
         await _hold(db, state, checked)
         return ()
     revisions = list(
@@ -1139,7 +1168,9 @@ async def apply_due_actions(
         state.sequence = rows[-1].sequence if rows else 0
         result.append(application.id)
         changed_effects = True
-    if catalog is not None and state.health == "current":
+    if state.health == "current" and (
+        catalog is not None or await db.scalar(select(stock_cash_review_policy()))
+    ):
         state.next_blocking_at = await db.scalar(
             select(func.min(StockActionRevision.verified_cutoff))
             .join(StockActionEvent, StockActionEvent.current_revision_id == StockActionRevision.id)
@@ -1222,7 +1253,7 @@ def resolved_action_event(event: Any) -> Any:
     )
 
 
-def action_hold_queries(coin_id: Any) -> tuple[Any, Any]:
+def action_hold_queries(coin_id: Any, *, units_only: bool = False) -> tuple[Any, Any]:
     """Return unresolved revision reasons and material uncertainty SQL queries."""
     event = StockActionEvent.__table__
     revision = StockActionRevision.__table__
@@ -1237,6 +1268,8 @@ def action_hold_queries(coin_id: Any) -> tuple[Any, Any]:
             unresolved,
         )
     )
+    if units_only:
+        held = held.where(~_cash_only_action(event.c.id))
     missing = (
         select(observation.c.id)
         .join(event, event.c.id == observation.c.event_id)
@@ -1249,9 +1282,11 @@ def action_hold_queries(coin_id: Any) -> tuple[Any, Any]:
     return held, missing
 
 
-async def persistent_action_holds(db: AsyncSession, coin_id: int) -> tuple[str, ...]:
+async def persistent_action_holds(
+    db: AsyncSession, coin_id: int, *, units_only: bool = False
+) -> tuple[str, ...]:
     """Reasons survive healthy polls; exact reviewed history alone clears them."""
-    held_query, missing_query = action_hold_queries(coin_id)
+    held_query, missing_query = action_hold_queries(coin_id, units_only=units_only)
     held = list((await db.execute(held_query.distinct())).scalars())
     if (await db.execute(missing_query.limit(1))).scalar_one_or_none() is not None:
         held.append("source_gap")
