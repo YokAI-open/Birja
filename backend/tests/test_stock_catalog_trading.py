@@ -1,4 +1,4 @@
-"""Catalog orders against the disposable 0026 ledger as the restricted app."""
+"""Catalog orders against the current disposable ledger as the restricted app."""
 
 import asyncio
 from contextlib import asynccontextmanager
@@ -9,16 +9,20 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.dividend import StockDividendPayment
 from app.models.stock import StockDataAdmission, StockSession
+from app.models.trade import Trade
 from app.schemas.stock_catalog_quotes import CatalogConfirmIn, CatalogOrderIn
 from app.schemas.stock_trades import TradeIn
 from app.services import stock_catalog_trading, stock_sessions, stock_trading, trading
+from app.services.corporate_actions import persistent_action_holds
 from app.services.portfolios import OwnedActivePortfolio
 from app.services.trade_math import TradeRefused
-from tests.test_migrations import install_current_test_grants
+from tests.stock_action_fixtures import seed_stock_action_review
+from tests.test_migrations import install_current_test_grants, run_test_migration
 from tests.test_stock_catalog_promotion import FIRST_ASSET, _listing, _promote, _reviewed_grant
 from tests.test_stock_catalog_promotion import finance_0025 as finance_0025
 from tests.test_stock_catalog_promotion import finance_0026 as finance_0026
@@ -29,6 +33,7 @@ from tests.test_stock_sessions import evidence
 
 @pytest_asyncio.fixture
 async def catalog_market(execution_market, finance_0026, settings, monkeypatch):
+    await asyncio.to_thread(run_test_migration, "head")
     market = execution_market
     today = market["session"]
     day = timedelta(days=1)
@@ -196,6 +201,67 @@ async def test_catalog_buy_sell_and_exact_original_replay(engine, catalog_market
                 ),
             )
     assert legacy.value.code == "idempotency_conflict"
+
+
+@pytest.mark.parametrize("review", ["cash", "historical_cash"])
+async def test_catalog_stock_can_settle_through_an_unresolved_cash_review(
+    engine, catalog_market, finance_0026, review
+):
+    market = catalog_market
+    async with finance_0026.begin() as db:
+        event = await seed_stock_action_review(db, market["c"], market["now"], review)
+        assert await persistent_action_holds(db, market["c"]) == ("conflicting",)
+
+    async with _app(engine) as db:
+        preview = await stock_catalog_trading.quote(
+            db,
+            portfolio=_portfolio(market),
+            catalog_id=market["catalog"],
+            order=_preview_input(market),
+            settings=market["settings"],
+        )
+        assert preview.exec_price == Decimal("10.005")
+    purchase, created = await _confirm(engine, market, _confirmation(market))
+    assert created and (purchase.cash_after, purchase.held_after) == (Decimal("1224.56"), 1)
+    sale, created = await _confirm(
+        engine, market, _confirmation(market, side="sell", expected_exec_price="9.995")
+    )
+    assert created and (sale.cash_after, sale.held_after) == (Decimal("1234.56"), 0)
+    async with finance_0026() as db:
+        assert (
+            await db.scalar(
+                select(StockDividendPayment.id).where(StockDividendPayment.event_id == event.id)
+            )
+            is None
+        )
+        assert await persistent_action_holds(db, market["c"]) == ("conflicting",)
+
+
+@pytest.mark.parametrize(
+    "review", ["split", "historical_split", "unverified", "identity_review", "missing_source"]
+)
+async def test_catalog_stock_review_still_refuses_unsettled_units(
+    engine, catalog_market, finance_0026, review
+):
+    market = catalog_market
+    async with finance_0026.begin() as db:
+        await seed_stock_action_review(db, market["c"], market["now"], review)
+
+    async with _app(engine) as db:
+        with pytest.raises(TradeRefused) as exc:
+            await stock_catalog_trading.quote(
+                db,
+                portfolio=_portfolio(market),
+                catalog_id=market["catalog"],
+                order=_preview_input(market),
+                settings=market["settings"],
+            )
+        assert exc.value.code == "action_unavailable"
+    with pytest.raises(TradeRefused) as exc:
+        await _confirm(engine, market, _confirmation(market))
+    assert exc.value.code == "action_unavailable"
+    async with finance_0026() as db:
+        assert await db.scalar(select(Trade.id).where(Trade.coin_id == market["c"])) is None
 
 
 async def test_catalog_reprice_then_reconfirm_and_refuse_expired_quote(

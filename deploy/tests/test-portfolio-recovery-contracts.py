@@ -607,6 +607,11 @@ class PortfolioRecoveryContracts(unittest.TestCase):
             archive.extractall(cls.retained_0031_stock_timing, filter='data')
         producer.require_closure_source(cls.retained_0031_stock_timing, revision='0031',
                                         allow_successor=False)
+        directory = tempfile.TemporaryDirectory(prefix='birja-retained-0033-')
+        cls.addClassCleanup(directory.cleanup)
+        cls.retained_0033 = Path(directory.name)
+        with tarfile.open(fileobj=io.BytesIO(sources.source_archive('portfolio0033'))) as archive:
+            archive.extractall(cls.retained_0033, filter='data')
 
     def test_ops_archive_family_is_authenticated_and_finite(self):
         spec=importlib.util.spec_from_file_location('ops_contracts',ROOT/'deploy/tests/ops-fixtures.py')
@@ -762,7 +767,8 @@ class PortfolioRecoveryContracts(unittest.TestCase):
             ('0029', self.retained_0029, current, current.DIVIDEND_LAUNCH_SOURCE_SHA256),
             ('0031', self.retained_0031_stock_timing, current,
              current.BOND_STOCK_ACTION_TIMING_SOURCE_SHA256),
-            ('0033', ROOT, current, current.METAL_SOURCE_SHA256),
+            ('0033', self.retained_0033, current, current.METAL_SOURCE_SHA256),
+            ('0034', ROOT, current, current.CASH_REVIEW_SOURCE_SHA256),
         )
         for revision, source, producer, pins in profiles:
             with tempfile.TemporaryDirectory(prefix='birja-closure-source-') as tmp:
@@ -783,6 +789,23 @@ class PortfolioRecoveryContracts(unittest.TestCase):
                          self.assertRaises(ValueError):
                         producer.closure_bootstrap(revision)
                     path.write_bytes(original)
+
+    def test_cash_review_recovery_extends_source_and_keeps_metal_data_projection(self):
+        producer, consumer = load('backup-snapshot'), load('verify-restore')
+        payload = producer.cash_review_payload_inventory(ROOT)
+        self.assertEqual((payload['version'], payload['revision']), (12, '0034'))
+        self.assertEqual(consumer.portfolio_payload_files({'portfolio_payload': payload}),
+                         producer.PORTFOLIO_PAYLOAD_V12)
+        self.assertEqual(consumer.STAGED_PROFILES[consumer.CASH_REVIEW_RECOVERY_PROFILE],
+                         (12, '0034', consumer.METAL_RECOVERY_PROFILE, 11, '0033'))
+        self.assertEqual(producer.contract_columns('0034'), producer.contract_columns('0033'))
+        self.assertEqual(producer.identity_tables('0034'), producer.identity_tables('0033'))
+        self.assertEqual(producer.closure_manifest_sql('0034'), producer.closure_manifest_sql('0033'))
+        retained = load('tests/portfolio-sources')
+        self.assertEqual(consumer.retained_closure_sources(12), {
+            **consumer.retained_closure_sources(11),
+            'sources/portfolio0033.tar': hashlib.sha256(retained.source_archive('portfolio0033')).hexdigest(),
+        })
 
     def test_bond_recovery_stage_and_locked_activation(self):
         producer = load('backup-snapshot')

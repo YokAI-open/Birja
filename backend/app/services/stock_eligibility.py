@@ -188,7 +188,7 @@ def session_rows(rows: list[dict[str, Any]]) -> list[RegularSession]:
 def action_rows() -> Any:
     """Twenty fixed-size authority facts; no event/audit payload crosses to Python."""
     state = StockActionState.__table__
-    held, missing = action_hold_queries(Coin.id)
+    held, missing = action_hold_queries(Coin.id, units_only=True)
     held = held.correlate(Coin)
     missing = missing.correlate(Coin)
     safe_reason = case(

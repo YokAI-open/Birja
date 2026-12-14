@@ -361,7 +361,7 @@ def main():
         ):
             raise RuntimeError("Unexpected collection outcome from the active scheduler service")
         readiness = cycle["after"]
-        if (readiness["schema_revision"] != "0033" or not readiness["ready"]
+        if (readiness["schema_revision"] != "0034" or not readiness["ready"]
                 or not readiness["collection_enabled"] or readiness["refusals"]
                 or not readiness["collection"]["can_advance"]
                 or [market["symbol"] for market in readiness["markets"]] != ["XAU", "XAG", "XPT"]
@@ -494,7 +494,7 @@ def main():
                 'bond-publish',
             ])
             published = json.loads(publication.stdout)
-            if (published["revision"], published["publisher"]) != ("0033", "birja_migrator"):
+            if (published["revision"], published["publisher"]) != ("0034", "birja_migrator"):
                 raise RuntimeError("Unexpected bond candidate publication role or schema")
             run("enroll-bond-scheduler", dc + [
                 "exec", "-T", "backend", "python", "/e2e/stock-trade-fixture.py", "bond-scheduler-enroll",
@@ -503,7 +503,7 @@ def main():
             metal_prepared = json.loads(run("metal-prepare", dc + [
                 "exec", "-T", "backend", "python", "/e2e/stock-trade-fixture.py", "metal-prepare",
             ]).stdout)
-            if metal_prepared != {"revision": "0033", "publisher": "birja_migrator",
+            if metal_prepared != {"revision": "0034", "publisher": "birja_migrator",
                                   "app": "birja_app", "scheduler": "birja_scheduler"}:
                 raise RuntimeError("Unexpected isolated metal authority")
         if compiled:
@@ -521,7 +521,7 @@ def main():
                 raise RuntimeError("Expected exact backend image SHA-256")
             if args.verify_bond_bootstrap:
                 run("bond-dev-bootstrap", [
-                    sys.executable, str(ROOT / "deploy/tests/test-dev-bootstrap.py"), "--revision", "0033", "--image", runtime,
+                    sys.executable, str(ROOT / "deploy/tests/test-dev-bootstrap.py"), "--revision", "0034", "--image", runtime,
                 ], timeout=900)
         if metal_fixture:
             metal_initial = scheduler_cycle("first", "initial")

@@ -1,5 +1,6 @@
 """Owned catalog valuation against real schema and restricted test roles."""
 
+import asyncio
 from dataclasses import asdict, replace
 from datetime import timedelta
 from decimal import Decimal
@@ -28,7 +29,8 @@ from app.services.portfolios import OwnedActivePortfolio
 from app.services.stock_catalog_promotion import CATALOG_ACTION_FIELDS
 from app.services.stock_eligibility import execution_snapshot_query
 from app.services.stock_sessions import SessionDecision
-from tests.test_migrations import install_current_test_grants
+from tests.stock_action_fixtures import seed_stock_action_review
+from tests.test_migrations import install_current_test_grants, run_test_migration
 from tests.test_stock_catalog_promotion import FIRST_ASSET, _listing, _promote, _reviewed_grant
 from tests.test_stock_catalog_publish import _manifest, _publish
 from tests.test_stock_catalog_quote_scheduler import _financial_request_and_tick
@@ -39,7 +41,9 @@ from tests.test_stock_catalog_trading import _app
 
 
 @pytest_asyncio.fixture
-async def catalog_book(financial_market, settings):
+async def catalog_book(financial_market, settings, request):
+    if getattr(request, "param", False):
+        await asyncio.to_thread(run_test_migration, "head")
     market = financial_market
     first, foreign = market.instruments
     origin = market.now - timedelta(minutes=10)
@@ -176,6 +180,28 @@ async def test_catalog_closed_mark_and_incomplete_scope_use_same_two_owned_reads
     assert holding.cost_basis == Decimal("198.50") and holding.quantity == Decimal(2)
     assert holding.stock_mark and holding.stock_mark.valuation_reason == "permission_unavailable"
     assert all(row.allocation_percent is None for row in incomplete.holdings)
+
+
+@pytest.mark.parametrize(
+    ("review", "expected_mid"), [("historical_cash", Decimal(102)), ("historical_split", None)]
+)
+@pytest.mark.parametrize("catalog_book", [True], indirect=True)
+async def test_catalog_valuation_depends_on_unit_safety_during_review(
+    engine, catalog_book, review, expected_mid
+):
+    market, settings = catalog_book
+    async with market.factory.begin() as db:
+        await seed_stock_action_review(db, market.instruments[0].coin_id, market.now, review)
+
+    portfolio = OwnedActivePortfolio(market.world.first, market.world.owner)
+    async with _app(engine) as db:
+        detail = await get_portfolio(
+            db, portfolio=portfolio, settings=settings, now=market.now + timedelta(minutes=4)
+        )
+    stock = next(row for row in detail.holdings if row.catalog_id)
+    assert stock.mid == expected_mid
+    if expected_mid is None:
+        assert stock.stock_mark.valuation_reason == "action_unavailable"
 
 
 async def test_catalog_halt_keeps_authorized_dated_price_until_report_lease(engine, catalog_book):

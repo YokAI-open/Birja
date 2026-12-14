@@ -10,6 +10,7 @@ import pytest_asyncio
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import DBAPIError
 
+from app.db.portfolio_bootstrap import CURRENT_PORTFOLIO_REVISION
 from app.models.corporate_action import StockOwnershipMovement, StockSplitApplication
 from app.models.price import Coin
 from app.models.stock import StockDataAdmission
@@ -62,7 +63,7 @@ async def stock_authority_case(strategy_books, engine):
         tx = await conn.begin()
         assert (
             await conn.execute(text("SELECT version_num FROM alembic_version"))
-        ).scalar_one() == "0033"
+        ).scalar_one() == CURRENT_PORTFOLIO_REVISION
         await conn.execute(
             text(
                 "SELECT pg_advisory_xact_lock(hashtextextended("

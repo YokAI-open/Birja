@@ -22,6 +22,7 @@ from app.db.portfolio_bootstrap import (
     ACL_0031_SHA256,
     ACL_0032_SHA256,
     ACL_0033_SHA256,
+    ACL_0034_SHA256,
     ACL_SQL,
     BOND_FUNCTIONS,
     BOND_PAYMENT_FUNCTIONS,
@@ -41,6 +42,7 @@ from app.db.portfolio_bootstrap import (
     GRANTS_0031_SQL,
     GRANTS_0032_SQL,
     GRANTS_0033_SQL,
+    GRANTS_0034_SQL,
     METAL_DAILY_FUNCTIONS,
     METAL_DAILY_TABLES,
     METAL_FUNCTIONS,
@@ -139,6 +141,9 @@ FUNCTION_SIGNATURES = frozenset(
 
 def migration_objects(revision: str | None) -> tuple[frozenset[str], frozenset[str]]:
     """Finite migration-only inventories, distinct from runtime admission."""
+    if revision == "0034":
+        tables, routines = migration_objects("0033")
+        return tables, routines | {"stock_action_is_cash_only(bigint)"}
     if revision is not None and revision not in {f"{n:04}" for n in range(7, 34)}:
         raise ValueError("Unsupported migration revision inventory")
     if revision not in {"0021", "0022", *PORTFOLIO_PREFLIGHT_SQL}:
@@ -248,6 +253,7 @@ async def _authorize_portfolios(conn: asyncpg.Connection, revision: str) -> None
         "0031": (GRANTS_0031_SQL, ACL_SQL, ACL_0031_SHA256),
         "0032": (GRANTS_0032_SQL, ACL_SQL, ACL_0032_SHA256),
         "0033": (GRANTS_0033_SQL, ACL_SQL, ACL_0033_SHA256),
+        "0034": (GRANTS_0034_SQL, ACL_SQL, ACL_0034_SHA256),
     }.get(revision, (GRANTS_0023_SQL, ACL_SQL, ACL_0023_SHA256))
     await conn.execute(PORTFOLIO_PREFLIGHT_SQL[revision])
     await conn.execute(grants_sql)
@@ -262,7 +268,7 @@ async def _migrate_dev(conn: asyncpg.Connection, database_url: str) -> None:
     revision = None
     if await conn.fetchval("SELECT to_regclass('public.alembic_version') IS NOT NULL"):
         rows = await conn.fetch("SELECT version_num FROM public.alembic_version")
-        if len(rows) != 1 or rows[0][0] not in {f"{n:04}" for n in range(7, 34)}:
+        if len(rows) != 1 or rows[0][0] not in {f"{n:04}" for n in range(7, 35)}:
             raise ValueError("Unsupported dev migration revision; refusing")
         revision = rows[0][0]
     await conn.execute("SELECT pg_advisory_lock(1026016001)")

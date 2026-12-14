@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.config import SchedulerSettings
+from app.db.portfolio_bootstrap import CURRENT_PORTFOLIO_REVISION
 from app.tasks import metal_readiness
 from app.tasks.metal_readiness import ReadinessRefused, collect_initial, collect_once, read_status
 from app.tasks.metal_scheduler import CollectorClaim, InitialCollection, run_metal_cycle
@@ -33,7 +34,7 @@ async def test_readiness_uses_original_admitted_marks_through_publication_grace(
     report = await read_status(metal_db.scheduler, collection_enabled=True, clock=clock)
 
     assert report.ready
-    assert report.schema_revision == "0033"
+    assert report.schema_revision == CURRENT_PORTFOLIO_REVISION
     assert report.checked_at == clock.now
     assert report.trade_valid_until == datetime(2026, 12, 11, 4, tzinfo=UTC)
     assert report.review is not None

@@ -184,7 +184,8 @@ def verify_recovery(path, *, version):
     protected(path, directory=True, private=True)
     inventory = read_record(path / "INVENTORY.json")
     payload = inventory["portfolio_payload"]
-    require(payload["version"] == version and payload["revision"] == {9: "0029", 10: "0031"}[version])
+    versions = {9: "0029", 10: "0031", 11: "0033", 12: "0034"}
+    require(payload["version"] == version and payload["revision"] == versions[version])
     require(inventory["recovery_profile"] == f"deploy-recovery-v{version + 1}")
     checksums = {}
     for line in protected(path / "SHA256SUMS", private=True).read_text().splitlines():

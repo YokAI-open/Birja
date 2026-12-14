@@ -13,6 +13,7 @@ import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.db.portfolio_bootstrap import CURRENT_PORTFOLIO_REVISION
 from app.models.corporate_action import StockActionState
 from app.services.stock_eligibility import load_execution_evidence
 from app.services.stock_trading import _encoded
@@ -118,7 +119,7 @@ async def ledger(api, root):
 
 @pytest_asyncio.fixture
 async def current_stock_authority_case(strategy_books, engine):
-    """Retained accounting assertions on the current schema (0033)."""
+    """Retained accounting assertions on the current schema."""
     api, roots, cid, now = strategy_books
     closed = (await post(api, "Retained closed")).json()["id"]
     foreign = (await post(api, "Foreign", client=api.other)).json()["id"]
@@ -132,7 +133,7 @@ async def current_stock_authority_case(strategy_books, engine):
         tx = await conn.begin()
         assert (
             await conn.execute(text("SELECT version_num FROM alembic_version"))
-        ).scalar_one() == "0033"
+        ).scalar_one() == CURRENT_PORTFOLIO_REVISION
         await conn.execute(
             text(
                 "SELECT pg_advisory_xact_lock(hashtextextended("

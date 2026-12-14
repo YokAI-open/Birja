@@ -11,6 +11,7 @@ import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.db.portfolio_bootstrap import CURRENT_PORTFOLIO_REVISION
 from app.services import corporate_actions as actions
 from app.services import dividends, trading
 from app.services.portfolios import OwnedActivePortfolio
@@ -31,7 +32,7 @@ __all__ = ["authority", "management_api", "strategy_books", "strategy_events"]
 
 @pytest_asyncio.fixture
 async def dividend_books(strategy_events):
-    """Payment checks on financial roots created through the public path on 0033."""
+    """Payment checks on financial roots created through the current public path."""
     api, roots, cid, now, action, admission, event, engine = strategy_events
     response = await post(api, "Foreign dividend", client=api.other)
     assert response.status_code == 201, response.text
@@ -40,7 +41,7 @@ async def dividend_books(strategy_events):
     async with factory.begin() as db:
         assert (
             await db.execute(text("SELECT version_num FROM alembic_version"))
-        ).scalar_one() == "0033"
+        ).scalar_one() == CURRENT_PORTFOLIO_REVISION
         await db.execute(
             text(
                 "SELECT pg_advisory_xact_lock(hashtextextended("

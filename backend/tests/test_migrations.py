@@ -25,7 +25,7 @@ from app.db.base import Base
 from tests.helpers import unique_email
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
-EXPECTED_HEAD = "0033"
+EXPECTED_HEAD = "0034"
 
 # Fixed application inventory: never REASSIGN OWNED or transfer arbitrary objects.
 MIGRATION_TABLES = frozenset(
@@ -135,10 +135,14 @@ _SUCCESSOR_REVISIONS = {
     "0031",
     "0032",
     "0033",
+    "0034",
 }
 
 
 def migration_inventory(revision: str | None) -> tuple[frozenset[str], frozenset[str]]:
+    if revision == "0034":
+        tables, routines = migration_inventory("0033")
+        return tables, routines | {"stock_action_is_cash_only(bigint)"}
     if revision in _SUCCESSOR_REVISIONS:
         # The qualified0020 catalogue already dropped these historical helpers;
         # its old permissive union cannot serve as an exact successor profile.
@@ -453,7 +457,7 @@ async def install_current_test_grants() -> None:
             for role in ("birja_app", "birja_scheduler"):
                 password = secrets.token_hex(32)
                 await conn.execute(text(f"ALTER ROLE {role} LOGIN PASSWORD '{password}'"))  # noqa: S608
-        if revision in {"0032", "0033"}:
+        if revision in {"0032", "0033", "0034"}:
             migrator = create_async_engine(migrator_dsn)
             try:
                 async with migrator.begin() as conn:
@@ -475,6 +479,7 @@ async def install_runtime_grants_for_revision(conn, revision: str) -> None:
         GRANTS_0031_SQL,
         GRANTS_0032_SQL,
         GRANTS_0033_SQL,
+        GRANTS_0034_SQL,
         PORTFOLIO_PREFLIGHT_SQL,
     )
 
@@ -490,6 +495,7 @@ async def install_runtime_grants_for_revision(conn, revision: str) -> None:
         "0031": GRANTS_0031_SQL,
         "0032": GRANTS_0032_SQL,
         "0033": GRANTS_0033_SQL,
+        "0034": GRANTS_0034_SQL,
     }[revision]
     await conn.execute(text(PORTFOLIO_PREFLIGHT_SQL[revision]))
     # The grant contract includes a dollar-quoted block.
@@ -605,13 +611,13 @@ async def test_catalog_upgrade_preserves_0024_and_guards_retained_evidence(
 
 
 async def test_current_fixture_installs_exact_restricted_authority(engine, migrated) -> None:
-    from app.db.portfolio_bootstrap import ACL_0033_SHA256, ACL_SQL
+    from app.db.portfolio_bootstrap import ACL_0034_SHA256, ACL_SQL
     from app.db.schema_contract import require_schema
 
     async with engine.connect() as conn:
         assert await require_schema(conn) == EXPECTED_HEAD
         assert await require_schema(conn, consumer="metal_daily") == EXPECTED_HEAD
-        assert (await conn.execute(text(ACL_SQL))).scalar_one() == ACL_0033_SHA256
+        assert (await conn.execute(text(ACL_SQL))).scalar_one() == ACL_0034_SHA256
         assert await conn.scalar(
             text("""
             SELECT has_table_privilege('birja_app','portfolio_daily_metal_values','SELECT')

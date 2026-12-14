@@ -81,12 +81,14 @@ def require(value):
         raise ValueError("guard")
 
 
-SUPPORTED_REVISIONS = ("0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0017", "0020", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0031", "0033")
-CLOSURE_REVISIONS = ('0023', '0024', '0025', '0026', '0027', '0028', '0029', '0031', '0033')
-CATALOG_REVISIONS = ('0025', '0026', '0027', '0028', '0029', '0031', '0033')
-CATALOG_FINANCE_REVISIONS = ('0026', '0027', '0028', '0029', '0031', '0033')
-DAILY_REVISIONS = ('0028', '0029', '0031', '0033')
-LAUNCH_REVISIONS = ('0029', '0031', '0033')
+METAL_REVISIONS = ('0033', '0034')
+BOND_REVISIONS = ('0031', *METAL_REVISIONS)
+LAUNCH_REVISIONS = ('0029', *BOND_REVISIONS)
+DAILY_REVISIONS = ('0028', *LAUNCH_REVISIONS)
+CATALOG_FINANCE_REVISIONS = ('0026', '0027', *DAILY_REVISIONS)
+CATALOG_REVISIONS = ('0025', *CATALOG_FINANCE_REVISIONS)
+CLOSURE_REVISIONS = ('0023', '0024', *CATALOG_REVISIONS)
+SUPPORTED_REVISIONS = ("0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0017", "0020", *CLOSURE_REVISIONS)
 LAUNCH_COLUMNS = {'stock_dividend_launch_policy': 'singleton launch_date bound_at'}
 BOND_COLUMNS = {
     'bond_issues': 'id issue_key coin_id category issuer display_identifier active_input_version_id',
@@ -295,6 +297,14 @@ PORTFOLIO_PAYLOAD_V11 = PORTFOLIO_PAYLOAD_V10 + [
     'deploy/deploy.sh',
     'deploy/metal-release-stage.py',
 ]
+PORTFOLIO_PAYLOAD_V12 = PORTFOLIO_PAYLOAD_V11 + [
+    'backend/alembic/versions/0034_stock_cash_review.py',
+    'backend/app/services/stock_catalog_trading.py',
+    'backend/app/services/stock_eligibility.py',
+    'backend/app/services/stock_quotes.py',
+    'backend/app/services/stock_valuation.py',
+    'backend/app/tasks/stock_actions.py',
+]
 
 
 def portfolio_payload_inventory(root):
@@ -404,6 +414,17 @@ def metal_payload_inventory(root):
         require(path.is_file() and not path.is_symlink() and path.resolve() == path)
         hashes[name] = file_sha(path)
     return {'version': 11, 'revision': '0033', 'sha256': hashes}
+
+
+def cash_review_payload_inventory(root):
+    root = Path(root).resolve(strict=True)
+    require_closure_source(root, revision='0034', allow_successor=False)
+    hashes = {}
+    for name in PORTFOLIO_PAYLOAD_V12:
+        path = root / name
+        require(path.is_file() and not path.is_symlink() and path.resolve() == path)
+        hashes[name] = file_sha(path)
+    return {'version': 12, 'revision': '0034', 'sha256': hashes}
 
 
 def verify_halt_inventory(root, inventory):
@@ -718,7 +739,7 @@ def identity_tables(revision):
     if revision in ('0015', '0016', '0018', '0019', '0021', '0022'):
         raise ValueError('migration_only')
     require(revision in SUPPORTED_REVISIONS)
-    if revision == '0033':
+    if revision in METAL_REVISIONS:
         return sorted([*identity_tables('0031'), 'metal_observations'])
     if revision == '0031':
         return sorted([*identity_tables('0029'), *BOND_IDENTITY_TABLES])
@@ -775,9 +796,9 @@ def contract_columns(revision):
             columns.update({table: set(value.split()) for table, value in DAILY_COLUMNS.items()})
         if revision in LAUNCH_REVISIONS:
             columns.update({table: set(value.split()) for table, value in LAUNCH_COLUMNS.items()})
-        if revision in ('0031', '0033'):
+        if revision in BOND_REVISIONS:
             columns.update({table: set(value.split()) for table, value in BOND_COLUMNS.items()})
-        if revision == '0033':
+        if revision in METAL_REVISIONS:
             columns.update({table: set(value.split()) for table, value in METAL_COLUMNS.items()})
         return columns
     if revision == '0025':
@@ -937,7 +958,7 @@ def validate_manifest(manifest, *, quarantined=False):
         require(set(row) == {"count", "sha256"})
         require(type(row["count"]) is int and row["count"] >= 0)
         require(isinstance(row["sha256"], str) and ID.fullmatch(row["sha256"]))
-        if manifest['revision'] in ('0031', '0033'):
+        if manifest['revision'] in BOND_REVISIONS:
             require((row['count'] == 0) == (row['sha256'] == hashlib.sha256(b'').hexdigest()))
     actual = {}
     for table, column, identity, data_type in manifest["schema"]["identities"]:
@@ -1508,6 +1529,24 @@ METAL_SOURCE_SHA256 = {
     'deploy/db/bootstrap-roles.sql': '98452eae59a0a8347b76cd1c7b4e5ed2d7171d7517c1f7ef8f1d33030b0000ed',
 }
 
+CASH_REVIEW_SOURCE_SHA256 = {
+    **METAL_SOURCE_SHA256,
+    'backend/alembic/versions/0034_stock_cash_review.py': 'f3d3d099e8d5125284dbbf14cf671fbf6520fa171a22acee56512e733674a5f2',
+    'backend/app/db/dev_bootstrap.py': '3e9bff2a10086f2423f958f1a222f2894ebd3751b48deef68a6e5d6f61a54685',
+    'backend/app/db/metal_bootstrap.py': '3f34cbc343d9851fb164aeb60f25126841dfc04c3adc99736b1c50f70422246b',
+    'backend/app/db/portfolio_bootstrap.py': '42deb0b9972dae36819037a698cff8e09dde22d94a7f1e264644d0d7e80bc2b1',
+    'backend/app/db/portfolio_migrate.py': 'c7b7951bc73c51aa0304cfc643cbb5d86fdb4ce594709c7295f47964e0f3387a',
+    'backend/app/db/schema_contract.py': 'b76a33fe60cb7f89e2d98f7df2da65e2268120b37ebc05c5a9860b8d5c55fa16',
+    'backend/app/services/corporate_actions.py': '7cf9414c4a4e88c9aa6f2ff48ce397720aaefdbace07fb1eefb2b549fed7ed65',
+    'backend/app/services/stock_catalog_trading.py': '5c534cf9f8d4e52139b2d6c3526ffc549440b6cb1e0d5917366411890faac84e',
+    'backend/app/services/stock_eligibility.py': 'f8c4c8e646b22962c129df214c25ad36cb0747e2a58fb17a0dda4433b778ff38',
+    'backend/app/services/stock_quotes.py': '0fe55ec1e14fa2c4cb8fc2b02e3e4b1b4ed8195d58fb5c03b21a674e4cde8068',
+    'backend/app/services/stock_valuation.py': '8b45c756588cead2da77de6db626f946decec1105f97cf8eef285d63bfdda4dd',
+    'backend/app/tasks/stock_actions.py': 'ec59a4984b96936121b8c1afb8bdfba8b96516315080395a2a0eb93c5d618aa6',
+    'backend/app/tasks/stock_dividend_activation.py': '8abc90a295249f5f098718afc3639cb7166a26cf0715172f70eab7f0161e1959',
+    'deploy/db/bootstrap-roles.sql': '34f3f4f8ab3d8f639133cee4a1ea3a105c176940d9eb6c55c5ea770930bbf17a',
+}
+
 # Measured on the populated 0031 source and its independent no-ACL clone.
 BOND_SCHEMA_SHA256 = '60e5f4634be2730110d5768967955fe60acc9425962fb559b5b39ab73a491196'
 BOND_AUTHORITY_SHA256 = '53b81eceb6338dffc226a1271b8fd50d839f4e5cf12d986cbeed91870e3bb7c6'
@@ -1517,6 +1556,9 @@ BOND_QUARANTINE_AUTHORITY_SHA256 = 'e8b99b5545535a98765473b106e987724ab33c46a174
 METAL_SCHEMA_SHA256 = '75c7dbb042731b980e60df057f3e45f7e8f6547fce09eb4c1bc02327187030b5'
 METAL_AUTHORITY_SHA256 = '40f7387b1c9334e048ad629c2a7921b4381f514d52883f026c125164ae6b9800'
 METAL_QUARANTINE_AUTHORITY_SHA256 = 'e91fcac9477e43155a4cf3c483ef6a8564dd3efed7b2e54b3b515e88b689c0fc'
+
+CASH_REVIEW_AUTHORITY_SHA256 = 'b0588eb9c967c029af10e771911d20632367764c6af3119b22de79dec17b5431'
+CASH_REVIEW_QUARANTINE_AUTHORITY_SHA256 = '09962f00cde609f370fea86598afb1e5cf5b4e89be9f1cd820777661d63c48cb'
 
 CLOSURE_CATALOGUE_SHA256 = '59aeeee9428fac73f96143cc8afdd77e3b6a8f81b30ed37b752666579d69a66e'
 CLOSURE_SCHEMA_SHA256 = '64dc79e1add352d2cb53486ff2f1cce86d40e9540ad25a980c6dc07003da7d4e'
@@ -1531,7 +1573,8 @@ def require_closure_source(root=None, *, revision='0023', allow_successor=True):
     require(revision in CLOSURE_REVISIONS)
     profiles = ((CLOSURE_SOURCE_SHA256,), (REPORTED_HALT_SOURCE_SHA256,), (CATALOG_SOURCE_SHA256,),
                 (CATALOG_FINANCE_SOURCE_SHA256,), (CATALOG_NYSE_SOURCE_SHA256,),
-                DAILY_VALUE_SOURCE_PROFILES, (DIVIDEND_LAUNCH_SOURCE_SHA256,), BOND_SOURCE_PROFILES, (METAL_SOURCE_SHA256,))
+                DAILY_VALUE_SOURCE_PROFILES, (DIVIDEND_LAUNCH_SOURCE_SHA256,), BOND_SOURCE_PROFILES,
+                (METAL_SOURCE_SHA256,), (CASH_REVIEW_SOURCE_SHA256,))
     index = CLOSURE_REVISIONS.index(revision)
     profiles = profiles[index:] if allow_successor else profiles[index:index + 1]
 
@@ -1566,10 +1609,10 @@ def closure_manifest_sql(revision='0023'):
     tables = {**identities, **CATALOG_FINANCE_COLUMNS} if revision in CATALOG_FINANCE_REVISIONS else identities
     if revision in LAUNCH_REVISIONS:
         tables = {**tables, **LAUNCH_COLUMNS}
-    if revision in ('0031', '0033'):
+    if revision in BOND_REVISIONS:
         identities = {**identities, **{table: BOND_COLUMNS[table] for table in BOND_IDENTITY_TABLES}}
         tables = {**tables, **BOND_COLUMNS}
-    if revision == '0033':
+    if revision in METAL_REVISIONS:
         identities = {**identities, 'metal_observations': METAL_COLUMNS['metal_observations']}
         tables = {**tables, **METAL_COLUMNS}
     timestamp_columns = {
@@ -1588,10 +1631,10 @@ def closure_manifest_sql(revision='0023'):
     date_columns = {'utc_day', 'launch_date'}
     if revision in LAUNCH_REVISIONS:
         timestamp_columns.add('bound_at')
-    if revision in ('0031', '0033'):
+    if revision in BOND_REVISIONS:
         timestamp_columns.update({'executed_at', 'changed_at', 'cutoff_at', 'payable_at'})
         date_columns.update({'observed_on', 'nominal_on', 'due_on', 'effective_on'})
-    if revision == '0033':
+    if revision in METAL_REVISIONS:
         timestamp_columns.update({'next_publication_at', 'reserved_at', 'deadline', 'finished_at'})
         date_columns.add('price_date')
     rows = []
@@ -1665,7 +1708,7 @@ def closure_manifest_sql(revision='0023'):
     if revision in LAUNCH_REVISIONS:
         source = (HERE / 'backup-manifest.sql').read_text()
         fields += source.split('/* DIVIDEND_LAUNCH_POLICY\n', 1)[1].split('\nDIVIDEND_LAUNCH_POLICY */', 1)[0] + '\n'
-    if revision in ('0031', '0033'):
+    if revision in BOND_REVISIONS:
         # Preserve the predecessor stock checks while admitting the new coin classes.
         assets = "'crypto','stock','bond'" if revision == '0031' else "'crypto','stock','bond','metal'"
         non_kraken = "'stock','bond'" if revision == '0031' else "'stock','bond','metal'"
@@ -1675,7 +1718,7 @@ def closure_manifest_sql(revision='0023'):
         query = query.replace(original_assets, f"asset_class NOT IN ({assets})")
         query = query.replace(original_pair, f"(asset_class IN ({non_kraken}) AND kraken_pair IS NOT NULL)")
         fields += source.split('/* BOND_INTEGRITY\n', 1)[1].split('\nBOND_INTEGRITY */', 1)[0] + '\n'
-    if revision == '0033':
+    if revision in METAL_REVISIONS:
         # Slots share a day and daily children share a parent. The canonical
         # body includes the second key, with byte ordering independent of locale.
         require(query.count('ORDER BY row_key)') == 1)
@@ -1707,11 +1750,16 @@ def validate_closure_manifest(manifest, *, quarantined=False):
     revision = manifest['revision']
     require(revision in CLOSURE_REVISIONS)
     acl = CLOSURE_ACL_SHA256
-    if revision == '0033':
+    if revision in METAL_REVISIONS:
         bootstrap = closure_bootstrap(revision)
-        schema, catalogue = METAL_SCHEMA_SHA256, bootstrap.CATALOGUE_0033_SHA256
-        authority = METAL_QUARANTINE_AUTHORITY_SHA256 if quarantined else METAL_AUTHORITY_SHA256
-        acl = bootstrap.ACL_0033_SHA256
+        schema = METAL_SCHEMA_SHA256
+        if revision == '0034':
+            catalogue, acl = bootstrap.CATALOGUE_0034_SHA256, bootstrap.ACL_0034_SHA256
+            authority = (CASH_REVIEW_QUARANTINE_AUTHORITY_SHA256 if quarantined
+                         else CASH_REVIEW_AUTHORITY_SHA256)
+        else:
+            catalogue, acl = bootstrap.CATALOGUE_0033_SHA256, bootstrap.ACL_0033_SHA256
+            authority = METAL_QUARANTINE_AUTHORITY_SHA256 if quarantined else METAL_AUTHORITY_SHA256
         require(type(manifest['metal_invalid']) is int and manifest['metal_invalid'] == 0)
         require(type(manifest['bond_invalid']) is int and manifest['bond_invalid'] == 0)
         validate_launch_policy(manifest)
@@ -2054,11 +2102,13 @@ def recovery_binding(c, *, revision=None):
         require(ID.fullmatch(release.name) and release == release.resolve())
         private_dir(release)
         inventory = json.loads(private_file(release / "INVENTORY.json").read_text())
-        if inventory.get("recovery_profile") == "deploy-recovery-v12":
+        source_profile = {"deploy-recovery-v12": (11, "0033"),
+                          "deploy-recovery-v13": (12, "0034")}.get(inventory.get("recovery_profile"))
+        if source_profile is not None:
             payload = inventory["portfolio_payload"]
-            require((payload["version"], payload["revision"]) == (11, "0033"))
+            require((payload["version"], payload["revision"]) == source_profile)
             require(inventory["tested_source"] == inventory["source_binding"]["commit"] == c["release"])
-            require(revision in (None, "0033"))
+            require(revision in (None, source_profile[1]))
         for line in private_file(release / "SHA256SUMS").read_text().splitlines():
             value, name = line.split("  ")
             require(ID.fullmatch(value) and name not in inventory_hashes)
@@ -2720,7 +2770,7 @@ class Job:
 
 def _bundle_package(output, *, recovery=None, payload_version):
     """Stage a finite reviewed family; transport mocks never prove recovery."""
-    require(type(payload_version) is int and payload_version in range(2, 12))
+    require(type(payload_version) is int and payload_version in range(2, 13))
     if payload_version >= 3:
         require_closure_source(revision=CLOSURE_REVISIONS[payload_version - 3], allow_successor=False)
     else:
@@ -2753,15 +2803,21 @@ def _bundle_package(output, *, recovery=None, payload_version):
     recovery_contract = recovery.recovery_contract
     output = synthetic_path(output, False)
     require(not output.exists())
+    payload_files = {2: PORTFOLIO_PAYLOAD_V2, 3: PORTFOLIO_PAYLOAD_V3,
+                     4: PORTFOLIO_PAYLOAD_V4, 5: PORTFOLIO_PAYLOAD_V5,
+                     6: PORTFOLIO_PAYLOAD_V6, 7: PORTFOLIO_PAYLOAD_V7,
+                     8: PORTFOLIO_PAYLOAD_V8, 9: PORTFOLIO_PAYLOAD_V9,
+                     10: PORTFOLIO_PAYLOAD_V10, 11: PORTFOLIO_PAYLOAD_V11,
+                     12: PORTFOLIO_PAYLOAD_V12}[payload_version]
     source_binding = None
-    if payload_version == 11:
-        source_paths = CORE + UNITS + PORTFOLIO_PAYLOAD_V11 + [recovery.SUCCESSOR_COMPOSE]
+    if payload_version in (11, 12):
+        source_paths = CORE + UNITS + payload_files + [recovery.SUCCESSOR_COMPOSE]
         source_binding = recovery.verified_metal_checkout(HERE.parent, source_paths)
     versions = runtime()
     tools = Path("/tmp/birja-test-tools/restic-0.19.1")
     require(digest(tools / "restic") == RESTIC_SHA)
     require(all(digest(tools / n) == h for n, h in PROVENANCE.items()))
-    successor = payload_version in (9, 10, 11)
+    successor = payload_version in (9, 10, 11, 12)
     if successor:
         image_ref = image_inspect(recovery.SUCCESSOR_POSTGRES_BUILD, successor=True)
         IMAGE_ID = recovery.SUCCESSOR_IMAGE_ID
@@ -2772,12 +2828,6 @@ def _bundle_package(output, *, recovery=None, payload_version):
     index_bytes, manifest_bytes = registry_manifests()
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp)
-        payload_files = {2: PORTFOLIO_PAYLOAD_V2, 3: PORTFOLIO_PAYLOAD_V3,
-                         4: PORTFOLIO_PAYLOAD_V4, 5: PORTFOLIO_PAYLOAD_V5,
-                         6: PORTFOLIO_PAYLOAD_V6, 7: PORTFOLIO_PAYLOAD_V7,
-                         8: PORTFOLIO_PAYLOAD_V8, 9: PORTFOLIO_PAYLOAD_V9,
-                         10: PORTFOLIO_PAYLOAD_V10,
-                         11: PORTFOLIO_PAYLOAD_V11}[payload_version]
         files = CORE + UNITS + payload_files
         if successor:
             files.append(recovery.SUCCESSOR_COMPOSE)
@@ -2791,8 +2841,10 @@ def _bundle_package(output, *, recovery=None, payload_version):
         lanes = dict(include_0027=payload_version >= 8, include_0028=successor)
         if payload_version >= 10:
             lanes['include_0029'] = True
-        if payload_version == 11:
+        if payload_version >= 11:
             lanes['include_metal_predecessors'] = True
+        if payload_version == 12:
+            lanes['include_cash_review_predecessor'] = True
         source_payloads = source_module.archive_payloads(**lanes)
         if payload_version == 2:
             source_payloads = {name: data for name, data in source_payloads.items()
@@ -2804,7 +2856,8 @@ def _bundle_package(output, *, recovery=None, payload_version):
                                         and (payload_version >= 8 or lane != 'portfolio0027')
                                         and (successor or lane != 'portfolio0028')
                                         and (payload_version >= 10 or lane != 'portfolio0029')
-                                        and (payload_version == 11 or lane not in ('portfolio0031', 'portfolio0032'))}
+                                        and (payload_version >= 11 or lane not in ('portfolio0031', 'portfolio0032'))
+                                        and (payload_version == 12 or lane != 'portfolio0033')}
             require(set(source_payloads) == set(RETAINED_SOURCE_PAYLOADS))
             for name, data in source_payloads.items():
                 require(hashlib.sha256(data).hexdigest() == RETAINED_SOURCE_PAYLOADS[name])
@@ -2855,7 +2908,8 @@ def _bundle_package(output, *, recovery=None, payload_version):
                                   8: daily_value_payload_inventory,
                                   9: dividend_launch_payload_inventory,
                                   10: bond_payload_inventory,
-                                  11: metal_payload_inventory}[payload_version](stage),
+                                  11: metal_payload_inventory,
+                                  12: cash_review_payload_inventory}[payload_version](stage),
             "recovery_profile": "deploy-recovery-v" + str(payload_version + 1),
             "files": files,
             "units": UNITS,
@@ -2959,13 +3013,18 @@ def bundle_package_v11(output, *, recovery=None):
     return _bundle_package(output, recovery=recovery, payload_version=11)
 
 
+def bundle_package_v12(output, *, recovery=None):
+    return _bundle_package(output, recovery=recovery, payload_version=12)
+
+
 def main(argv, *, config=None):
     os.umask(0o077)
     bundles = {'bundle-v2': bundle_package_v2, 'bundle-v3': bundle_package_v3,
                'bundle-v4': bundle_package_v4, 'bundle-v5': bundle_package_v5,
                'bundle-v6': bundle_package_v6, 'bundle-v7': bundle_package_v7,
                'bundle-v8': bundle_package_v8, 'bundle-v9': bundle_package_v9,
-               'bundle-v10': bundle_package_v10, 'bundle-v11': bundle_package_v11}
+               'bundle-v10': bundle_package_v10, 'bundle-v11': bundle_package_v11,
+               'bundle-v12': bundle_package_v12}
     if argv and argv[0] in bundles:
         parser = argparse.ArgumentParser(allow_abbrev=False)
         parser.add_argument('--output', required=True)

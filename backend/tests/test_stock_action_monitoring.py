@@ -891,7 +891,10 @@ async def test_catalog_action_quota_is_bounded_without_starving_legacy_scope(
     statuses = iter(("ok", "locked"))
     quotas = []
 
-    async def catalog(_factory, _redis, _http, _settings, _token, _now, budget, authorities):
+    async def catalog(
+        _factory, _redis, _http, _settings, _token, _now, budget, authorities, *, reserve_featured
+    ):
+        assert reserve_featured is True
         assert [a.binding.coin_id for a in authorities] == [binding.coin_id]
         quotas.append(budget.max_attempts)
         budget.attempts = 1
@@ -1720,20 +1723,9 @@ async def test_dense_replay_resumes_by_id_and_requires_final_timestamp_eof(
     # Keep both the synthetic journal origin and its separate recent tail in
     # the fixture's short review lifetime.
     monkeypatch.setattr(stock_actions, "REPLAY_ANCHOR_LOOKBACK_HOURS", (1 / 120, 1))
-    indexes = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-
-    def emission(at):
-        at = at.replace(microsecond=at.microsecond // 1000 * 1000)
-        ms = int(at.timestamp() * 1000)
-        cursor = "".join(indexes[(ms >> shift) & 31] for shift in range(45, -1, -5)) + "0" * 16
-        data = replay_frame(cursor, symbol="ZZZZ").replace(
-            b"2026-11-10T14:00:00Z", at.isoformat().encode()
-        )
-        return cursor, at, data
-
-    left_id, _, left = emission(origin + timedelta(seconds=30))
-    middle_id, _, middle = emission(origin + timedelta(seconds=60))
-    end_id, end_at, end = emission(datetime.now(UTC) - timedelta(seconds=5))
+    left_id, _, left = replay_emission(origin + timedelta(seconds=30))
+    middle_id, _, middle = replay_emission(origin + timedelta(seconds=60))
+    end_id, end_at, end = replay_emission(datetime.now(UTC) - timedelta(seconds=5))
     calls = []
     make_budget = stock_actions._cycle_budget
     run_number = 0
@@ -1758,6 +1750,7 @@ async def test_dense_replay_resumes_by_id_and_requires_final_timestamp_eof(
 
     async with httpx.AsyncClient(trust_env=False, transport=httpx.MockTransport(respond)) as http:
         for run_number in range(1, 6):
+            settings.stock_actions_max_attempts = 2 if run_number == 1 else 1
             await redis_client.delete(stock_actions.WINDOW_KEY)
             result = await cycle(
                 (factory, settings, origin), redis_client, http, catalog_redis=catalog
@@ -1784,6 +1777,140 @@ async def test_dense_replay_resumes_by_id_and_requires_final_timestamp_eof(
     assert calls[3] == {"since_id": middle_id, "until_id": end_id, "region": "us"}
     assert calls[4]["since"] == end_at.isoformat() and calls[4]["until"] == calls[0]["until"]
     assert progress["last_completed"]["replay"]["reason"] == "historical_until_close"
+
+
+def replay_emission(at, wire=None):
+    indexes = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    at = at.replace(microsecond=at.microsecond // 1000 * 1000)
+    ms = int(at.timestamp() * 1000)
+    cursor = "".join(indexes[(ms >> shift) & 31] for shift in range(45, -1, -5)) + "0" * 16
+    [event] = json.loads(replay_frame(cursor, symbol="ZZZZ").removeprefix(b"data: "))
+    event["at"] = at.isoformat()
+    if wire is not None:
+        event["ca"] = {**wire, "rate": str(wire["rate"])}
+    return cursor, at, b"data: " + json.dumps(event).encode() + b"\n\n"
+
+
+@pytest.mark.parametrize("headroom", ["ready", "calls", "clock", "featured", "mutations", "quota"])
+async def test_catalog_extra_replay_checks_new_known_ids_before_publication(
+    catalog_monitor, redis_client, monkeypatch, headroom
+):
+    factory, settings, origin, binding, admission_id = catalog_monitor
+    now = datetime.now(UTC)
+    await demand_action_scope(catalog_monitor, redis_client)
+    wire, review = dividend_wire_facts(
+        origin,
+        now,
+        binding.provider_symbol,
+        binding.provider_asset_id,
+        binding.listing_exchange,
+        catalog=(binding.catalog_id, binding.listing_id),
+    )
+    async with factory.begin() as db:
+        grant = await db.get(StockCatalogAdmission, admission_id)
+        grant.scope = {**grant.scope, "dividend_evidence": [review]}
+        if headroom == "featured":
+            for source in (action_admitted(), admitted("reference")):
+                db.add(
+                    StockDataAdmission(
+                        **asdict(
+                            replace(
+                                source,
+                                reviewed_at=origin,
+                                valid_from=origin,
+                                valid_until=origin + timedelta(hours=1),
+                            )
+                        )
+                    )
+                )
+
+    featured_cycles = []
+
+    async def featured(_db, _redis, _http, _settings, _token, _now, budget):
+        featured_cycles.append((budget.attempts, budget.max_attempts, budget.remaining()))
+        return stock_actions.CycleResult("ok")
+
+    if headroom == "featured":
+        monkeypatch.setattr(stock_actions, "_refresh", featured)
+
+    monkeypatch.setattr(stock_actions, "REPLAY_ANCHOR_LOOKBACK_HOURS", (1 / 120, 1))
+    left_id, _, left = replay_emission(origin + timedelta(seconds=30))
+    _, _, middle = replay_emission(origin + timedelta(seconds=60), wire)
+    end_id, end_at, end = replay_emission(now - timedelta(seconds=5))
+    replay_calls, known_ids = [], []
+    clock = 0.0
+    cycle_number = 1
+    make_budget = stock_actions._cycle_budget
+
+    def create_budget(settings):
+        budget = make_budget(settings)
+        budget.monotonic = lambda: clock
+        if cycle_number == 1 or headroom == "mutations":
+            budget.max_mutations = 1
+        return budget
+
+    monkeypatch.setattr(stock_actions, "_cycle_budget", create_budget)
+
+    def respond(request):
+        nonlocal clock
+        query = dict(request.url.params)
+        if request.url.host == "stream.data.alpaca.markets":
+            replay_calls.append(query)
+            if cycle_number == 2 and headroom == "clock":
+                clock = 17
+            if cycle_number == 2 and headroom == "featured":
+                clock = 8
+            data = (left + middle, end, left + middle + end, end)[len(replay_calls) - 1]
+            headers = {"Content-Type": "text/event-stream"}
+            if cycle_number == 2 and headroom == "quota":
+                headers |= {
+                    "x-ratelimit-limit": "5",
+                    "x-ratelimit-remaining": "1",
+                    "x-ratelimit-reset": str(int(datetime.now(UTC).timestamp()) + 30),
+                }
+            return httpx.Response(200, content=data, headers=headers)
+        found = {}
+        if "ids" in query:
+            known_ids.append(query["ids"])
+            found = {"cash_dividends": [wire]}
+        return httpx.Response(200, json={"corporate_actions": found, "next_page_token": None})
+
+    settings.stock_actions_max_attempts = 4 if headroom == "featured" else 2
+    async with httpx.AsyncClient(trust_env=False, transport=httpx.MockTransport(respond)) as http:
+        assert (
+            await cycle((factory, settings, origin), redis_client, http)
+        ).status == "source_error"
+        staged = (await action_scope_state(catalog_monitor)).staged_continuation
+        assert staged["known_sweep"]["high_water"] == 0
+        assert staged["replay_cursor"]["position"] == left_id
+
+        cycle_number = 2
+        settings.stock_actions_max_attempts = {"calls": 2, "featured": 8}.get(headroom, 4)
+        await redis_client.delete(stock_actions.WINDOW_KEY)
+        assert (
+            await cycle((factory, settings, origin), redis_client, http)
+        ).status == "source_error"
+        state = await action_scope_state(catalog_monitor)
+        assert state.valid_until is None and state.covered_until is None
+        if headroom != "ready":
+            assert len(replay_calls) == 2 and not known_ids
+            if headroom == "featured":
+                assert featured_cycles == [(2, 4, 26.0), (1, 8, 18.0)]
+            return
+
+        assert replay_calls[2] == {"since_id": left_id, "until_id": end_id, "region": "us"}
+        assert known_ids == [wire["id"]]
+        assert state.staged_continuation["known_sweep"]["high_water"] > 0
+
+        cycle_number = 3
+        await redis_client.delete(stock_actions.WINDOW_KEY)
+        assert (await cycle((factory, settings, origin), redis_client, http)).status == "ok"
+        state = await action_scope_state(catalog_monitor)
+        assert replay_calls[3]["since"] == end_at.isoformat()
+        assert (
+            state.valid_until > now
+            and state.staged_continuation["last_completed"]["known_count"] == 1
+        )
 
 
 @pytest.mark.parametrize("action_scope_monitor", ["monitor", "catalog_monitor"], indirect=True)

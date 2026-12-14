@@ -265,7 +265,9 @@ async def load_catalog_execution(
         or not _has_action_lease(state, coverage, scope, now)
     ):
         return replace(result, reason="action_unavailable")
-    if await persistent_action_holds(db, coin_id) or await has_unprocessed_catalog_action(
+    if await persistent_action_holds(
+        db, coin_id, units_only=True
+    ) or await has_unprocessed_catalog_action(
         db,
         coin_id=coin_id,
         at=now,

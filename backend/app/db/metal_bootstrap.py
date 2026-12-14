@@ -30,7 +30,7 @@ from app.services.metal_qualification import (
     _verify_usage,
 )
 
-_METAL_SCHEMA_REVISIONS = ("0032", "0033")
+_METAL_SCHEMA_REVISIONS = ("0032", "0033", "0034")
 METAL_ROSTER = {"XAU": "Gold", "XAG": "Silver", "XPT": "Platinum"}
 METAL_SOURCE = "worldspotrate"
 METAL_TERMS_URL = "https://worldspotrate.com/data/"
