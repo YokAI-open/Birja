@@ -26,7 +26,7 @@ from app.db.portfolio_bootstrap import (
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 SOURCE = {
     "alembic/versions/0034_stock_cash_review.py": (
-        "6f7ec04e15977f4037b983da2d2de3a0935c4e4477204b137c842b00fa304c31"
+        "f3d3d099e8d5125284dbbf14cf671fbf6520fa171a22acee56512e733674a5f2"
     ),
     "alembic/versions/0033_portfolio_daily_metal_values.py": (
         "91dc2fee38bbc08df2d2e647ddc2d4d154592ba90659f745c15228d56713ad30"

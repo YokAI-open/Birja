@@ -1531,20 +1531,20 @@ METAL_SOURCE_SHA256 = {
 
 CASH_REVIEW_SOURCE_SHA256 = {
     **METAL_SOURCE_SHA256,
-    'backend/alembic/versions/0034_stock_cash_review.py': '6f7ec04e15977f4037b983da2d2de3a0935c4e4477204b137c842b00fa304c31',
+    'backend/alembic/versions/0034_stock_cash_review.py': 'f3d3d099e8d5125284dbbf14cf671fbf6520fa171a22acee56512e733674a5f2',
     'backend/app/db/dev_bootstrap.py': '3e9bff2a10086f2423f958f1a222f2894ebd3751b48deef68a6e5d6f61a54685',
     'backend/app/db/metal_bootstrap.py': '3f34cbc343d9851fb164aeb60f25126841dfc04c3adc99736b1c50f70422246b',
-    'backend/app/db/portfolio_bootstrap.py': '92474918066f4522d918075f8018c8cc767dac9e173b2e66abebd9d5c2b0bd8c',
-    'backend/app/db/portfolio_migrate.py': 'aed546b1657d85b7b133147a63ae831e5eb0178c7e9816876f3b0b110999626f',
+    'backend/app/db/portfolio_bootstrap.py': '42deb0b9972dae36819037a698cff8e09dde22d94a7f1e264644d0d7e80bc2b1',
+    'backend/app/db/portfolio_migrate.py': 'c7b7951bc73c51aa0304cfc643cbb5d86fdb4ce594709c7295f47964e0f3387a',
     'backend/app/db/schema_contract.py': 'b76a33fe60cb7f89e2d98f7df2da65e2268120b37ebc05c5a9860b8d5c55fa16',
     'backend/app/services/corporate_actions.py': '7cf9414c4a4e88c9aa6f2ff48ce397720aaefdbace07fb1eefb2b549fed7ed65',
     'backend/app/services/stock_catalog_trading.py': '5c534cf9f8d4e52139b2d6c3526ffc549440b6cb1e0d5917366411890faac84e',
-    'backend/app/services/stock_eligibility.py': 'e2fcf80afb1e8a1fa763e8d66ad4e194657942ee063cf7cc623e397b42d6dc62',
+    'backend/app/services/stock_eligibility.py': 'f8c4c8e646b22962c129df214c25ad36cb0747e2a58fb17a0dda4433b778ff38',
     'backend/app/services/stock_quotes.py': '0fe55ec1e14fa2c4cb8fc2b02e3e4b1b4ed8195d58fb5c03b21a674e4cde8068',
     'backend/app/services/stock_valuation.py': '8b45c756588cead2da77de6db626f946decec1105f97cf8eef285d63bfdda4dd',
     'backend/app/tasks/stock_actions.py': 'ec59a4984b96936121b8c1afb8bdfba8b96516315080395a2a0eb93c5d618aa6',
     'backend/app/tasks/stock_dividend_activation.py': '8abc90a295249f5f098718afc3639cb7166a26cf0715172f70eab7f0161e1959',
-    'deploy/db/bootstrap-roles.sql': '269c3508bbf45090bb165b366f7c00f204fe7eb94c5bb8af58f3f612fcdf70c5',
+    'deploy/db/bootstrap-roles.sql': '34f3f4f8ab3d8f639133cee4a1ea3a105c176940d9eb6c55c5ea770930bbf17a',
 }
 
 # Measured on the populated 0031 source and its independent no-ACL clone.
@@ -1557,8 +1557,8 @@ METAL_SCHEMA_SHA256 = '75c7dbb042731b980e60df057f3e45f7e8f6547fce09eb4c1bc023271
 METAL_AUTHORITY_SHA256 = '40f7387b1c9334e048ad629c2a7921b4381f514d52883f026c125164ae6b9800'
 METAL_QUARANTINE_AUTHORITY_SHA256 = 'e91fcac9477e43155a4cf3c483ef6a8564dd3efed7b2e54b3b515e88b689c0fc'
 
-CASH_REVIEW_AUTHORITY_SHA256 = 'cb75b8965f1aadacd2a6919dd7b21e0f498046f0b81d973c26653f1f488d6023'
-CASH_REVIEW_QUARANTINE_AUTHORITY_SHA256 = '78a037df07dfefb8be9781f4799d4749041ebade7c14a60adeff363e538dec42'
+CASH_REVIEW_AUTHORITY_SHA256 = 'b0588eb9c967c029af10e771911d20632367764c6af3119b22de79dec17b5431'
+CASH_REVIEW_QUARANTINE_AUTHORITY_SHA256 = '09962f00cde609f370fea86598afb1e5cf5b4e89be9f1cd820777661d63c48cb'
 
 CLOSURE_CATALOGUE_SHA256 = '59aeeee9428fac73f96143cc8afdd77e3b6a8f81b30ed37b752666579d69a66e'
 CLOSURE_SCHEMA_SHA256 = '64dc79e1add352d2cb53486ff2f1cce86d40e9540ad25a980c6dc07003da7d4e'

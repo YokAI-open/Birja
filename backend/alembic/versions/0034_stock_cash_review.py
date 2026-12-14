@@ -95,22 +95,10 @@ def _stock_sql(sql: str) -> str:
       (NOT public.stock_action_is_cash_only(ev.id)
        AND EXISTS(SELECT FROM public.stock_action_revisions rv""",
     )
-    sql = _replace(
+    return _replace(
         sql,
         "('supported_dividend','supported_forward_split'))\n      OR EXISTS",
         "('supported_dividend','supported_forward_split')))\n      OR EXISTS",
-    )
-    start = sql.index(
-        "     AND rv.classification IN ('supported_dividend','supported_forward_split')"
-    )
-    end = sql.index("       AS pending_boundary", start)
-    return (
-        sql[:start]
-        + """     AND rv.classification='supported_forward_split'
-     AND NOT EXISTS(SELECT FROM public.stock_split_applications sp
-       WHERE sp.economic_event_id=ev.id))
-"""
-        + sql[end:]
     )
 
 
@@ -122,22 +110,10 @@ def _catalog_sql(sql: str) -> str:
      (NOT public.stock_action_is_cash_only(event.id)
       AND EXISTS (SELECT FROM public.stock_action_revisions rev""",
     )
-    sql = _replace(
+    return _replace(
         sql,
         "('supported_dividend','supported_forward_split'))\n     OR EXISTS",
         "('supported_dividend','supported_forward_split')))\n     OR EXISTS",
-    )
-    start = sql.index(
-        "   AND rev.classification IN ('supported_dividend','supported_forward_split')"
-    )
-    end = sql.index("   RAISE EXCEPTION 'catalog stock action cutoff unresolved'", start)
-    return (
-        sql[:start]
-        + """   AND rev.classification='supported_forward_split'
-   AND NOT EXISTS (SELECT FROM public.stock_split_applications applied
-     WHERE applied.economic_event_id=event.id)) THEN
-"""
-        + sql[end:]
     )
 
 

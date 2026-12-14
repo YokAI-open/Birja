@@ -433,7 +433,7 @@ SELECT encode(sha256(convert_to(coalesce(jsonb_agg(v ORDER BY v::text),'[]')::te
   WHEN '0031' THEN 'fa810f30547da86f6c1aea81f058644cb47cd7c7310411cc5191b3bff9849b5c'
   WHEN '0032' THEN 'de5d2a1e73578c26c8121dc3c210838c85c6d3cf2414ca428b7ba88258b28185'
   WHEN '0033' THEN '96266035dd8faaf85c6dc90c7d7fa744399fd512815b88c85b3a1c688bbda66c'
-  WHEN '0034' THEN '4d1233e67d172e139bac2705fcfd4aa08b808206ff22ef27ea494fbdd503266c' END)
+  WHEN '0034' THEN 'd559d80372523df294f508b9bd76e521ee3353537a5728065298f1dfb0a7c03f' END)
  THEN RAISE EXCEPTION 'management catalogue mismatch'; END IF;
  IF EXISTS(SELECT FROM pg_proc p,
   LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) x
