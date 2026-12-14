@@ -1863,21 +1863,21 @@ async def _refresh_catalog(
             observations += len(step.batch.observations)
 
     async def save(stage_progress: dict[str, Any], complete: bool) -> None:
-        async with sessionmaker.begin() as db:
-            if complete and sweep is not None:
-                # The catalog scope lock prevents a concurrent admitted
-                # membership change between this check and publication.
-                await lock_catalog_action_scope(db)
-                accepted = await _load_known_sweep(
-                    db,
-                    coin_ids,
-                    policy_key,
-                    window.target,
-                    sweep.as_progress(),
-                )
-                if accepted != sweep:
-                    raise ActionError("publication_changed")
-            for index, authority in enumerate(authorities):
+        for index, authority in enumerate(authorities):
+            # Ownership effects acquire one instrument gate per transaction.
+            async with sessionmaker.begin() as db:
+                if complete and sweep is not None:
+                    # Check the whole sweep under the scope lock before each publication.
+                    await lock_catalog_action_scope(db)
+                    accepted = await _load_known_sweep(
+                        db,
+                        coin_ids,
+                        policy_key,
+                        window.target,
+                        sweep.as_progress(),
+                    )
+                    if accepted != sweep:
+                        raise ActionError("publication_changed")
                 await guard()
                 await _publish_catalog_action_window(
                     db,
@@ -1897,12 +1897,13 @@ async def _refresh_catalog(
                 state = cast(
                     StockActionState, await db.get(StockActionState, authority.binding.coin_id)
                 )
-                stages[index] = replace(
+                checkpoint = replace(
                     stages[index],
                     epoch=state.epoch,
                     stage=state.staged_continuation or {},
                 )
-            await guard()
+                await guard()
+            stages[index] = checkpoint
 
     http.event_hooks["request"].append(before_request)
     try:
