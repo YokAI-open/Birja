@@ -553,8 +553,18 @@ async def test_catalog_action_window_publishes_two_selected_stocks(catalog_monit
             assert state.valid_until == coverage.valid_until and state.valid_until is not None
 
 
-@pytest.mark.parametrize("catalog_monitor", ["cold_book"], indirect=True)
-@pytest.mark.parametrize("book", ["empty", "holding", "history", "verified"])
+@pytest.mark.parametrize(
+    ("catalog_monitor", "book"),
+    [
+        ("cold_book", "empty"),
+        ("cold_book", "uninitialized"),
+        ("cold_book", "holding"),
+        ("cold_book", "history"),
+        ("cold_book", "verified"),
+        (0, "recent"),
+    ],
+    indirect=["catalog_monitor"],
+)
 async def test_catalog_opening_journal_advances_only_without_existing_ownership(
     catalog_monitor, redis_client, engine, book
 ):
@@ -572,18 +582,19 @@ async def test_catalog_opening_journal_advances_only_without_existing_ownership(
         covered = origin + timedelta(minutes=1) if book == "verified" else None
         if covered is not None:
             state.coverage_start, state.covered_until = origin, covered
-        db.add(
-            StockCatalogActionCoverage(
-                coin_id=binding.coin_id,
-                catalog_id=binding.catalog_id,
-                listing_id=binding.listing_id,
-                admission_id=admission_id,
-                journal_origin=origin,
-                observed_at=checked,
-                coverage_start=origin if covered is not None else None,
-                covered_until=covered,
+        if book != "uninitialized":
+            db.add(
+                StockCatalogActionCoverage(
+                    coin_id=binding.coin_id,
+                    catalog_id=binding.catalog_id,
+                    listing_id=binding.listing_id,
+                    admission_id=admission_id,
+                    journal_origin=origin,
+                    observed_at=checked,
+                    coverage_start=origin if covered is not None else None,
+                    covered_until=covered,
+                )
             )
-        )
         if book in {"holding", "history"}:
             owner = await db.scalar(
                 text("INSERT INTO users(email) VALUES (:email) RETURNING id"),
@@ -624,10 +635,17 @@ async def test_catalog_opening_journal_advances_only_without_existing_ownership(
         authority = await stock_actions._start_empty_catalog_journal(db, previous, scope)
         state = await db.get(StockActionState, binding.coin_id)
         coverage = await db.get(StockCatalogActionCoverage, binding.coin_id)
-        assert state.valid_until is None and coverage.valid_until is None
-        assert state.journal_start_at == state.complete_from == coverage.journal_origin
-        if book != "empty":
-            assert authority == previous and state.staged_continuation is not None
+        assert state.valid_until is None
+        assert state.journal_start_at == state.complete_from == authority.journal_origin
+        if book == "uninitialized":
+            assert coverage is None
+        else:
+            assert (
+                coverage.valid_until is None and coverage.journal_origin == authority.journal_origin
+            )
+        if book in {"holding", "history", "verified", "recent"}:
+            assert authority == previous
+            assert state.staged_continuation == {"target_until": checked.isoformat()}
             return
         assert state.staged_continuation == {}
         assert checked - stock_actions.CATALOG_OPENING_REPLAY <= authority.journal_origin < checked
@@ -648,6 +666,79 @@ async def test_catalog_opening_journal_advances_only_without_existing_ownership(
         coverage = await db.get(StockCatalogActionCoverage, binding.coin_id)
         assert coverage.journal_origin == authority.journal_origin
         assert coverage.valid_until > checked
+
+
+@pytest.mark.parametrize("catalog_monitor", ["cold_book"], indirect=True)
+@pytest.mark.parametrize("change", ["before_lock", "revoked", "scope_changed"])
+async def test_catalog_opening_journal_rolls_back_if_authority_changes(
+    catalog_monitor, monkeypatch, change
+):
+    factory, _, origin, binding, _ = catalog_monitor
+    scope = {"account": ACCOUNT, "server": SERVER}
+    async with factory() as db:
+        previous = await load_catalog_action_authority(
+            db, binding.coin_id, datetime.now(UTC), allow_fixture=True, **scope
+        )
+        assert previous is not None and previous.journal_origin == origin
+    changed = replace(previous, admission_id=previous.admission_id + 1)
+    observed = {
+        "before_lock": [changed],
+        "revoked": [previous, None],
+        "scope_changed": [previous, changed],
+    }[change]
+    load = AsyncMock(side_effect=observed)
+    monkeypatch.setattr(stock_actions, "load_catalog_action_authority", load)
+
+    with pytest.raises(stock_actions.ActionError, match="admission_changed"):
+        async with factory.begin() as db:
+            await stock_actions._start_empty_catalog_journal(db, previous, scope)
+    assert load.await_count == len(observed)
+    async with factory() as db:
+        state = await db.get(StockActionState, binding.coin_id)
+        assert state.journal_start_at is None and state.complete_from is None
+        assert state.valid_until is None
+
+
+@pytest.mark.parametrize("catalog_monitor", ["cold_book"], indirect=True)
+@pytest.mark.parametrize("lease", [[None], ["owner", None]])
+async def test_catalog_opening_journal_aborts_when_worker_loses_lease(
+    catalog_monitor, monkeypatch, lease
+):
+    factory, settings, origin, binding, _ = catalog_monitor
+    scope = {"account": ACCOUNT, "server": SERVER}
+    async with factory() as db:
+        previous = await load_catalog_action_authority(
+            db, binding.coin_id, datetime.now(UTC), allow_fixture=True, **scope
+        )
+        assert previous is not None and previous.journal_origin == origin
+
+    async def lookup(db, coin_id, checked, *, allow_fixture, **scope):
+        assert allow_fixture is False
+        authority = await load_catalog_action_authority(
+            db, coin_id, checked, allow_fixture=True, **scope
+        )
+        return replace(authority, is_fixture=False) if authority is not None else None
+
+    cache = SimpleNamespace(get=AsyncMock(side_effect=lease))
+    monkeypatch.setattr(stock_actions, "load_catalog_action_authority", lookup)
+    async with httpx.AsyncClient(trust_env=False) as http, respx.mock() as router:
+        with pytest.raises(stock_actions.ActionError, match="lease"):
+            await stock_actions._refresh_catalog(
+                factory,
+                cache,
+                http,
+                settings,
+                "owner",
+                lambda: datetime.now(UTC),
+                ActionBudget(),
+                (replace(previous, is_fixture=False),),
+            )
+        assert not router.calls
+    assert cache.get.await_count == len(lease)
+    async with factory() as db:
+        state = await db.get(StockActionState, binding.coin_id)
+        assert state.journal_start_at is None and state.complete_from is None
+        assert state.valid_until is None
 
 
 async def test_catalog_action_candidates_keep_only_active_positive_holdings_when_unselected(
