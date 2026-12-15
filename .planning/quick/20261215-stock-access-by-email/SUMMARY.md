@@ -26,3 +26,10 @@ both passed exact source checks. Local image and recovery verification passed,
 including 131 CI contracts, 22 recovery contract tests and the real PostgreSQL
 stock recovery suite against disposable databases. CI must rerun on the
 corrected commit.
+
+GitHub's next run passed the image job and the offline operational checks.
+One frontend test inspected the portfolio editor before its asynchronous
+query notification reached the observer. The test now waits for both the
+cleared draft and the saved state. All 1,542 frontend tests passed locally
+with coverage and the type check passed. The application code is identical
+to the preceding PR commit.
