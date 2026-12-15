@@ -169,6 +169,7 @@ December 5. That test used the previous release. [Renewal recheck](phases/26-res
 | --- | --- | --- | --- | --- |
 | 261127-pvp | Private sign-in and personal stock data | 2026-11-27 | Local tests passed. Production pending. | [Quick task](quick/261127-pvp-restrict-birja-access-with-an-editable-e/261127-pvp-SUMMARY.md) |
 | 20261215 | Birja 1.0.0 release preparation and illustrated README | 2026-12-15 | Local verification passed | [Quick task](quick/20261215-birja-1-0-0-release/SUMMARY.md) |
+| 20261215 | Open registration and restrict stocks by email | 2026-12-15 | Local verification passed | [Quick task](quick/20261215-stock-access-by-email/SUMMARY.md) |
 
 ## Session
 
