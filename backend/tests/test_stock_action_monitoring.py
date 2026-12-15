@@ -1623,6 +1623,28 @@ async def test_replay_cursor_rejections_keep_the_proven_timestamp_boundary():
     assert closed.frontier == target and closed.terminal is not None
 
 
+async def test_dense_recent_window_discovers_terminal_from_accepted_cursor():
+    position, at, _ = replay_emission(datetime.now(UTC) - timedelta(minutes=3))
+    terminal, terminal_at, _ = replay_emission(at + timedelta(milliseconds=30))
+    frontier, target = at - timedelta(seconds=20), at + timedelta(minutes=1)
+    cursor = stock_actions._ReplayCursor(position, at)
+    discovery = ActionBatch(
+        continuation=terminal,
+        continuation_at=terminal_at,
+        complete=True,
+        reason="historical_until_close",
+    )
+    fetch = AsyncMock(return_value=discovery)
+
+    step = await stock_actions._replay_step(
+        fetch, frontier, target, target, frontier, cursor, allow_cursor=True
+    )
+
+    fetch.assert_awaited_once_with({"since": at, "until": target})
+    assert step.frontier == frontier and step.terminal is None and step.batch is None
+    assert step.cursor == replace(cursor, terminal=terminal, terminal_at=terminal_at)
+
+
 @pytest.mark.parametrize("action_scope_monitor", ["monitor", "catalog_monitor"], indirect=True)
 async def test_unchanged_calendar_renewal_keeps_replay_and_rechecks_snapshot(
     action_scope_monitor, redis_client

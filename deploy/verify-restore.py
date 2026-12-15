@@ -919,8 +919,8 @@ def verify_portfolio_inventory(inventory, expected):
         elif payload['version'] in (11, 12):
             payload['revision'] = METAL_REVISIONS[payload['version'] - 11]
             contract = recovery_contract()
-            pins = contract.METAL_SOURCE_SHA256 if payload['version'] == 11 else contract.CASH_REVIEW_SOURCE_SHA256
-            require(all(expected[name] == value for name, value in pins.items()))
+            profiles = (contract.METAL_SOURCE_SHA256,) if payload['version'] == 11 else contract.CASH_REVIEW_SOURCE_PROFILES
+            require(any(all(expected[name] == value for name, value in pins.items()) for pins in profiles))
             source = require_metal_source_binding(inventory)
             require(source['compose_sha256'] == expected['docker-compose.prod.yml'])
         require(inventory['portfolio_payload'] == payload)
@@ -1166,7 +1166,8 @@ def bundle_stage(archive, sha, synthetic_root=None, *, required_profile=BOND_REC
 
 
 def activate_staged(archive, sha, *, previous_sha, source_root, transition,
-                    inherited_fd, synthetic_root=None, required_profile=BOND_RECOVERY_PROFILE):
+                    inherited_fd, synthetic_root=None, required_profile=BOND_RECOVERY_PROFILE,
+                    same_stock_schema=False):
     """Private activation for the supervisor that verified the serving target.
 
     The supervisor supplies actual selected volume identities and readiness
@@ -1174,7 +1175,10 @@ def activate_staged(archive, sha, *, previous_sha, source_root, transition,
     input directly. Both backup workers and the supervisor use the same lock.
     """
     require(required_profile in STAGED_PROFILES)
-    _, revision, previous_profile, previous_version, previous_revision = STAGED_PROFILES[required_profile]
+    version, revision, previous_profile, previous_version, previous_revision = STAGED_PROFILES[required_profile]
+    if same_stock_schema:
+        require(required_profile == CASH_REVIEW_RECOVERY_PROFILE)
+        previous_profile, previous_version, previous_revision = required_profile, version, revision
     root = recovery_root(synthetic_root)
     producer = backup_module()
     require(type(inherited_fd) is str)

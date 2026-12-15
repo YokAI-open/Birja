@@ -769,6 +769,10 @@ async def _replay_step(
     if cursor.terminal is None:
         lookback = timedelta(hours=REPLAY_ANCHOR_LOOKBACK_HOURS[cursor.search])
         since = max(frontier, target - lookback)
+        if cursor.search == 0:
+            # Start at the accepted cursor so a dense recent window does not
+            # return the same first page when we look for a later terminal ID.
+            since = max(since, cursor.at)
         discovery = await fetch({"since": since, "until": target})
         if discovery.complete and since == frontier:
             start, next_end, terminal, reason = _replay_progress(
