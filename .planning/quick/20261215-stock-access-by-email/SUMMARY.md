@@ -33,3 +33,10 @@ query notification reached the observer. The test now waits for both the
 cleared draft and the saved state. All 1,542 frontend tests passed locally
 with coverage and the type check passed. The application code is identical
 to the preceding PR commit.
+
+The browser report for the preceding run identified five failures. The
+isolated metal fixture now forwards stock visibility into the real daily-value
+API. The stock widget test accepts the initial crypto history request while
+permissions load and still refuses internal history queries for the selected
+stock workspace. All five affected Playwright scenarios passed on a fresh
+Docker test stack. The application code is identical to the preceding commit.

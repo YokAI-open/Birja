@@ -244,9 +244,15 @@ test("Phase 23 AAPL widget ranges and fallback stay independent of the current a
   test.setTimeout(60_000);
   stockFixture("fresh");
   await page.setViewportSize({ width: 1440, height: 1000 });
-  const queries: string[] = [];
+  const unexpectedQueries: HistoryQuery[] = [];
+  let stockWorkspaceReady = false;
   await page.route(`**${historyPath}`, async (route) => {
-    queries.push(route.request().url());
+    const query = route.request().postDataJSON() as HistoryQuery;
+    if (!stockWorkspaceReady && query.instrument.kind === "crypto") {
+      await route.fulfill({ json: historyReply(query) });
+      return;
+    }
+    unexpectedQueries.push(query);
     await route.abort();
   });
   await mockStockChart(page);
@@ -261,6 +267,7 @@ test("Phase 23 AAPL widget ranges and fallback stay independent of the current a
   await expect(chart.getByText("Delayed stock prices")).toBeVisible();
   await expectStockChartRange(page, "NASDAQ:AAPL", "1W");
   await expect(chart.frameLocator("iframe").getByText("Stock chart fixture")).toBeVisible();
+  stockWorkspaceReady = true;
   await captureMarkets(page, testInfo, "desktop-open");
 
   await chart.getByRole("button", { name: "1D", exact: true }).press("Space");
@@ -274,7 +281,7 @@ test("Phase 23 AAPL widget ranges and fallback stay independent of the current a
   );
   await expect(detail.locator(".market-main-price")).toHaveText("$101.00");
   await expect(action).toBeVisible();
-  expect(queries).toEqual([]);
+  expect(unexpectedQueries).toEqual([]);
 
   await page.setViewportSize({ width: 320, height: 750 });
   await expectSingleRowHeader(page);

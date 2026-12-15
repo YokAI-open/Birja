@@ -179,11 +179,14 @@ def capture_metal_requests(app):
         now = PORTFOLIO_CLOCKS[selected["state"]] if portfolio.portfolio_id == selected.get("root") else None
         return await original_detail(db, portfolio=portfolio, settings=settings, now=now)
 
-    async def daily(db, *, owner_id):
+    async def daily(db, *, owner_id, show_stock_values=True):
         selected = case()
         if owner_id == selected.get("owner"):
-            return await original_daily(db, owner_id=owner_id, clock=lambda: PORTFOLIO_CLOCKS[selected["state"]])
-        return await original_daily(db, owner_id=owner_id)
+            return await original_daily(
+                db, owner_id=owner_id, show_stock_values=show_stock_values,
+                clock=lambda: PORTFOLIO_CLOCKS[selected["state"]],
+            )
+        return await original_daily(db, owner_id=owner_id, show_stock_values=show_stock_values)
 
     portfolios.get_portfolio = detail
     portfolios.read_portfolio_daily_history = daily
