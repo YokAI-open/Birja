@@ -1,76 +1,95 @@
-# Birja
+<p align="center">
+  <img src="frontend/public/brand/logo-240.webp" alt="Birja logo" width="180" />
+</p>
 
-## v0.6.0 release scope
+<h1 align="center">Birja</h1>
 
-Run up to ten private strategy portfolios. Each new portfolio starts with its
-own $10,000 virtual cash once; add a name and optional description, compare
-returns, and select a portfolio to trade. Existing investments keep their
-original balances and history.
+<p align="center"><strong>Practice investing with $10,000 in virtual cash per portfolio.</strong></p>
 
-Deleting a portfolio ends that experiment, including one with holdings or the
-last active portfolio. Its retained financial records stay private and frozen;
-no assets are sold and no money moves to another portfolio.
+<p align="center">
+  <a href="https://birja.nist.one">Open Birja</a> ·
+  <a href="docs/releases/1.0.0.md">Release 1.0.0</a> ·
+  <a href="#run-locally">Run locally</a>
+</p>
 
-**Live stock activation remains a separate follow-up.** The owner has confirmed
-Phase7 manual acceptance and provider prerequisites, but a supported live
-stock-status transport still needs implementation and verification. Collection
-and real stock orders remain gated. See [tracked follow-up](.planning/DEFERRED.md)
-and [release notes](docs/releases/0.6.0.md).
+Birja is a self-hosted paper trading simulator. Start a portfolio, explore an
+asset, preview a buy or sell, and follow how the decision affects your cash,
+holdings and returns. Every fill and cash event belongs to the portfolio that
+produced it. All trades use virtual USD and settle inside the simulator.
 
-Software publication and the actual production rollout are recorded separately
-in the [shipping receipt](.planning/releases/0.6.0/SHIPPING.md). The broader asset
-ideas below describe future direction.
+![Birja Markets showing a Bitcoin price chart, a searchable list of assets, and a Trade BTC action](docs/screenshots/markets.png)
 
-## The idea
+*Screenshots show the application with illustrative data.*
 
-A website where you practice investing with **virtual money at real market prices**.
+## What you can do
 
-You start with a virtual balance of dollars and can buy and sell:
+| Workspace | What it offers |
+| --- | --- |
+| **Markets** | Browse four asset classes, search stocks by ticker or company name and crypto by symbol or name, and open an asset to see its price, availability and chart where supported. |
+| **Trade** | Choose a portfolio and preview a simulated market order. The ticket shows the applicable execution price, quantity, fees and cash impact before you confirm. |
+| **Portfolios** | Run up to ten active strategies with independent $10,000 starting balances. Name and describe each one, compare returns and daily value charts, inspect holdings and allocations, and delete a strategy when finished. |
+| **History** | Filter trades and cash activity by portfolio and asset class. Open individual records to see fills, stock dividends, bond coupons and principal repayments. |
 
-- company stocks
-- gold
-- bonds
-- cryptocurrencies
-- currencies from different countries
+| Trade preview | Strategy comparison |
+| --- | --- |
+| ![Bitcoin trade ticket with a dollar amount, estimated execution and a confirmation button](docs/screenshots/trade.png) | ![Independent portfolios with cash, total value, return and daily value charts](docs/screenshots/portfolios.png) |
 
-Prices come from real markets and update live. If you buy gold today and gold goes up next week, your virtual portfolio goes up too. The money just isn't real.
+<details>
+<summary>See History</summary>
 
-## Why
+![Portfolio History showing a Bitcoin purchase, a stock dividend and a bond coupon](docs/screenshots/history.png)
 
-Most of us know too little about investing, and the usual way to learn it is to lose real money. This removes that risk. You can try things, make mistakes, and see what actually happens, without paying for the lesson.
+</details>
 
-## How it works for you
+## Supported assets
 
-1. Sign up and get your starting virtual balance.
-2. Pick assets and decide how much to buy.
-3. Check in whenever you like. You'll see:
-   - how much your portfolio is worth now
-   - your total profit or loss
-   - which investments are doing well and which aren't
-   - how your portfolio's value has changed over time
+| Asset class | How trading works |
+| --- | --- |
+| **Crypto** | Search supported USD pairs and trade fractional amounts by dollars or by quantity. The preview includes simulated spread and fees. |
+| **US stocks** | Search supported NYSE and Nasdaq common stocks. Trade whole shares during regular US market sessions. Eligible dividends and splits are reflected in the owning portfolio. |
+| **Bonds** | Trade supported US Treasuries and corporate bonds by face amount. The ticket identifies model-based prices and shows accrued interest. The simulator records eligible coupon payments and redemption. |
+| **Precious metals** | Trade fractional troy ounces of gold (XAU), silver (XAG) and platinum (XPT) using eligible USD reference prices. The interface displays the price basis and observation time. |
 
-There's no time travel or hindsight. Like real investing, you make a decision today and find out in the weeks and months after.
+Trading and valuation depend on the configured data sources, current price
+availability, and the rules of the selected market. A closed market can show
+its last valid price while confirmation is disabled. Anyone can register with
+a one-time email code. On the hosted instance, US stock trading and stock
+quotes are available to emails on the operator’s stock access list.
 
 ## Run locally
 
-Prerequisites: Docker with Compose v2+. uv and Node 24 are only needed to run lint and tests outside containers.
+Install Docker with Compose v2. From the repository root, copy the example
+environment and start the development stack.
 
 ```bash
 cp .env.example .env
-docker compose up --build
+docker compose up --build -d --wait
 ```
 
-Open http://localhost:5173 and expect API, Database and Redis to show "Connected". For tests, lint and migrations see "Common commands" in [CLAUDE.md](CLAUDE.md).
+Open <http://localhost:5173>. To sign in with the default development email
+backend, request a code and read it from the backend logs.
 
-CI runs on every PR into `develop`/`main`; the `ci-pass` check must be green before merging.
+```bash
+docker compose logs -f backend
+```
 
-## AI development
+Set `PRICE_SOURCE=fake` in the local `.env` before starting Compose to try the
+crypto workflow with deterministic prices. Other asset classes require their
+respective data and local configuration. The development API docs are served
+at <http://127.0.0.1:8000/docs>.
 
-Claude Code and Codex share the rules in [CLAUDE.md](CLAUDE.md) and the existing
-GSD state in `.planning/`. Codex starts from [AGENTS.md](AGENTS.md); use
-`$gsd-progress` to inspect the project. See [the Codex guide](docs/CODEX.md)
-for skills, setup checks, and command equivalents.
+## How it is built
 
-## Deploying
+- **Frontend** — React, TypeScript, Vite, Tailwind CSS and TanStack Query.
+- **API and accounting** — FastAPI, SQLAlchemy and Alembic. Prices, quantities and cash use decimal arithmetic. Confirmed fills update cash, holdings and records together in PostgreSQL.
+- **Background work** — A dedicated scheduler refreshes configured market data and processes eligible corporate actions, payments and portfolio value snapshots. Redis supports caching and short-lived authentication state.
+- **Operations** — Docker Compose, Nginx, GitHub Actions and encrypted off-server PostgreSQL backups with restore verification.
 
-Production runs at https://birja.nist.one. Deploy from `main` on the server with `/srv/birja/deploy/deploy.sh` (as root). Setup, rollback, certificate renewal and undo steps are in [deploy/RUNBOOK.md](deploy/RUNBOOK.md).
+| Reference | Contents |
+| --- | --- |
+| [Release notes](docs/releases/1.0.0.md) | The first stable release and upgrade considerations |
+| [Production runbook](deploy/RUNBOOK.md) | Deployment, configuration, backup, restore and rollback |
+| [Development guide](CLAUDE.md#common-commands) | Test, lint, type-check and migration commands |
+| [Codex guide](docs/CODEX.md) | Repository skills and the GSD workflow |
+
+Birja is licensed under the [GNU General Public License v3.0](LICENSE).

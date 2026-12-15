@@ -68,6 +68,7 @@ function setup(
           known_value: "2500.00",
           class_values: { cash: "2500.00", stocks: "0.00", crypto: "0.00" },
         });
+      if (path === "/api/v2/stock-access") return Response.json({ allowed: true });
       if (path.endsWith("/me"))
         return new Response(JSON.stringify({ email: "first@example.test" }));
       return new Response("{}", { status: 404 });

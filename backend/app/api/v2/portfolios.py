@@ -40,6 +40,7 @@ from app.schemas.portfolios import (
     PortfolioSummary,
 )
 from app.schemas.trades import Money
+from app.services.access_list import stock_access_allowed
 from app.services.portfolio import get_portfolio, load_portfolio_snapshots
 from app.services.portfolio_closure import ClosureIntent, close_owned_portfolio
 from app.services.portfolio_daily_values import read_portfolio_daily_history
@@ -92,8 +93,14 @@ async def overview(
     summary="Read daily values for your active portfolios",
     description="Returns up to thirty UTC days of observations for the signed-in owner's books.",
 )
-async def value_history(user: CurrentUserDep, db: DbDep) -> PortfolioDailyHistory:
-    return await read_portfolio_daily_history(db, owner_id=user.id)
+async def value_history(
+    user: CurrentUserDep, db: DbDep, settings: SettingsDep
+) -> PortfolioDailyHistory:
+    return await read_portfolio_daily_history(
+        db,
+        owner_id=user.id,
+        show_stock_values=await stock_access_allowed(settings, user.email),
+    )
 
 
 @router.get(

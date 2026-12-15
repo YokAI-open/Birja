@@ -36,7 +36,7 @@ from app.models.corporate_action import (
 )
 from app.models.stock_catalog_finance import StockCatalogActionCoverage, StockCatalogInstrument
 from app.models.user import User
-from app.services.access_list import personal_stock_collection_allowed
+from app.services.access_list import read_allowed_emails
 from app.services.alpaca_actions import (
     _REPLAY_DISPATCHED,
     REPLAY_URL,
@@ -315,7 +315,8 @@ async def _inspection(
     if (
         (await redis.info("server")).get("run_id") != manifest.redis_identity
         or await redis.get(LOCK_KEY) is not None
-        or not await personal_stock_collection_allowed(settings)
+        or (await asyncio.to_thread(read_allowed_emails, settings.auth_allowed_emails_file))
+        != {SYNTHETIC_OWNER}
         or set(await selected_catalog_actions(redis, **scope))
         - {(manifest.catalog.catalog_id, manifest.catalog.listing_id)}
     ):
@@ -1166,7 +1167,9 @@ async def run_command(
         database, cache, configuration = sessionmaker, redis, settings
 
         async def latest() -> _Authority:
-            if not await personal_stock_collection_allowed(configuration):
+            if (
+                await asyncio.to_thread(read_allowed_emails, configuration.auth_allowed_emails_file)
+            ) != {SYNTHETIC_OWNER}:
                 raise ActionError("fixture_identity")
             async with database() as db:
                 current = await _authority(

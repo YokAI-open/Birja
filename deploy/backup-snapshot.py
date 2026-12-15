@@ -1546,10 +1546,15 @@ CASH_REVIEW_SOURCE_SHA256 = {
     'backend/app/tasks/stock_dividend_activation.py': '8abc90a295249f5f098718afc3639cb7166a26cf0715172f70eab7f0161e1959',
     'deploy/db/bootstrap-roles.sql': '34f3f4f8ab3d8f639133cee4a1ea3a105c176940d9eb6c55c5ea770930bbf17a',
 }
+CASH_REVIEW_REPLAY_SOURCE_SHA256 = {
+    **CASH_REVIEW_SOURCE_SHA256,
+    'backend/app/tasks/stock_actions.py': '4cf99a0e9c169830eb5a042205c5bd47601ac83be16194b7da77c1ca139d7148',
+}
 CASH_REVIEW_SOURCE_PROFILES = (
     CASH_REVIEW_SOURCE_SHA256,
-    {**CASH_REVIEW_SOURCE_SHA256,
-     'backend/app/tasks/stock_actions.py': '4cf99a0e9c169830eb5a042205c5bd47601ac83be16194b7da77c1ca139d7148'},
+    CASH_REVIEW_REPLAY_SOURCE_SHA256,
+    {**CASH_REVIEW_REPLAY_SOURCE_SHA256,
+     'backend/app/tasks/stock_dividend_activation.py': '4313b84ce78cc6a26241f26773496ca91be1656c3dc27ccd86db68ab31c9cd62'},
 )
 
 # Measured on the populated 0031 source and its independent no-ACL clone.

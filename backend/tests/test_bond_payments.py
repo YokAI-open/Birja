@@ -569,7 +569,7 @@ async def test_scheduler_entry_settles_before_daily_even_when_prices_fail(bond_b
 
     monkeypatch.setattr(scheduler, "get_scheduler_settings", lambda: settings)
     monkeypatch.setattr(scheduler, "run_cycle", price_failed)
-    monkeypatch.setattr(scheduler, "personal_stock_collection_allowed", stock_allowed)
+    monkeypatch.setattr(scheduler, "stock_collection_allowed", stock_allowed)
     monkeypatch.setattr(stock_scheduler, "run_stock_cycle", stock_failed)
     monkeypatch.setattr(daily, "run_portfolio_daily_capture", capture)
     monkeypatch.setattr(scheduler, "run", once)

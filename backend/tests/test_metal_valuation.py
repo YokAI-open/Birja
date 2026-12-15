@@ -297,13 +297,12 @@ async def test_clocks_and_withdrawal_use_the_final_authority(metal_book, setting
                     holding.metal_mark.reason == "price_expired" and holding.current_value is None
                 )
 
-    async def withdraw_between_reads(settings, owner):
-        assert owner == world.owner
+    async def withdraw_between_reads(_settings, _email):
         async with async_sessionmaker(migrator).begin() as db:
             db.add(review(2, reviewed_at=VALUED, withdrawn=True))
         return False
 
-    monkeypatch.setattr(statements, "personal_stock_access", withdraw_between_reads)
+    monkeypatch.setattr(statements, "stock_access_allowed", withdraw_between_reads)
     async with async_sessionmaker(admin)() as db:
         await db.execute(text("SET LOCAL ROLE birja_app"))
         (withdrawn,) = await statements.load_portfolio_snapshots(
@@ -346,8 +345,7 @@ async def test_publication_between_reads_does_not_replace_the_captured_mark(
     admin, migrator, world, coins = metal_book
     at = PUBLISHED + timedelta(days=1, minutes=1)
 
-    async def publish_between_reads(settings, owner):
-        assert owner == world.owner
+    async def publish_between_reads(_settings, _email):
         mark = observation(coin_id=coins["XAU"], price="4100.005")
         del mark.id
         mark.price_date += timedelta(days=1)
@@ -363,7 +361,7 @@ async def test_publication_between_reads_does_not_replace_the_captured_mark(
         await db.execute(text("SET LOCAL ROLE birja_app"))
         target = {"owner_id": world.owner, "portfolio_ids": [world.first]}
         with monkeypatch.context() as patch:
-            patch.setattr(statements, "personal_stock_access", publish_between_reads)
+            patch.setattr(statements, "stock_access_allowed", publish_between_reads)
             (captured,) = await statements.load_portfolio_snapshots(
                 db, **target, settings=settings, now=at
             )

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import date
 from itertools import zip_longest
 
-from sqlalchemy import BigInteger, bindparam, text
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import SchedulerSettings
@@ -39,7 +39,6 @@ VERIFIED = """SELECT en.id AS key,en.portfolio_id,en.event_id,en.id AS entitleme
  JOIN public.stock_action_revisions r ON r.id=e.current_revision_id
  LEFT JOIN public.stock_data_admissions calendar ON calendar.product='calendar'
  WHERE en.id>:after AND ac.closed_at IS NULL AND en.revision_id=r.id AND en.state='eligible'
- AND (:owner=0 OR en.user_id=:owner)
  AND r.classification='supported_dividend'
  AND coalesce(r.normalized_terms->>'ex_date' BETWEEN
    calendar.calendar->>'coverage_start' AND calendar.calendar->>'coverage_end',true)
@@ -66,7 +65,7 @@ ANCHORS = """SELECT p.id AS key,p.portfolio_id,p.id AS payment_id,
    WHERE (en.event_id,en.portfolio_id,en.user_id)=(p.event_id,p.portfolio_id,p.user_id)
    ORDER BY en.version DESC,en.id DESC LIMIT 1
  ) latest ON true
- WHERE p.id>:after AND ac.closed_at IS NULL AND (:owner=0 OR p.user_id=:owner)
+ WHERE p.id>:after AND ac.closed_at IS NULL
  AND p.payable_date BETWEEN :launch AND (clock_timestamp() AT TIME ZONE 'America/New_York')::date
  AND (
  r.classification<>'supported_dividend' OR st.health<>'current'
@@ -90,10 +89,10 @@ ANCHORS = """SELECT p.id AS key,p.portfolio_id,p.id AS payment_id,
 
 
 async def _page(
-    db: AsyncSession, statement: str, after: int, launch: date, owner: int
+    db: AsyncSession, statement: str, after: int, launch: date
 ) -> list[dict[str, int | str]]:
-    query = text(statement).bindparams(bindparam("owner", type_=BigInteger))
-    params = {"after": after, "cap": MAX_CANDIDATES // 2, "launch": launch, "owner": owner}
+    query = text(statement)
+    params = {"after": after, "cap": MAX_CANDIDATES // 2, "launch": launch}
     rows = (await db.execute(query, params)).mappings().all()
     if not rows and after:
         rows = (await db.execute(query, {**params, "after": 0})).mappings().all()
@@ -121,9 +120,8 @@ async def run_dividend_cycle(
                 if activation.status != "ready" or launch is None:
                     logger.warning("dividend cycle blocked: %s", activation.status)
                     return CycleResult("source_error")
-                owner = settings.stock_data_owner_id
-                verified = await _page(db, VERIFIED, cursor.verified, launch, owner)
-                anchors = await _page(db, ANCHORS, cursor.anchors, launch, owner)
+                verified = await _page(db, VERIFIED, cursor.verified, launch)
+                anchors = await _page(db, ANCHORS, cursor.anchors, launch)
             for target, anchor in zip_longest(verified, anchors):
                 for candidate, held in ((target, False), (anchor, True)):
                     if candidate is None:

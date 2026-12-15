@@ -210,7 +210,9 @@ async def test_worker_discovers_each_same_owner_root_and_duplicate_delivery(divi
     assert len(rows[0]) == 3 and not rows[1]
 
 
-async def test_personal_worker_discovery_only_pays_the_allowed_owner(dividend_books, tmp_path):
+async def test_worker_credits_all_eligible_holdings_independently_of_trading_access(
+    dividend_books, tmp_path
+):
     engine, factory, targets = dividend_books
     user_id = targets[0]["user_id"]
     email = "scheduler-owner@example.com"
@@ -235,9 +237,9 @@ async def test_personal_worker_discovery_only_pays_the_allowed_owner(dividend_bo
         sessionmaker=lambda: scheduler(engine), settings=config
     )
     cash, rows = await books(factory, targets)
-    assert result.accepted == 2 and result.rejected == 0
-    assert cash == [Decimal(101), Decimal(102), Decimal(100)]
-    assert {row["user_id"] for row in rows[0]} == {user_id}
+    assert result.accepted == 3 and result.rejected == 0
+    assert cash == [Decimal(101), Decimal(102), Decimal(103)]
+    assert {row["user_id"] for row in rows[0]} == {target["user_id"] for target in targets}
 
 
 async def test_two_actual_worker_cycles_produce_one_effect_per_root(dividend_books):

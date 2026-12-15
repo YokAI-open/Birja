@@ -22,80 +22,64 @@ def allowed_file(
     return file
 
 
-def assert_registration_closed(response: httpx.Response) -> None:
-    assert response.status_code == 403
-    assert response.json()["detail"]["code"] == "registration_closed"
-    assert response.headers["Cache-Control"] == "no-store"
-    assert "set-cookie" not in response.headers
-
-
-@pytest.mark.asyncio
-async def test_file_controls_code_delivery_and_existing_sessions_without_restart(
+async def test_live_list_changes_stock_access_without_revoking_the_session(
     auth_client: httpx.AsyncClient, outbox: OutboxSender, allowed_file: Path
 ) -> None:
-    owner = unique_email("owner")
-    newcomer = unique_email("new")
-    await asyncio.to_thread(allowed_file.write_text, f"  {owner.upper()} \n\n", encoding="utf-8")
-    await sign_in(auth_client, outbox, owner)
-    assert (await auth_client.get("/api/v2/me")).status_code == 200
+    email = unique_email()
+    await sign_in(auth_client, outbox, email)
+    response = await auth_client.get("/api/v2/stock-access")
+    assert response.status_code == 200 and response.json() == {"allowed": False}
+    assert "no-store" in response.headers["Cache-Control"]
+
+    replacement = allowed_file.with_suffix(".new")
+    await asyncio.to_thread(replacement.write_text, f"  {email.upper()} \n\n", encoding="utf-8")
+    await asyncio.to_thread(replacement.replace, allowed_file)
+    assert (await auth_client.get("/api/v2/stock-access")).json() == {"allowed": True}
+
+    await asyncio.to_thread(allowed_file.unlink)
+    assert (await auth_client.get("/api/v2/stock-access")).json() == {"allowed": False}
+    assert (await auth_client.get("/api/v2/me")).json() == {"email": email}
     assert (
         await auth_client.post("/api/v1/auth/refresh", headers=await csrf_headers(auth_client))
     ).status_code == 204
 
-    replacement = allowed_file.with_suffix(".new")
-    await asyncio.to_thread(replacement.write_text, f"{newcomer}\n", encoding="utf-8")
-    await asyncio.to_thread(replacement.replace, allowed_file)
-    assert (await auth_client.get("/api/v2/me")).status_code == 401
 
-    headers = await csrf_headers(auth_client)
-    blocked = await auth_client.post(
-        "/api/v1/auth/request-code", json={"email": owner}, headers=headers
-    )
-    assert_registration_closed(blocked)
-    never_registered = await auth_client.post(
-        "/api/v1/auth/request-code", json={"email": unique_email()}, headers=headers
-    )
-    assert never_registered.status_code == blocked.status_code
-    assert never_registered.json() == blocked.json()
-    assert len(outbox.messages) == 1
-
-    refresh = await auth_client.post("/api/v1/auth/refresh", headers=headers)
-    assert refresh.status_code == 401
-    assert "bj_refresh" not in auth_client.cookies
-    await sign_in(auth_client, outbox, newcomer)
-
-
-@pytest.mark.asyncio
-async def test_removal_before_verification_denies_pending_code(
+async def test_removal_before_verification_still_allows_sign_in(
     auth_client: httpx.AsyncClient, outbox: OutboxSender, allowed_file: Path
 ) -> None:
     email = unique_email()
     await asyncio.to_thread(allowed_file.write_text, email, encoding="utf-8")
     code = await request_and_get_code(auth_client, outbox, email)
     await asyncio.to_thread(allowed_file.unlink)
-    headers = await csrf_headers(auth_client)
-    request = {"email": email, "code": code}
-    assert_registration_closed(
-        await auth_client.post("/api/v2/auth/verify-code", json=request, headers=headers)
+    response = await auth_client.post(
+        "/api/v2/auth/verify-code",
+        json={"email": email, "code": code},
+        headers=await csrf_headers(auth_client),
     )
-    assert (await auth_client.get("/api/v2/me")).status_code == 401
-    await asyncio.to_thread(allowed_file.write_text, email, encoding="utf-8")
-    assert (
-        await auth_client.post("/api/v2/auth/verify-code", json=request, headers=headers)
-    ).status_code == 200
+    assert response.status_code == 200 and response.json() == {"email": email}
+    assert (await auth_client.get("/api/v2/stock-access")).json() == {"allowed": False}
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("bad_data", [b"", b"user@example.com\ninvalid", b"\xff", b" " * 16385])
-async def test_invalid_file_closes_sign_in(
+async def test_invalid_file_disables_only_stock_access(
     auth_client: httpx.AsyncClient, outbox: OutboxSender, allowed_file: Path, bad_data: bytes
 ) -> None:
     await asyncio.to_thread(allowed_file.write_bytes, bad_data)
-    assert_registration_closed(
-        await auth_client.post(
-            "/api/v1/auth/request-code",
-            json={"email": "user@example.com"},
-            headers=await csrf_headers(auth_client),
-        )
-    )
-    assert outbox.messages == []
+    await sign_in(auth_client, outbox, unique_email())
+    assert (await auth_client.get("/api/v2/stock-access")).json() == {"allowed": False}
+    assert (await auth_client.get("/api/v1/prices")).status_code == 200
+    assert (await auth_client.get("/api/v2/bonds")).status_code == 200
+    assert (await auth_client.get("/api/v2/metals")).status_code == 200
+
+
+async def test_production_requires_configured_file_for_stocks(
+    running_app: FastAPI,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    auth_client: httpx.AsyncClient,
+    outbox: OutboxSender,
+) -> None:
+    monkeypatch.setattr(running_app.state, "settings", settings.model_copy(update={"env": "prod"}))
+    await sign_in(auth_client, outbox, unique_email())
+    assert (await auth_client.get("/api/v2/stock-access")).json() == {"allowed": False}
+    assert (await auth_client.get("/api/v1/stocks")).status_code == 409

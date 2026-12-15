@@ -360,7 +360,10 @@ it("refetches authoritative metadata on cross-tab change, retains dirty drafts a
     await result.current.saveMetadata();
   });
   expect(server).toEqual({ id: "2", name: "Draft", description: "" });
-  expect(result.current.draft).toBeNull();
+  await waitFor(() => {
+    expect(result.current.draft).toBeNull();
+    expect(result.current.metadataSaved).toBe(true);
+  });
 });
 it("ambiguous PATCH preserves the draft and refetches current same-ID metadata for explicit review", async () => {
   const fetch = vi.fn((_url: string, init: RequestInit) =>

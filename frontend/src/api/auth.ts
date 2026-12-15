@@ -30,6 +30,18 @@ export async function fetchMe(signal?: AbortSignal): Promise<Me | null> {
   }
 }
 
+export async function fetchStockAccess(signal?: AbortSignal): Promise<boolean> {
+  const body = await apiFetch("/api/v2/stock-access", { signal, cache: "no-store" });
+  if (
+    !body ||
+    typeof body !== "object" ||
+    !("allowed" in body) ||
+    typeof body.allowed !== "boolean"
+  )
+    throw new Error("Unexpected stock access response");
+  return body.allowed;
+}
+
 export async function requestCode(email: string): Promise<void> {
   await apiFetch("/api/v1/auth/request-code", {
     method: "POST",

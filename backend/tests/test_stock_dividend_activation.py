@@ -102,6 +102,8 @@ async def test_staged_unbound_ready_mismatch_and_restart(scratch_database, tmp_p
             stock_data_owner_email="owner@example.com",
             auth_allowed_emails_file=str(email_file),
         )
+        assert (await activation.read_activation(conn, personal)).status == "ready"
+        email_file.write_text("")
         assert (
             await activation.read_activation(conn, personal)
         ).status == "personal_scope_unavailable"

@@ -678,10 +678,12 @@ export default function MarketsPage({
   portfolioId,
   onSelectPortfolio,
   portfolioBlock,
+  stockAccess = true,
 }: {
   portfolioId?: string;
   onSelectPortfolio?: (id: string) => void;
   portfolioBlock?: "pending" | "unavailable";
+  stockAccess?: boolean;
 }) {
   const [market, setMarket] = useState<Market>("stock");
   const [extraMarket, setExtraMarket] = useState<"bond" | "metal" | null>(null);
@@ -691,7 +693,7 @@ export default function MarketsPage({
   const [search, setSearch] = useState("");
   const [composing, setComposing] = useState(false);
   const [submittedSearch, setSubmittedSearch] = useState("");
-  const [catalogIntent, setCatalogIntent] = useState<StockCatalogItem | null>(null);
+  const [storedCatalogIntent, setCatalogIntent] = useState<StockCatalogItem | null>(null);
   const [selection, setSelection] = useState<string>();
   const [range, setRange] = useState<HistoryRange>("1W");
   const assetHeading = useRef<HTMLHeadingElement>(null);
@@ -709,8 +711,9 @@ export default function MarketsPage({
     };
   }, []);
   const prices = usePrices();
-  const stocks = useStocks();
-  const stockMarket = market === "stock";
+  const stocks = useStocks(stockAccess);
+  const stockMarket = stockAccess && market === "stock";
+  const catalogIntent = stockMarket ? storedCatalogIntent : null;
   const query = stockMarket ? stocks : prices;
   const input = search.trim();
   const searchingStocks = stockMarket && !composing && input.length > 0;
@@ -729,7 +732,7 @@ export default function MarketsPage({
   const now = useNow(1000);
   const permitted = stocks.data?.admission.state === "approved";
   const coins = prices.data?.items ?? [];
-  const stockItems = stocks.data?.items ?? [];
+  const stockItems = stockMarket ? (stocks.data?.items ?? []) : [];
   const assets: MarketRow[] = stockMarket
     ? stockItems.map((item) => ({
         key: item.symbol,
@@ -900,14 +903,16 @@ export default function MarketsPage({
       <h1 className="sr-only">Markets</h1>
       <div className="market-toolbar">
         <div role="group" aria-label="Asset class" className="flex flex-wrap gap-x-6">
-          <button
-            type="button"
-            aria-pressed={extraMarket === null && stockMarket}
-            className="market-tab"
-            onClick={() => selectMarket("stock")}
-          >
-            US stocks
-          </button>
+          {stockAccess && (
+            <button
+              type="button"
+              aria-pressed={extraMarket === null && stockMarket}
+              className="market-tab"
+              onClick={() => selectMarket("stock")}
+            >
+              US stocks
+            </button>
+          )}
           <button
             type="button"
             aria-pressed={extraMarket === null && !stockMarket}

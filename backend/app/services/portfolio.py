@@ -24,8 +24,8 @@ from app.models.price import Coin, Price
 from app.models.stock import StockInstrument, StockQuote
 from app.models.stock_execution import StockFillFacts
 from app.models.trade import Holding
-from app.models.user import Account
-from app.services.access_list import personal_stock_access
+from app.models.user import Account, User
+from app.services.access_list import stock_access_allowed, stock_collection_allowed
 from app.services.bond_authority import NEW_YORK
 from app.services.bond_markets import bond_market_state, contract_refusal
 from app.services.metal_valuation import MetalCaptureDetail, MetalHoldingMark, value_metal_holding
@@ -302,7 +302,14 @@ async def _load_portfolio_snapshots(
         raise HTTPException(status_code=404, detail={"code": "portfolio_unavailable"})
     if not rows:
         return ()
-    allow_stock_mark = await personal_stock_access(settings, owner_id)
+    if daily_root_locked:
+        # The scheduler records portfolio accounting and has no access to user emails.
+        allow_stock_mark = await stock_collection_allowed(settings)
+    else:
+        email = None
+        if settings.auth_allowed_emails_file:
+            email = await db.scalar(select(User.email).where(User.id == owner_id))
+        allow_stock_mark = await stock_access_allowed(settings, email)
     # Check membership again in the same statement as current market authority.
     # READ COMMITTED gives this a fresh view after the financial await. Include
     # every owner root for overview so a newly created/closed root cannot silently

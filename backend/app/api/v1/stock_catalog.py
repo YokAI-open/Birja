@@ -2,9 +2,9 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Path, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 
-from app.core.deps import CurrentUserDep, DbDep, SettingsDep
+from app.core.deps import DbDep, SettingsDep, require_stock_access
 from app.schemas.stock_catalog import (
     CatalogIdInput,
     CatalogSearchText,
@@ -13,7 +13,9 @@ from app.schemas.stock_catalog import (
 )
 from app.services.stock_catalog_search import catalog_item, get_catalog_listing, search_catalog
 
-router = APIRouter(prefix="/stock-catalog", tags=["stock catalog"])
+router = APIRouter(
+    prefix="/stock-catalog", tags=["stock catalog"], dependencies=[Depends(require_stock_access)]
+)
 _PRIVATE_HEADERS = {"Cache-Control": "private, no-store", "Vary": "Cookie, Authorization"}
 
 
@@ -25,7 +27,6 @@ _PRIVATE_HEADERS = {"Cache-Control": "private, no-store", "Vary": "Cookie, Autho
 )
 async def search_stock_catalog(
     q: Annotated[CatalogSearchText, Query()],
-    user: CurrentUserDep,
     db: DbDep,
     settings: SettingsDep,
     response: Response,
@@ -43,7 +44,6 @@ async def search_stock_catalog(
 )
 async def stock_catalog_details(
     catalog_id: Annotated[CatalogIdInput, Path()],
-    user: CurrentUserDep,
     db: DbDep,
     settings: SettingsDep,
     response: Response,
