@@ -896,13 +896,15 @@ async def test_catalog_action_quota_is_bounded_without_starving_legacy_scope(
     ):
         assert reserve_featured is True
         assert [a.binding.coin_id for a in authorities] == [binding.coin_id]
-        quotas.append(budget.max_attempts)
+        quotas.append((budget.max_attempts, budget.max_mutations, budget.max_total_bytes))
         budget.attempts = 1
+        budget.mutations = budget.max_mutations + 1
         raise stock_actions.ActionError("source_gap")
 
     async def legacy(_factory, _redis, _http, _settings, _token, _now, budget):
-        quotas.append(budget.max_attempts)
+        quotas.append((budget.max_attempts, budget.max_mutations, budget.max_total_bytes))
         assert budget.attempts == 1
+        assert budget.mutations == 513
         return stock_actions.CycleResult(next(statuses))
 
     monkeypatch.setattr(stock_actions, "_refresh_catalog", catalog)
@@ -914,7 +916,7 @@ async def test_catalog_action_quota_is_bounded_without_starving_legacy_scope(
             ).status == "source_error"
             await redis_client.delete(stock_actions.WINDOW_KEY)
             assert (await cycle((factory, settings, origin), redis_client, http)).status == "locked"
-    assert quotas == [4, 8, 4, 8] and not router.calls
+    assert quotas == [(4, 512, 524288), (8, 1024, 1048576)] * 2 and not router.calls
 
 
 async def test_catalog_renewed_review_rechecks_retained_event_id(catalog_monitor, redis_client):
@@ -1811,6 +1813,44 @@ def replay_emission(at, wire=None):
     if wire is not None:
         event["ca"] = {**wire, "rate": str(wire["rate"])}
     return cursor, at, b"data: " + json.dumps(event).encode() + b"\n\n"
+
+
+async def test_featured_resumes_replay_and_checks_terminal_in_one_cycle(
+    monitor, redis_client, monkeypatch
+):
+    factory, settings, origin = monitor[:3]
+    first, _, left = replay_emission(origin + timedelta(seconds=30))
+    last, at, right = replay_emission(datetime.now(UTC) - timedelta(seconds=3))
+    monkeypatch.setattr(stock_actions, "REPLAY_ANCHOR_LOOKBACK_HOURS", (1 / 120, 1))
+    options = stock_actions._cycle_budget
+    requests = []
+
+    def create_budget(settings):
+        budget = options(settings)
+        if not requests:
+            budget.max_mutations = 1
+        return budget
+
+    def respond(request):
+        if request.url.host != "stream.data.alpaca.markets":
+            return httpx.Response(200, json={"corporate_actions": {}, "next_page_token": None})
+        requests.append(dict(request.url.params))
+        content = (left + right, right, left + right, right)[len(requests) - 1]
+        return httpx.Response(200, content=content, headers={"Content-Type": "text/event-stream"})
+
+    monkeypatch.setattr(stock_actions, "_cycle_budget", create_budget)
+    async with httpx.AsyncClient(trust_env=False, transport=httpx.MockTransport(respond)) as http:
+        settings.stock_actions_max_attempts = 2
+        assert (
+            await cycle((factory, settings, origin), redis_client, http)
+        ).status == "source_error"
+        await redis_client.delete(stock_actions.WINDOW_KEY)
+        settings.stock_actions_max_attempts = 6
+        assert (await cycle((factory, settings, origin), redis_client, http)).status == "ok"
+
+    assert requests[2] == {"since_id": first, "until_id": last, "region": "us"}
+    assert requests[3]["since"] == at.isoformat()
+    assert requests[3]["until"] == requests[0]["until"]
 
 
 @pytest.mark.parametrize("headroom", ["ready", "calls", "clock", "featured", "mutations", "quota"])

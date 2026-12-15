@@ -979,6 +979,7 @@ async def _refresh(
     batches: list[ActionBatch] = []
     id_coins: dict[str, int] = {}
     replay_attempted = False
+    replay_advanced = False
 
     def progress() -> dict[str, Any]:
         return {
@@ -1101,16 +1102,21 @@ async def _refresh(
             **bounds,
         )
 
-    async def replay_next() -> None:
+    async def replay_next(*, extra_slice: bool = False) -> None:
         nonlocal \
             replay_attempted, \
+            replay_advanced, \
             frontier, \
             next_replay_end, \
             terminal, \
             reason, \
             observations, \
             replay_cursor
-        if terminal is not None or replay_attempted or budget.attempts >= budget.max_attempts:
+        if (
+            terminal is not None
+            or (replay_attempted and not extra_slice)
+            or budget.attempts >= budget.max_attempts
+        ):
             return
         replay_attempted = True
         step = await _replay_step(
@@ -1121,6 +1127,14 @@ async def _refresh(
             replay_start,
             replay_cursor,
             allow_cursor=not source_only,
+        )
+        replay_advanced = step.frontier > frontier or (
+            step.cursor is not None
+            and (
+                replay_cursor is None
+                or step.cursor.position > replay_cursor.position
+                or (replay_cursor.terminal is None and step.cursor.terminal is not None)
+            )
         )
         frontier, next_replay_end, terminal = step.frontier, step.end, step.terminal
         replay_cursor, reason = step.cursor, step.reason
@@ -1161,6 +1175,19 @@ async def _refresh(
             await replay_next()
         if next_date > horizon:
             await replay_next()
+            # Keep one full request and its persistence time for known IDs.
+            while not source_only and replay_advanced and not blocked and terminal is None:
+                quota = budget.observed_quota
+                if (
+                    budget.attempts + 1 >= budget.max_attempts
+                    or budget.mutations >= budget.max_mutations
+                    or budget.total_bytes >= budget.max_total_bytes
+                    or (quota is not None and quota.resets_at > now() and quota.remaining <= 1)
+                    or budget.remaining(persistence=True)
+                    <= 2 * budget.attempt_seconds + budget.persistence_reserve_seconds
+                ):
+                    break
+                await replay_next(extra_slice=True)
             if any(batch.observations for batch in batches):
                 # Durable rows participate in the frozen scope; the same
                 # transactions record the accepted discovery/replay progress.
@@ -2142,6 +2169,8 @@ async def run_stock_action_cycle(
                     sessionmaker, redis, http, settings, token, now, budget, **policy
                 )
             original_attempts = budget.max_attempts
+            original_mutations = budget.max_mutations
+            original_bytes = budget.max_total_bytes
             if legacy_approved and original_attempts == 1:
                 if await redis.get(NEXT_COHORT_KEY) == "featured":
                     await redis.set(NEXT_COHORT_KEY, "catalog", ex=300)
@@ -2162,6 +2191,10 @@ async def run_stock_action_cycle(
                 )
             if legacy_approved and original_attempts > 1:
                 budget.max_attempts = max(1, original_attempts // 2)
+                # The provider streams US-wide events for both cohorts. A
+                # catalog replay can spend its frame budget in one response.
+                budget.max_mutations = max(1, original_mutations // 2)
+                budget.max_total_bytes = max(1, original_bytes // 2)
             try:
                 catalog_result = await _refresh_catalog(
                     sessionmaker,
@@ -2180,6 +2213,8 @@ async def run_stock_action_cycle(
                 catalog_result = CycleResult("source_error")
             finally:
                 budget.max_attempts = original_attempts
+                budget.max_mutations = original_mutations
+                budget.max_total_bytes = original_bytes
             if legacy_approved:
                 legacy_result = await _refresh(
                     sessionmaker, redis, http, settings, token, now, budget, **policy
