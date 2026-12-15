@@ -284,6 +284,7 @@ def test_production_route_inventory_has_no_implicit_financial_consumer(app):
     assert v2 == {
         ("POST", "/api/v2/auth/verify-code"),
         ("GET", "/api/v2/me"),
+        ("GET", "/api/v2/stock-access"),
         ("POST", "/api/v2/market-history/query"),
         ("GET", "/api/v2/portfolios"),
         ("POST", "/api/v2/portfolios"),

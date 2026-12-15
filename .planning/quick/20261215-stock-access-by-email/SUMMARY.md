@@ -40,3 +40,9 @@ API. The stock widget test accepts the initial crypto history request while
 permissions load and still refuses internal history queries for the selected
 stock workspace. All five affected Playwright scenarios passed on a fresh
 Docker test stack. The application code is identical to the preceding commit.
+
+On `91bdf36c`, the hosted frontend, image, browser and recovery jobs passed.
+The backend run passed 2,784 tests before the OpenAPI route inventory rejected
+the new authenticated stock-access read. The inventory now explicitly lists
+that endpoint. The 62 focused route, registration and stock-access tests
+passed against isolated PostgreSQL and Redis. The runtime source is unchanged.
