@@ -314,9 +314,13 @@ async def catalog_monitor(engine, finance_0026, redis_client, request, clean_acc
     now = datetime.now(UTC)
     scenario = getattr(request, "param", 0)
     payable = scenario == "payable_dividend"
-    origin = (dividend_due_session_open(now) if payable else now) - timedelta(minutes=4)
+    cold_book = scenario == "cold_book"
+    origin = (dividend_due_session_open(now) if payable else now) - timedelta(
+        minutes=20 if cold_book else 4
+    )
     additional = tuple(
-        (f"FDA{offset}", f"fixture-demand-{offset}") for offset in range(0 if payable else scenario)
+        (f"FDA{offset}", f"fixture-demand-{offset}")
+        for offset in range(0 if payable or cold_book else scenario)
     )
     generation = await _publish(
         finance_0026,
@@ -547,6 +551,103 @@ async def test_catalog_action_window_publishes_two_selected_stocks(catalog_monit
             assert state.health == "current"
             assert state.covered_until == coverage.covered_until
             assert state.valid_until == coverage.valid_until and state.valid_until is not None
+
+
+@pytest.mark.parametrize("catalog_monitor", ["cold_book"], indirect=True)
+@pytest.mark.parametrize("book", ["empty", "holding", "history", "verified"])
+async def test_catalog_opening_journal_advances_only_without_existing_ownership(
+    catalog_monitor, redis_client, engine, book
+):
+    factory, settings, origin, binding, admission_id = catalog_monitor
+    checked = datetime.now(UTC)
+    scope = {"account": ACCOUNT, "server": SERVER}
+    async with engine.begin() as admin:
+        raw = await admin.get_raw_connection()
+        await raw.driver_connection.execute(GRANTS_0026_SQL)
+    async with factory.begin() as db:
+        state = await db.get(StockActionState, binding.coin_id)
+        state.journal_start_at = state.complete_from = origin
+        state.health = "reconciling"
+        state.staged_continuation = {"target_until": checked.isoformat()}
+        covered = origin + timedelta(minutes=1) if book == "verified" else None
+        if covered is not None:
+            state.coverage_start, state.covered_until = origin, covered
+        db.add(
+            StockCatalogActionCoverage(
+                coin_id=binding.coin_id,
+                catalog_id=binding.catalog_id,
+                listing_id=binding.listing_id,
+                admission_id=admission_id,
+                journal_origin=origin,
+                observed_at=checked,
+                coverage_start=origin if covered is not None else None,
+                covered_until=covered,
+            )
+        )
+        if book in {"holding", "history"}:
+            owner = await db.scalar(
+                text("INSERT INTO users(email) VALUES (:email) RETURNING id"),
+                {"email": f"opening-journal-{uuid4()}@example.test"},
+            )
+            root = await db.scalar(text("SELECT initialize_portfolio(:owner)"), {"owner": owner})
+            if book == "holding":
+                db.add(
+                    Holding(user_id=owner, portfolio_id=root, coin_id=binding.coin_id, quantity=1)
+                )
+            else:
+                await acquire_stock_gate(db, binding.coin_id)
+                db.add(
+                    StockOwnershipMovement(
+                        coin_id=binding.coin_id,
+                        user_id=owner,
+                        portfolio_id=root,
+                        sequence=1,
+                        economic_at=origin,
+                        recorded_at=origin,
+                        quantity=1,
+                        before_quantity=0,
+                        after_quantity=1,
+                        before_basis=0,
+                        after_basis=25,
+                        unit_epoch=0,
+                        cause_kind="opening",
+                        causal_key="fixture-opening-journal-history",
+                    )
+                )
+
+    async with engine.connect() as connection, AsyncSession(connection) as db, db.begin():
+        await db.execute(text("SET LOCAL ROLE birja_scheduler"))
+        previous = await load_catalog_action_authority(
+            db, binding.coin_id, checked, allow_fixture=True, **scope
+        )
+        assert previous is not None and previous.journal_origin == origin
+        authority = await stock_actions._start_empty_catalog_journal(db, previous, scope)
+        state = await db.get(StockActionState, binding.coin_id)
+        coverage = await db.get(StockCatalogActionCoverage, binding.coin_id)
+        assert state.valid_until is None and coverage.valid_until is None
+        assert state.journal_start_at == state.complete_from == coverage.journal_origin
+        if book != "empty":
+            assert authority == previous and state.staged_continuation is not None
+            return
+        assert state.staged_continuation == {}
+        assert checked - stock_actions.CATALOG_OPENING_REPLAY <= authority.journal_origin < checked
+        assert await stock_actions._start_empty_catalog_journal(db, authority, scope) == authority
+
+    await demand_action_scope(catalog_monitor, redis_client)
+    with respx.mock() as router:
+        router.get("https://data.alpaca.markets/v1/corporate-actions").respond(
+            200, json={"corporate_actions": {}, "next_page_token": None}
+        )
+        replay = router.get(url__startswith="https://stream.data.alpaca.markets/").respond(
+            200, content=b"", headers={"Content-Type": "text/event-stream"}
+        )
+        async with httpx.AsyncClient(trust_env=False) as http:
+            assert (await cycle((factory, settings, origin), redis_client, http)).status == "ok"
+        assert replay.calls.last.request.url.params["since"] == authority.journal_origin.isoformat()
+    async with factory() as db:
+        coverage = await db.get(StockCatalogActionCoverage, binding.coin_id)
+        assert coverage.journal_origin == authority.journal_origin
+        assert coverage.valid_until > checked
 
 
 async def test_catalog_action_candidates_keep_only_active_positive_holdings_when_unselected(

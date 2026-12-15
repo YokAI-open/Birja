@@ -31,7 +31,7 @@ from app.models.corporate_action import (
     StockOwnershipMovement,
 )
 from app.models.stock_catalog_finance import StockCatalogActionCoverage
-from app.models.trade import Holding
+from app.models.trade import Holding, Trade
 from app.services.alpaca_actions import (
     ActionBatch,
     ActionBudget,
@@ -69,6 +69,7 @@ from app.tasks.stock_scheduler import _RELEASE_LUA, _admissions, reserve_account
 LOCK_KEY = "sim:stock:actions:lock"
 WINDOW_KEY = "sim:stock:actions:window"
 NEXT_COHORT_KEY = "sim:stock:actions:next-cohort"
+CATALOG_OPENING_REPLAY = timedelta(minutes=5)
 REPLAY_RESIZE_REASONS = frozenset(
     {"response_limit", "byte_budget", "mutation_budget", "replay_timeout"}
 )
@@ -1389,6 +1390,82 @@ def _catalog_cohort_key(proofs: list[tuple[int, str]]) -> str:
     return sha256(json.dumps(sorted(proofs)).encode()).hexdigest()
 
 
+async def _start_empty_catalog_journal(
+    db: AsyncSession, authority: CatalogActionAuthority, scope: _Scope
+) -> CatalogActionAuthority:
+    """Set a recent beginning for an unverified listing with no ownership history."""
+    coin_id = authority.binding.coin_id
+    await lock_catalog_action_scope(db)
+    checked = await acquire_stock_gate(db, coin_id)
+    if authority != await load_catalog_action_authority(
+        db, coin_id, checked, allow_fixture=authority.is_fixture, **scope
+    ):
+        raise ActionError("admission_changed")
+    state = await db.get(StockActionState, coin_id, populate_existing=True)
+    coverage = await db.get(StockCatalogActionCoverage, coin_id, populate_existing=True)
+    if (
+        state is None
+        or authority.journal_origin != authority.promoted_at
+        or state.health == "current"
+        or state.covered_until is not None
+        or state.valid_until is not None
+        or state.unit_epoch != 0
+        or state.sequence != 0
+        or state.quote_not_before is not None
+        or state.next_blocking_at is not None
+        or (state.staged_continuation or {}).get("last_completed") is not None
+        or (
+            coverage is not None
+            and (
+                coverage.covered_until is not None
+                or coverage.valid_until is not None
+                or (coverage.catalog_id, coverage.listing_id, coverage.admission_id)
+                != (
+                    authority.binding.catalog_id,
+                    authority.binding.listing_id,
+                    authority.admission_id,
+                )
+            )
+        )
+    ):
+        return authority
+    if await db.scalar(
+        select(
+            select(Trade.id).where(Trade.coin_id == coin_id).exists()
+            | select(StockOwnershipMovement.id)
+            .where(StockOwnershipMovement.coin_id == coin_id)
+            .exists()
+            | select(Holding.id)
+            .where(Holding.coin_id == coin_id, or_(Holding.quantity != 0, Holding.cost_basis != 0))
+            .exists()
+            | select(StockDividendEntitlement.id)
+            .join(StockActionEvent, StockActionEvent.id == StockDividendEntitlement.event_id)
+            .where(StockActionEvent.coin_id == coin_id)
+            .exists()
+        )
+    ):
+        return authority
+    # Retain overlap with the maximum quote age while avoiding a replay from
+    # the date the listing was added, before any portfolio could own it.
+    origin = max(authority.journal_origin, checked - CATALOG_OPENING_REPLAY)
+    if origin == authority.journal_origin:
+        return authority
+    state.journal_start_at = state.complete_from = origin
+    state.checked_at = state.coverage_start = state.cursor = None
+    state.staged_continuation = {}
+    if coverage is not None:
+        coverage.journal_origin = origin
+        coverage.observed_at = checked
+        coverage.coverage_start = coverage.cursor = None
+    await db.flush()
+    updated = await load_catalog_action_authority(
+        db, coin_id, checked, allow_fixture=authority.is_fixture, **scope
+    )
+    if updated is None or updated != replace(authority, journal_origin=origin):
+        raise ActionError("admission_changed")
+    return updated
+
+
 async def _prepare_catalog_action(
     db: AsyncSession,
     authority: CatalogActionAuthority,
@@ -1729,13 +1806,32 @@ async def _refresh_catalog(
     reserve_featured: bool = False,
 ) -> CycleResult:
     scope: _Scope = {"account": settings.stock_data_account, "server": settings.stock_data_server}
+
+    async def lease() -> bool:
+        return await redis.get(LOCK_KEY) == token
+
+    if not source_only:
+        refreshed = []
+        for authority in authorities:
+            if (
+                not authority.is_fixture
+                and authority.policy is not None
+                and authority.journal_origin == authority.promoted_at
+                and authority.journal_origin < now() - CATALOG_OPENING_REPLAY
+            ):
+                budget.remaining(persistence=True)
+                async with sessionmaker.begin() as db:
+                    if not await lease():
+                        raise ActionError("lease")
+                    authority = await _start_empty_catalog_journal(db, authority, scope)
+                    if not await lease():
+                        raise ActionError("lease")
+            refreshed.append(authority)
+        authorities = tuple(refreshed)
     policies = [a.policy for a in authorities if a.policy is not None]
     if not policies:
         raise ActionError("admission")
     cap = min(p.requests_per_minute for p in policies)
-
-    async def lease() -> bool:
-        return await redis.get(LOCK_KEY) == token
 
     async def evidence() -> ActionEvidence:
         async with sessionmaker() as db:
