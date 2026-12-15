@@ -1546,6 +1546,11 @@ CASH_REVIEW_SOURCE_SHA256 = {
     'backend/app/tasks/stock_dividend_activation.py': '8abc90a295249f5f098718afc3639cb7166a26cf0715172f70eab7f0161e1959',
     'deploy/db/bootstrap-roles.sql': '34f3f4f8ab3d8f639133cee4a1ea3a105c176940d9eb6c55c5ea770930bbf17a',
 }
+CASH_REVIEW_SOURCE_PROFILES = (
+    CASH_REVIEW_SOURCE_SHA256,
+    {**CASH_REVIEW_SOURCE_SHA256,
+     'backend/app/tasks/stock_actions.py': '4cf99a0e9c169830eb5a042205c5bd47601ac83be16194b7da77c1ca139d7148'},
+)
 
 # Measured on the populated 0031 source and its independent no-ACL clone.
 BOND_SCHEMA_SHA256 = '60e5f4634be2730110d5768967955fe60acc9425962fb559b5b39ab73a491196'
@@ -1574,7 +1579,7 @@ def require_closure_source(root=None, *, revision='0023', allow_successor=True):
     profiles = ((CLOSURE_SOURCE_SHA256,), (REPORTED_HALT_SOURCE_SHA256,), (CATALOG_SOURCE_SHA256,),
                 (CATALOG_FINANCE_SOURCE_SHA256,), (CATALOG_NYSE_SOURCE_SHA256,),
                 DAILY_VALUE_SOURCE_PROFILES, (DIVIDEND_LAUNCH_SOURCE_SHA256,), BOND_SOURCE_PROFILES,
-                (METAL_SOURCE_SHA256,), (CASH_REVIEW_SOURCE_SHA256,))
+                (METAL_SOURCE_SHA256,), CASH_REVIEW_SOURCE_PROFILES)
     index = CLOSURE_REVISIONS.index(revision)
     profiles = profiles[index:] if allow_successor else profiles[index:index + 1]
 

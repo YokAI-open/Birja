@@ -50,6 +50,7 @@ class CatalogActionAuthority:
     aliases: tuple[CatalogActionAlias, ...] = ()
     ambiguous_symbols: frozenset[str] = frozenset()
     dividend_evidence: tuple[ReviewedDividend, ...] = ()
+    promoted_at: datetime | None = None
 
     @property
     def known_symbols(self) -> frozenset[str]:
@@ -249,6 +250,7 @@ async def load_catalog_action_authority(
         aliases,
         collisions,
         dividend_evidence,
+        promoted_at=row.promoted_at,
     )
 
 

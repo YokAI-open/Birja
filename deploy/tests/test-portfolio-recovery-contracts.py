@@ -890,6 +890,7 @@ class PortfolioRecoveryContracts(unittest.TestCase):
                                    transition=receipt,
                                    inherited_fd=str(lock.fileno()), synthetic_root=host)
                     for wrong in (
+                        {'same_stock_schema': True},
                         {'previous_sha': '2' * 64},
                         {'transition': receipt | {'source_revision': '0029'}},
                         {'transition': receipt | {'serving_ready': False}},

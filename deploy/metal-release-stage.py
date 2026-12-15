@@ -70,7 +70,7 @@ def now():
 
 
 def stock_update(request):
-    return request.get("previous_revision") == "0033"
+    return request.get("previous_revision") in {"0033", "0034"}
 
 
 def successor_revision(request):
@@ -131,7 +131,7 @@ def validate_request(value, tested_source, hostname, *, stock=False):
     require(type(value["format"]) is int and value["format"] == 1 and value["approved_host"] == hostname)
     require(ops.hex_id(tested_source, 40) and value["release"] == tested_source)
     require(ops.hex_id(value["previous_release"], 40) and value["previous_release"] != tested_source)
-    require(value["previous_revision"] == ("0033" if stock else "0031")
+    require(value["previous_revision"] in ({"0033", "0034"} if stock else {"0031"})
             and value["previous_collection_enabled"] is stock)
     require(type(value["hosted_run_id"]) is int and value["hosted_run_id"] > 0)
     require(type(value["review_revision"]) is int and value["review_revision"] > 0)
@@ -237,7 +237,7 @@ def predecessor(request, release, backup, lock, *, require_writers=True):
     live = ops.protected(ops.STATE / "deploys.log").read_text().splitlines()[-1].split()
     require(len(live) == 4 and live[1] == head)
     if stock_update(request):
-        require(live[3] == OPERATION)
+        require(live[3] == (STOCK_OPERATION if request["previous_revision"] == "0034" else OPERATION))
     module = ops.load_module("metal_predecessor_bindings", release / "deploy/datastore-bindings.py")
     binding = module.read_bindings()
     require(all(binding["volumes"][name]["candidate"] == request["volumes"][name]["original"]
@@ -278,7 +278,8 @@ def check_volume_capacity(request, volumes):
 
 def read_predecessor_tools(request):
     previous = ops.RECOVERY / "releases" / request["previous_archive_sha256"]
-    ops.verify_recovery(previous, version=11 if stock_update(request) else 10)
+    version = {"0031": 10, "0033": 11, "0034": 12}[request["previous_revision"]]
+    ops.verify_recovery(previous, version=version)
     backup = ops.load_module("metal_predecessor_backup", previous / "deploy/backup-snapshot.py")
     return previous, backup
 
@@ -954,6 +955,7 @@ class MetalCutover(ops.ProductionCutover):
         installed = self.restore.activate_staged(
             self.archive, self.request["archive_sha256"], previous_sha=self.original_recovery.name,
             source_root=ROOT, required_profile=self.profile, inherited_fd=str(self.lock.fileno()),
+            same_stock_schema=self.request["previous_revision"] == "0034",
             transition={"source_release": self.source, "source_revision": self.target,
                         "serving_ready": True, "writes_may_have_started": True, "backup_config_sha256": config_sha,
                         "volumes": {name: pair["candidate"] for name, pair in self.binding["volumes"].items()}},

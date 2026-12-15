@@ -131,6 +131,13 @@ class RequestContracts(unittest.TestCase):
             "maintenance_start": "2026-12-14T23:55:00Z", "maintenance_end": "2026-12-15T00:40:00Z",
         }
         self.assertEqual(stage.validate_request(value, SOURCE, socket.gethostname(), stock=True), value)
+        runtime_update = value | {"previous_revision": "0034"}
+        self.assertEqual(stage.validate_request(runtime_update, SOURCE, socket.gethostname(), stock=True), runtime_update)
+        self.assertEqual(stage.successor_revision(runtime_update), "0034")
+        with (patch.object(stage.ops, "verify_recovery") as verify,
+              patch.object(stage.ops, "load_module")):
+            previous, _ = stage.read_predecessor_tools(runtime_update)
+            verify.assert_called_once_with(previous, version=12)
         for invalid in (value | {"previous_collection_enabled": False}, request()):
             with self.assertRaises(ValueError):
                 stage.validate_request(invalid, SOURCE, socket.gethostname(), stock=True)

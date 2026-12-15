@@ -31,7 +31,7 @@ from app.models.corporate_action import (
     StockOwnershipMovement,
 )
 from app.models.stock_catalog_finance import StockCatalogActionCoverage
-from app.models.trade import Holding
+from app.models.trade import Holding, Trade
 from app.services.alpaca_actions import (
     ActionBatch,
     ActionBudget,
@@ -69,6 +69,7 @@ from app.tasks.stock_scheduler import _RELEASE_LUA, _admissions, reserve_account
 LOCK_KEY = "sim:stock:actions:lock"
 WINDOW_KEY = "sim:stock:actions:window"
 NEXT_COHORT_KEY = "sim:stock:actions:next-cohort"
+CATALOG_OPENING_REPLAY = timedelta(minutes=5)
 REPLAY_RESIZE_REASONS = frozenset(
     {"response_limit", "byte_budget", "mutation_budget", "replay_timeout"}
 )
@@ -769,6 +770,10 @@ async def _replay_step(
     if cursor.terminal is None:
         lookback = timedelta(hours=REPLAY_ANCHOR_LOOKBACK_HOURS[cursor.search])
         since = max(frontier, target - lookback)
+        if cursor.search == 0:
+            # Start at the accepted cursor so a dense recent window does not
+            # return the same first page when we look for a later terminal ID.
+            since = max(since, cursor.at)
         discovery = await fetch({"since": since, "until": target})
         if discovery.complete and since == frontier:
             start, next_end, terminal, reason = _replay_progress(
@@ -965,6 +970,7 @@ async def _refresh(
     replay_cursor = (
         None if source_only else _replay_cursor(prior.get("replay_cursor"), since, until)
     )
+    resume_by_id = replay_cursor is not None
     blocked = set(cast(list[int], prior.get("blocked_coins", [])))
     observations = int(prior.get("observations", 0))
     rest_retried = bool(prior.get("rest_retried"))
@@ -975,6 +981,7 @@ async def _refresh(
     batches: list[ActionBatch] = []
     id_coins: dict[str, int] = {}
     replay_attempted = False
+    replay_advanced = False
 
     def progress() -> dict[str, Any]:
         return {
@@ -1097,16 +1104,21 @@ async def _refresh(
             **bounds,
         )
 
-    async def replay_next() -> None:
+    async def replay_next(*, extra_slice: bool = False) -> None:
         nonlocal \
             replay_attempted, \
+            replay_advanced, \
             frontier, \
             next_replay_end, \
             terminal, \
             reason, \
             observations, \
             replay_cursor
-        if terminal is not None or replay_attempted or budget.attempts >= budget.max_attempts:
+        if (
+            terminal is not None
+            or (replay_attempted and not extra_slice)
+            or budget.attempts >= budget.max_attempts
+        ):
             return
         replay_attempted = True
         step = await _replay_step(
@@ -1117,6 +1129,14 @@ async def _refresh(
             replay_start,
             replay_cursor,
             allow_cursor=not source_only,
+        )
+        replay_advanced = step.frontier > frontier or (
+            step.cursor is not None
+            and (
+                replay_cursor is None
+                or step.cursor.position > replay_cursor.position
+                or (replay_cursor.terminal is None and step.cursor.terminal is not None)
+            )
         )
         frontier, next_replay_end, terminal = step.frontier, step.end, step.terminal
         replay_cursor, reason = step.cursor, step.reason
@@ -1157,6 +1177,19 @@ async def _refresh(
             await replay_next()
         if next_date > horizon:
             await replay_next()
+            # Keep one full request and its persistence time for known IDs.
+            while resume_by_id and replay_advanced and not blocked and terminal is None:
+                quota = budget.observed_quota
+                if (
+                    budget.attempts + 1 >= budget.max_attempts
+                    or budget.mutations >= budget.max_mutations
+                    or budget.total_bytes >= budget.max_total_bytes
+                    or (quota is not None and quota.resets_at > now() and quota.remaining <= 1)
+                    or budget.remaining(persistence=True)
+                    <= 2 * budget.attempt_seconds + budget.persistence_reserve_seconds
+                ):
+                    break
+                await replay_next(extra_slice=True)
             if any(batch.observations for batch in batches):
                 # Durable rows participate in the frozen scope; the same
                 # transactions record the accepted discovery/replay progress.
@@ -1355,6 +1388,82 @@ def _catalog_proof_key(
 
 def _catalog_cohort_key(proofs: list[tuple[int, str]]) -> str:
     return sha256(json.dumps(sorted(proofs)).encode()).hexdigest()
+
+
+async def _start_empty_catalog_journal(
+    db: AsyncSession, authority: CatalogActionAuthority, scope: _Scope
+) -> CatalogActionAuthority:
+    """Set a recent beginning for an unverified listing with no ownership history."""
+    coin_id = authority.binding.coin_id
+    await lock_catalog_action_scope(db)
+    checked = await acquire_stock_gate(db, coin_id)
+    if authority != await load_catalog_action_authority(
+        db, coin_id, checked, allow_fixture=authority.is_fixture, **scope
+    ):
+        raise ActionError("admission_changed")
+    state = await db.get(StockActionState, coin_id, populate_existing=True)
+    coverage = await db.get(StockCatalogActionCoverage, coin_id, populate_existing=True)
+    if (
+        state is None
+        or authority.journal_origin != authority.promoted_at
+        or state.health == "current"
+        or state.covered_until is not None
+        or state.valid_until is not None
+        or state.unit_epoch != 0
+        or state.sequence != 0
+        or state.quote_not_before is not None
+        or state.next_blocking_at is not None
+        or (state.staged_continuation or {}).get("last_completed") is not None
+        or (
+            coverage is not None
+            and (
+                coverage.covered_until is not None
+                or coverage.valid_until is not None
+                or (coverage.catalog_id, coverage.listing_id, coverage.admission_id)
+                != (
+                    authority.binding.catalog_id,
+                    authority.binding.listing_id,
+                    authority.admission_id,
+                )
+            )
+        )
+    ):
+        return authority
+    if await db.scalar(
+        select(
+            select(Trade.id).where(Trade.coin_id == coin_id).exists()
+            | select(StockOwnershipMovement.id)
+            .where(StockOwnershipMovement.coin_id == coin_id)
+            .exists()
+            | select(Holding.id)
+            .where(Holding.coin_id == coin_id, or_(Holding.quantity != 0, Holding.cost_basis != 0))
+            .exists()
+            | select(StockDividendEntitlement.id)
+            .join(StockActionEvent, StockActionEvent.id == StockDividendEntitlement.event_id)
+            .where(StockActionEvent.coin_id == coin_id)
+            .exists()
+        )
+    ):
+        return authority
+    # Retain overlap with the maximum quote age while avoiding a replay from
+    # the date the listing was added, before any portfolio could own it.
+    origin = max(authority.journal_origin, checked - CATALOG_OPENING_REPLAY)
+    if origin == authority.journal_origin:
+        return authority
+    state.journal_start_at = state.complete_from = origin
+    state.checked_at = state.coverage_start = state.cursor = None
+    state.staged_continuation = {}
+    if coverage is not None:
+        coverage.journal_origin = origin
+        coverage.observed_at = checked
+        coverage.coverage_start = coverage.cursor = None
+    await db.flush()
+    updated = await load_catalog_action_authority(
+        db, coin_id, checked, allow_fixture=authority.is_fixture, **scope
+    )
+    if updated is None or updated != replace(authority, journal_origin=origin):
+        raise ActionError("admission_changed")
+    return updated
 
 
 async def _prepare_catalog_action(
@@ -1697,13 +1806,32 @@ async def _refresh_catalog(
     reserve_featured: bool = False,
 ) -> CycleResult:
     scope: _Scope = {"account": settings.stock_data_account, "server": settings.stock_data_server}
+
+    async def lease() -> bool:
+        return await redis.get(LOCK_KEY) == token
+
+    if not source_only:
+        refreshed = []
+        for authority in authorities:
+            if (
+                not authority.is_fixture
+                and authority.policy is not None
+                and authority.journal_origin == authority.promoted_at
+                and authority.journal_origin < now() - CATALOG_OPENING_REPLAY
+            ):
+                budget.remaining(persistence=True)
+                async with sessionmaker.begin() as db:
+                    if not await lease():
+                        raise ActionError("lease")
+                    authority = await _start_empty_catalog_journal(db, authority, scope)
+                    if not await lease():
+                        raise ActionError("lease")
+            refreshed.append(authority)
+        authorities = tuple(refreshed)
     policies = [a.policy for a in authorities if a.policy is not None]
     if not policies:
         raise ActionError("admission")
     cap = min(p.requests_per_minute for p in policies)
-
-    async def lease() -> bool:
-        return await redis.get(LOCK_KEY) == token
 
     async def evidence() -> ActionEvidence:
         async with sessionmaker() as db:
@@ -2138,6 +2266,8 @@ async def run_stock_action_cycle(
                     sessionmaker, redis, http, settings, token, now, budget, **policy
                 )
             original_attempts = budget.max_attempts
+            original_mutations = budget.max_mutations
+            original_bytes = budget.max_total_bytes
             if legacy_approved and original_attempts == 1:
                 if await redis.get(NEXT_COHORT_KEY) == "featured":
                     await redis.set(NEXT_COHORT_KEY, "catalog", ex=300)
@@ -2158,6 +2288,10 @@ async def run_stock_action_cycle(
                 )
             if legacy_approved and original_attempts > 1:
                 budget.max_attempts = max(1, original_attempts // 2)
+                # The provider streams US-wide events for both cohorts. A
+                # catalog replay can spend its frame budget in one response.
+                budget.max_mutations = max(1, original_mutations // 2)
+                budget.max_total_bytes = max(1, original_bytes // 2)
             try:
                 catalog_result = await _refresh_catalog(
                     sessionmaker,
@@ -2176,6 +2310,8 @@ async def run_stock_action_cycle(
                 catalog_result = CycleResult("source_error")
             finally:
                 budget.max_attempts = original_attempts
+                budget.max_mutations = original_mutations
+                budget.max_total_bytes = original_bytes
             if legacy_approved:
                 legacy_result = await _refresh(
                     sessionmaker, redis, http, settings, token, now, budget, **policy
