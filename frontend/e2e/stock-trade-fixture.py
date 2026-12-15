@@ -404,6 +404,7 @@ def catalog_manifest(now, reused, traded_reused=False):
             None,
         ),
         ("nasdaqlisted", 4, CATALOG_MIXED, "mixed", "Synthetic Mixed Research", None, None),
+        ("nasdaqlisted", 5, "AAPL", "featured-apple", "Apple Inc.", None, None),
         (
             "otherlisted",
             1,
@@ -420,7 +421,7 @@ def catalog_manifest(now, reused, traded_reused=False):
             row_key=f"{source}:{position}",
             row_digest=digest(f"{source}:{ticker}:{identity}"),
             ticker=ticker,
-            listing_exchange=CATALOG_VENUES[ticker],
+            listing_exchange="NASDAQ" if source == "nasdaqlisted" else "NYSE",
             company_name=name,
             name_source=source,
             classification="common_stock",
@@ -441,7 +442,7 @@ def catalog_manifest(now, reused, traded_reused=False):
                 artifact="nasdaqlisted",
                 sha256=digest(f"NASDAQ:{now}"),
                 published_at=now - timedelta(minutes=2),
-                row_count=4,
+                row_count=5,
             ),
             SourceEvidence(
                 artifact="otherlisted",
@@ -619,6 +620,7 @@ async def prepare_catalog(reused, traded_reused=False):
                 select(StockCatalogListing).where(
                     StockCatalogListing.generation_id == receipt.generation_id,
                     StockCatalogListing.state == "active",
+                    StockCatalogListing.ticker != "AAPL",
                 )
             )
             for listing in listings.all():

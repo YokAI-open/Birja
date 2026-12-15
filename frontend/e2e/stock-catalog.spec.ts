@@ -237,6 +237,18 @@ test("Phase 23 catalog ranges bind exact identity and preview uses the current c
   await captureMarkets(page, testInfo, "catalog-mobile");
 });
 
+test("featured stock search opens its existing trade ticket", async ({ page }) => {
+  await openStocks(page);
+  const [apple] = await searchFor(page, "AAPL");
+  expect(apple.company_name).toBe("Apple Inc.");
+  await stock(page, /AAPL/).press("Enter");
+  const action = page.getByRole("link", { name: "Trade AAPL", exact: true });
+  await expect(action).toHaveAttribute("href", /trade\/stocks\/AAPL$/);
+  expect(observedQuotes()).toEqual([]);
+  await action.click();
+  await expect(page.getByRole("heading", { name: "Trade AAPL", exact: true })).toBeVisible();
+});
+
 test("catalog searches names, classes and aliases and prices only a keyboard selection", async ({
   page,
 }, testInfo) => {

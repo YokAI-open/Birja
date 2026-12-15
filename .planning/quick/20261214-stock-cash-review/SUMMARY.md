@@ -21,3 +21,7 @@ The hosted test run at `55e8c57d` passed 4,926 backend tests and the real Postgr
 The wider isolated stock-action suite passed 190 tests and covered all 909 statements and 320 branches. The browser rerun found a returning-user fixture that submitted the already-used first sign-in code. The fixture now waits for the second code, and the isolated scenario passed.
 
 The operator also reviewed and mapped 42 unchanged listings with a new provider asset ID and no earlier financial activity. The review required the same verified share-class identity, listing fields and provider name. PostgreSQL rehearsal preserved the prior mapping and financial identity, and production now confirms 4,841 mapped listings out of 4,883. Forty-two remain unresolved, including 15 identity conflicts, 25 provider nontradable listings and two absent exact provider listings.
+
+Searching for a featured stock could select its catalog entry, which has no catalog trading binding by design. Markets now uses the featured quote and trade ticket for an exact match on active ticker and exchange. Other listings still use their selected catalog identity. The focused Microsoft test verifies the price, the owned ticket route and the absence of a catalog quote request. All 1,539 frontend unit tests passed with 91.45% branch coverage.
+
+The isolated browser suite exercised a real catalog search with a featured Apple entry and confirmed that it opened the featured trade ticket. The existing keyboard-driven search for an out-of-list stock passed in the same run.

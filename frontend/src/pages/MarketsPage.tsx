@@ -772,7 +772,18 @@ export default function MarketsPage({
     : catalogIntent
       ? undefined
       : (results.find(({ key }) => key === selection) ?? results[0]);
-  const catalogListing = asset?.listing;
+  const catalogMatch = asset?.listing;
+  const stock = stockMarket
+    ? stockItems.find(
+        ({ symbol, listing_exchange }) =>
+          symbol === asset?.symbol &&
+          (!catalogMatch ||
+            (catalogMatch.state === "active" &&
+              catalogMatch.listing_exchange === listing_exchange)),
+      )
+    : undefined;
+  // The catalog indexes featured listings as well. They use the featured quote and ticket.
+  const catalogListing = stock ? undefined : catalogMatch;
   const versionChanged =
     catalogListing !== undefined &&
     catalogListing.listing_version !== catalogIntent?.listing_version;
@@ -805,10 +816,6 @@ export default function MarketsPage({
     (!listingChanged && !missingListing && selectedQuote.isError) || catalogMark?.retryable;
   const coin = stockMarket ? undefined : coins.find(({ symbol }) => symbol === asset?.symbol);
   const discoveryOnly = !stockMarket && !coin;
-  const stock =
-    stockMarket && !catalogListing
-      ? stockItems.find(({ symbol }) => symbol === asset?.symbol)
-      : undefined;
   const marketClosed = catalogListing ? catalogMark?.closed : stock?.session.state === "closed";
   const nextOpen = catalogListing ? quoteView?.session.next_open_at : stock?.session.next_open_at;
   const elapsed = Math.max(0, Math.floor((now - prices.dataUpdatedAt) / 1000));
@@ -849,7 +856,7 @@ export default function MarketsPage({
         ? "Trade"
         : "Check price";
   const prefix = portfolioId ? `/portfolios/${encodeURIComponent(portfolioId)}` : "";
-  const rawPrice = catalogMark?.quote?.mid ?? asset?.price;
+  const rawPrice = catalogMark?.quote?.mid ?? stockQuote?.mid ?? asset?.price;
   const price = rawPrice ? formatUnitPrice(rawPrice) : null;
   const closingMarkTime = marketClosed
     ? (catalogMark?.quote?.event_at ?? stockQuote?.event_at)
