@@ -969,6 +969,7 @@ async def _refresh(
     replay_cursor = (
         None if source_only else _replay_cursor(prior.get("replay_cursor"), since, until)
     )
+    resume_by_id = replay_cursor is not None
     blocked = set(cast(list[int], prior.get("blocked_coins", [])))
     observations = int(prior.get("observations", 0))
     rest_retried = bool(prior.get("rest_retried"))
@@ -1176,7 +1177,7 @@ async def _refresh(
         if next_date > horizon:
             await replay_next()
             # Keep one full request and its persistence time for known IDs.
-            while not source_only and replay_advanced and not blocked and terminal is None:
+            while resume_by_id and replay_advanced and not blocked and terminal is None:
                 quota = budget.observed_quota
                 if (
                     budget.attempts + 1 >= budget.max_attempts

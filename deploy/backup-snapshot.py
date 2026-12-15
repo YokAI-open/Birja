@@ -1549,7 +1549,7 @@ CASH_REVIEW_SOURCE_SHA256 = {
 CASH_REVIEW_SOURCE_PROFILES = (
     CASH_REVIEW_SOURCE_SHA256,
     {**CASH_REVIEW_SOURCE_SHA256,
-     'backend/app/tasks/stock_actions.py': '273fba11751065323a04d61d379df8e35f84055fdcf2c54583c7e5d965f05161'},
+     'backend/app/tasks/stock_actions.py': '8d11c8673fa32c18963e747b831e0b89a9c827bfa32902fa195b11cd57a65146'},
 )
 
 # Measured on the populated 0031 source and its independent no-ACL clone.
