@@ -103,11 +103,12 @@ async function openCreate(page: Page, name: string, description = "") {
 async function submitCreate(page: Page) {
   await page.locator("form").getByRole("button", { name: "Create portfolio", exact: true }).click();
 }
-async function signIn(page: Page, email: string) {
+async function signBackIn(page: Page, email: string) {
+  const previous = await readCodeFromLogs(email);
   await page.goto("/");
   await page.getByLabel("Email", { exact: true }).fill(email);
   await button(page, "Send code").click();
-  await page.getByLabel("6-digit code").fill(await readCodeFromLogs(email));
+  await page.getByLabel("6-digit code").fill(await readCodeFromLogs(email, previous));
   await button(page, "Sign in").click();
   await expect(page.getByRole("heading", { name: "Markets", exact: true })).toBeVisible();
 }
@@ -655,7 +656,7 @@ test("Phase13 zero-book returning identity gets no implicit grant and closed nam
   await overview(page);
   await expect(page.getByRole("heading", { name: "No portfolios yet", exact: true })).toBeVisible();
   await signOut(page);
-  await signIn(page, email);
+  await signBackIn(page, email);
   expect(await list(page)).toEqual([]);
   expect(fixture("economic", email)).toEqual(before);
   await overview(page);
