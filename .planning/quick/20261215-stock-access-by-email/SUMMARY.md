@@ -16,3 +16,13 @@ The focused backend run passed 93 tests, and an 18-test follow-up verified the
 daily-value regression and the affected stock and chart APIs. Chromium rendered
 both Market variants and refused an unlisted direct stock route using synthetic
 data. The listed Markets screenshot matched the release README image.
+
+## Release CI follow-up
+
+PR #89 on `92875e37` exposed an outdated pin in the recovery source profiles.
+The correction binds the current dividend activation source while retaining
+both prior schema `0034` profiles. The latest candidate and serving predecessor
+both passed exact source checks. Local image and recovery verification passed,
+including 131 CI contracts, 22 recovery contract tests and the real PostgreSQL
+stock recovery suite against disposable databases. CI must rerun on the
+corrected commit.
