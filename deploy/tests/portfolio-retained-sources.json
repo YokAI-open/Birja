@@ -82,5 +82,13 @@
     "archive_sha256": "d848043d379d51eab0e3ebfbe5072e5e8fb0a001d91f742437f30e02ac89dae9",
     "app_tree": "58798bed30e4faf254f72bcf68db6c35b586d995",
     "alembic_tree": "44567c952adb29eea4de7e796a6b104211443f71"
+  },
+  "portfolio0033": {
+    "revision": "0033",
+    "payload_version": 11,
+    "commit": "8d741faabfa443c8734f82139e7909b28ffd876e",
+    "archive_sha256": "3ebb75d1e8ed6f20d75218ba208d89d75e8f791a8656f54d2dba55fbb2ca7a52",
+    "app_tree": "7a203054dab5417956e599d4df0512e052fee3b8",
+    "alembic_tree": "64aaa8bbebadf81369c076d93811b8ca969f440f"
   }
 }

@@ -10,6 +10,7 @@ import pytest_asyncio
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import DBAPIError
 
+from app.db.portfolio_bootstrap import CURRENT_PORTFOLIO_REVISION
 from app.models.corporate_action import StockOwnershipMovement, StockSplitApplication
 from app.models.price import Coin
 from app.models.stock import StockDataAdmission
@@ -62,7 +63,7 @@ async def stock_authority_case(strategy_books, engine):
         tx = await conn.begin()
         assert (
             await conn.execute(text("SELECT version_num FROM alembic_version"))
-        ).scalar_one() == "0033"
+        ).scalar_one() == CURRENT_PORTFOLIO_REVISION
         await conn.execute(
             text(
                 "SELECT pg_advisory_xact_lock(hashtextextended("
@@ -238,10 +239,11 @@ async def test_closed_sibling_remains_exact_through_two_later_epochs(strategy_ev
     assert (await delete(api, roots[0], intent("Patient"))).status_code == 200
     async with api.migrator.connect() as conn:
         before = await frozen_financial_snapshot(conn, int(roots[0]))
-    for hours, quantity, epoch in ((24, 8, 1), (1, 16, 2)):
+    # Distinct dates keep these two splits separate even just after midnight.
+    for days, quantity, epoch in ((2, 8, 1), (1, 16, 2)):
         split = split_action(
             replace(action, provider_event_id=str(uuid4()), payable_date=now.date()),
-            now - timedelta(hours=hours),
+            now - timedelta(days=days),
             new_rate=Decimal(2),
         )
         async with scheduler(engine) as db:

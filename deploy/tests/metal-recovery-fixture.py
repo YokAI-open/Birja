@@ -48,23 +48,26 @@ def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def campaign(ops, root, archive, archive_sha):
+def campaign(ops, root, archive, archive_sha, *, target="0033"):
     """Reuse the owned provider-free TLS transport, snapshot and clone guards."""
     recovery = ops.r
+    assert target in {"0033", "0034"}
 
     class MetalRecovery(ops.BondRecoveryCampaign):
         def __init__(self):
             super().__init__(root, archive, archive_sha, None, None)
             self.name = f"birja-metal-recovery-{self.fixture_id}"
             self.labels = {"org.birja.fixture": "metal-recovery", MARKER: self.fixture_id}
+            self.target = target
 
         def stage(self, source, build_current):
             self.staged = recovery.bundle_stage(
-                self.archive, self.archive_sha, str(self.host), required_profile="deploy-recovery-v12"
+                self.archive, self.archive_sha, str(self.host),
+                required_profile="deploy-recovery-v13" if target == "0034" else "deploy-recovery-v12",
             )
             self.current, self.image = build_current(self, source)
             self.predecessors = {}
-            for revision in ("0031", "0032"):
+            for revision in (("0031", "0032", "0033") if target == "0034" else ("0031", "0032")):
                 lane = f"portfolio{revision}"
                 database_image = self.source.build_retained_image(
                     self.root / f"build-{revision}", archive=self.archive, archive_sha=self.archive_sha, lane=lane
@@ -115,7 +118,7 @@ def campaign(ops, root, archive, archive_sha):
                      "-v", "migrator_password=fixture-migrator-only")
 
         def migrate(self, postgres, network, revision, previous):
-            checkout, image = self.predecessors[revision] if revision != "0033" else (self.staged, self.image)
+            checkout, image = self.predecessors[revision] if revision != target else (self.staged, self.image)
             self.source.verify_image(image, json.loads(self.docker("image", "inspect", image["id"])))
             entered = time.monotonic()
             output = self.runtime(
@@ -129,7 +132,7 @@ def campaign(ops, root, archive, archive_sha):
                     "elapsed_seconds": round(time.monotonic() - entered, 3)}
 
         def witness_run(self, network, revision, name, prior=None, *, database=DATABASE):
-            image = self.predecessors[revision][1] if revision != "0033" else self.image
+            image = self.predecessors[revision][1] if revision != target else self.image
             self.source.verify_image(image, json.loads(self.docker("image", "inspect", image["id"])))
             inspected = self.owned("network", network)
             assert inspected["Internal"] and len(inspected["Containers"]) == 2
@@ -159,7 +162,12 @@ def campaign(ops, root, archive, archive_sha):
             compare_inherited(before, after)
             proof = self.witness_run(network, "0033", "capture", seeded)
             assert proof["check"]["new_metal_daily_rows"] >= 3
-            print(f"metal_recovery_origin={origin} upgraded_to=0033", file=sys.stderr, flush=True)
+            if target == "0034":
+                before_upgrade = self.witness_run(network, "0033", "inspect")
+                transitions.append(self.migrate(postgres, network, target, "0033"))
+                compare_inherited(before_upgrade, self.witness_run(network, target, "inspect"))
+                assert self.witness_run(network, target, "replay", proof)["additional_ledger_effects"] == 0
+            print(f"metal_recovery_origin={origin} upgraded_to={target}", file=sys.stderr, flush=True)
             authority = self.canonical(postgres, self.staged, DATABASE)["closure_contract"]
             result = {"origin": origin, "transitions": transitions, "inherited": before,
                       "capture": proof["check"], "authority": authority}
@@ -178,9 +186,9 @@ def campaign(ops, root, archive, archive_sha):
             return network, postgres
 
         def fresh_authority(self):
-            network, postgres = self.empty_database("fresh-0033")
-            self.migrate(postgres, network, "0033", None)
-            self.witness_run(network, "0033", "inspect")
+            network, postgres = self.empty_database("fresh-" + target)
+            self.migrate(postgres, network, target, None)
+            self.witness_run(network, target, "inspect")
             return self.canonical(postgres, self.staged, DATABASE)["closure_contract"]
 
         def restore_metals(self, postgres, expected_snapshot):
@@ -193,7 +201,7 @@ def campaign(ops, root, archive, archive_sha):
             restic = self.staged / "tools/restic"
             assert recovery.digest(restic) == recovery.RESTIC_SHA
             repo = self.root / "restic"
-            stage = self.root / "snapshot-0033"
+            stage = self.root / ("snapshot-" + target)
             stage.mkdir(mode=0o700)
             job = producer.Job({
                 "_synthetic": True, "state_dir": str(self.root), "password_file": str(self.password),
@@ -206,7 +214,7 @@ def campaign(ops, root, archive, archive_sha):
             job.bundle, job.start_utc, job.data_epoch = stage, producer.utc(), int(time.time())
             job.snapshot()
             expected = json.loads((stage / "manifest.json").read_text())
-            assert expected["revision"] == "0033"
+            assert expected["revision"] == target
             shutil.copyfile(self.archive, stage / "recovery.tar.gz")
             files = ("database.dump", "manifest.json", "recovery.tar.gz")
             flags = [restic, "--repo", repo, "--password-file", self.password, "--no-cache"]
@@ -224,13 +232,13 @@ def campaign(ops, root, archive, archive_sha):
                 pass
             else:
                 raise AssertionError("different encrypted snapshot accepted")
-            restored = self.root / "restored-0033"
+            restored = self.root / ("restored-" + target)
             self.command(*flags, "restore", "--verify", snapshot, "--target", restored, timeout=180)
             self.command(*flags, "check", "--read-data", timeout=180)
             for name in files:
                 assert recovery.digest(restored / name) == recovery.digest(stage / name), name
             assert recovery.digest(restored / "recovery.tar.gz") == self.archive_sha
-            network = self.network("restore-0033")
+            network = self.network("restore-" + target)
             clone = self.postgres(network, self.volume("restore-pg"))
             redis = self.redis(network, self.volume("restore-redis"))
             assert self.redis_cmd(redis, "DBSIZE") == b"0"
@@ -272,7 +280,7 @@ def campaign(ops, root, archive, archive_sha):
                 clone = self.restore_metals(postgres, expected_snapshot)
                 source_before = self.canonical(postgres, self.staged, DATABASE)
                 assert clone.canonical == source_before
-                replay = self.witness_run(clone.network, "0033", "replay", source, database=CLONE)
+                replay = self.witness_run(clone.network, target, "replay", source, database=CLONE)
                 assert self.canonical(clone.postgres, self.staged, CLONE) == clone.canonical
                 assert self.canonical(postgres, self.staged, DATABASE) == source_before
                 return clone.proof | {"replay": replay}
@@ -314,7 +322,7 @@ def require_snapshot(snapshot, expected):
 def checked_child(revision, database):
     url = urlsplit(os.environ["DATABASE_URL"])
     assert re.fullmatch(r"[a-f0-9]{32}", os.environ["BIRJA_METAL_RECOVERY_ID"])
-    assert revision in {"0031", "0032", "0033"} and database in {DATABASE, CLONE}
+    assert revision in {"0031", "0032", "0033", "0034"} and database in {DATABASE, CLONE}
     assert (url.scheme, url.hostname, url.port, url.username, url.path, url.query) == (
         "postgresql+asyncpg", "postgres", 5432, "birja_migrator", "/" + database, "",
     )
@@ -330,6 +338,13 @@ async def inspect_ledger(owner, revision):
             rows = (await db.execute(text(f"SELECT row_to_json(t)::text FROM {name} t ORDER BY 1 LIMIT 2001"))).scalars().all()
             assert len(rows) <= 2000
             result["tables"][name] = {"count": len(rows), "sha256": fingerprint(list(rows))}
+        if revision in {"0033", "0034"}:
+            rows = (await db.execute(text("""SELECT row_to_json(t)::text
+                FROM portfolio_daily_metal_values t ORDER BY 1 LIMIT 2001"""))).scalars().all()
+            assert len(rows) <= 2000
+            result["tables"]["portfolio_daily_metal_values"] = {
+                "count": len(rows), "sha256": fingerprint(list(rows)),
+            }
         prior = (await db.execute(text("SELECT id,row_to_json(c)::text FROM coins c WHERE asset_class<>'metal'"))).all()
         result["prior_assets"] = {str(key): fingerprint(row) for key, row in prior}
         roster = (await db.execute(text("SELECT id,symbol FROM coins WHERE asset_class='metal' ORDER BY id"))).all()

@@ -118,10 +118,31 @@ class RequestContracts(unittest.TestCase):
     def test_route_dispatch_requires_the_explicit_metal_operation(self):
         shell = (ROOT / "deploy/deploy-entrypoint.sh").read_text()
         self.assertIn("['--approved-operation', 'metal-0033-cutover', '--tested-source']", shell)
+        self.assertIn("['--approved-operation', 'stock-0034-cutover', '--tested-source']", shell)
         self.assertIn("'deploy/metal-release-stage.py'", shell)
         self.assertIn("['--approved-operation', 'bond-0031-cutover', '--tested-source']", shell)
         self.assertIn("['--approved-operation', 'bond-0031-runtime-update', '--tested-source']", shell)
         self.assertIn("'--dividend-status'", shell)
+
+    def test_stock_cutover_requires_serving_metals_and_can_start_at_any_hour(self):
+        stage = load_stage()
+        value = request() | {
+            "previous_revision": "0033", "previous_collection_enabled": True,
+            "maintenance_start": "2026-12-14T23:55:00Z", "maintenance_end": "2026-12-15T00:40:00Z",
+        }
+        self.assertEqual(stage.validate_request(value, SOURCE, socket.gethostname(), stock=True), value)
+        runtime_update = value | {"previous_revision": "0034"}
+        self.assertEqual(stage.validate_request(runtime_update, SOURCE, socket.gethostname(), stock=True), runtime_update)
+        self.assertEqual(stage.successor_revision(runtime_update), "0034")
+        with (patch.object(stage.ops, "verify_recovery") as verify,
+              patch.object(stage.ops, "load_module")):
+            previous, _ = stage.read_predecessor_tools(runtime_update)
+            verify.assert_called_once_with(previous, version=12)
+        for invalid in (value | {"previous_collection_enabled": False}, request()):
+            with self.assertRaises(ValueError):
+                stage.validate_request(invalid, SOURCE, socket.gethostname(), stock=True)
+        with self.assertRaises(ValueError):
+            stage.validate_request(value, SOURCE, socket.gethostname())
 
     def test_candidate_config_uses_a_separate_network_and_pinned_volume_pair(self):
         stage = load_stage()
@@ -174,6 +195,145 @@ def stage_report(at=NOW):
 
 
 class AdmissionContracts(unittest.TestCase):
+    def test_stock_cutover_uses_existing_metal_marks(self):
+        stage = load_stage()
+        driver = object.__new__(stage.MetalCutover)
+        driver.request = request() | {"previous_revision": "0033", "previous_collection_enabled": True}
+        driver.assert_candidate = Mock()
+        driver.candidate = Mock()
+        driver.scheduler_status = Mock(return_value=stage_report() | {"schema_revision": "0034"})
+        with patch.object(stage, "now", return_value=NOW):
+            result = driver.admit({})
+        self.assertEqual(set(result["quotes"]), stage.SYMBOLS)
+        driver.assert_candidate.assert_called_once_with()
+        driver.candidate.assert_not_called()
+
+    def test_daytime_admission_spends_one_host_claim_before_collection(self):
+        stage = load_stage()
+        start = NOW.replace(hour=10, minute=0)
+        end = start + timedelta(minutes=45)
+        approved = request() | {
+            "maintenance_start": start.isoformat(), "maintenance_end": end.isoformat(),
+        }
+        stage.validate_request(approved, SOURCE, socket.gethostname())
+        with self.assertRaises(ValueError):
+            stage.validate_request(
+                approved | {"maintenance_end": (end + timedelta(days=1)).isoformat()},
+                SOURCE, socket.gethostname(),
+            )
+        before = stage_report(start)
+        before["ready"] = False
+        before["refusals"] = ["market_unavailable"]
+        before["collection"]["current_slot"] = None
+        for market in before["markets"]:
+            market["mark"] = None
+        with self.assertRaises(ValueError):
+            stage.claim_initial_day(before, end, (start, end))
+        after = stage_report(start) | {"initial_collection_completed": True}
+        after["collection"]["current_slot"] = None
+        with tempfile.TemporaryDirectory() as temp:
+            driver = stage.MetalCutover.__new__(stage.MetalCutover)
+            driver.request = approved
+            driver.state = Path(temp)
+            driver.owner = "a" * 64
+            driver.backup = SimpleNamespace(atomic=lambda path, value: path.write_bytes(stage.ops.encode(value)))
+            driver.assert_candidate = Mock()
+            driver.remaining = Mock(return_value=100)
+            driver.scheduler_status = Mock(return_value=before)
+            driver.save = Mock()
+            path = driver.state / "collection.json"
+            attempts = []
+
+            def candidate(*args, **_):
+                if "--collect-initial" not in args:
+                    return b""
+                attempts.append(args)
+                self.assertEqual(args[-4:], ("--maintenance-start", start.isoformat(),
+                                             "--maintenance-end", end.isoformat()))
+                self.assertEqual(json.loads(path.read_bytes())[start.date().isoformat()]["1"]["status"],
+                                 "uncertain")
+                return stage.ops.encode(after)
+
+            driver.candidate = candidate
+            with (patch.object(stage, "now", return_value=start),
+                  patch.object(stage, "reviewed_source", return_value=b"synthetic"),
+                  patch.object(stage.ops, "read_record", side_effect=lambda file: json.loads(file.read_bytes()))):
+                record = {}
+                result = driver.admit(record)
+                self.assertEqual(set(result["quotes"]), stage.SYMBOLS)
+                self.assertTrue(record["claim"]["initial"])
+                self.assertEqual(json.loads(path.read_bytes())[start.date().isoformat()]["1"]["status"],
+                                 "complete")
+                with self.assertRaises(ValueError):
+                    driver.admit({})
+                self.assertEqual(len(attempts), 1)
+
+                path.unlink()
+                after.clear()
+                after.update(ready=False, refusals=["provider_rate_limited"])
+                refused = {}
+                with self.assertRaisesRegex(ValueError, "initial metal collection refused"):
+                    driver.admit(refused)
+                self.assertEqual(refused["initial_collection_refusal"], "provider_rate_limited")
+                self.assertEqual(json.loads(path.read_bytes())[start.date().isoformat()]["1"]["status"],
+                                 "uncertain")
+                with self.assertRaises(ValueError):
+                    driver.admit({})
+                self.assertEqual(len(attempts), 2)
+
+    def test_candidate_migration_applies_reviewed_role_bootstrap(self):
+        stage = load_stage()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            passwords = {"app": "a" * 64, "scheduler": "b" * 64, "migrator": "c" * 64}
+            paths = {}
+            for role, password in passwords.items():
+                file = root / role
+                file.write_text(password)
+                paths[Path("/etc/birja") / role] = file
+            grants = ROOT / "deploy/db/bootstrap-roles.sql"
+            configure = ROOT / "deploy/configure-db.sh"
+            paths.update({grants: grants, configure: configure})
+            collation_sql = subprocess.check_output(["/bin/bash", configure, "--print-collation-preflight"])
+            driver = object.__new__(stage.MetalCutover)
+            driver.ops = ROOT
+            driver.runtime = "approved-runtime"
+            driver.lock = object()
+            driver.assert_candidate = Mock()
+            driver.candidate_config = Mock(return_value=(["compose"], {}, "posture"))
+            driver.candidate = Mock(side_effect=[b"", b"collation_ok\n", b""])
+            driver.remaining = Mock(return_value=100)
+
+            with (patch.object(stage.ops, "protected", side_effect=lambda path, **_: paths[path]),
+                  patch.object(stage, "revision", return_value="0033")):
+                self.assertEqual(driver.migrate({}), {"revision": "0033", "runtime_image": driver.runtime})
+                migration, collation, bootstrap = driver.candidate.call_args_list
+                self.assertEqual(migration.args[-3:], ("python", "-m", "app.db.portfolio_migrate"))
+                self.assertEqual(bootstrap.args, ("exec", "-T", "postgres", "psql", "-XqAt", "-v",
+                                                  "ON_ERROR_STOP=1", "-U", "birja", "-d", "birja"))
+                self.assertEqual(collation.args, bootstrap.args)
+                self.assertEqual(collation.kwargs, {"data": collation_sql, "timeout": 15})
+                payload = bootstrap.kwargs["data"].decode()
+                self.assertTrue(payload.startswith("\\set apply 'true'\n"))
+                self.assertTrue(payload.endswith(grants.read_text()))
+                for role, password in passwords.items():
+                    self.assertIn(f"\\set {role}_password '{password}'\n", payload)
+                self.assertEqual(bootstrap.kwargs["timeout"], 100)
+
+                driver.candidate.reset_mock()
+                driver.candidate.side_effect = None
+                driver.candidate.return_value = b"collation_blocked\n"
+                with self.assertRaises(ValueError):
+                    driver.configure_candidate_roles()
+                driver.candidate.assert_called_once_with(*collation.args, **collation.kwargs)
+
+                driver.candidate.reset_mock()
+                driver.candidate.return_value = b"collation_ok\n"
+                paths[Path("/etc/birja/scheduler")].write_text("invalid")
+                with self.assertRaises(ValueError):
+                    driver.configure_candidate_roles()
+                driver.candidate.assert_called_once_with(*collation.args, **collation.kwargs)
+
     def test_candidate_rejects_stale_incomplete_or_different_review(self):
         stage = load_stage()
         report = stage_report()

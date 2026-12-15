@@ -70,7 +70,7 @@ def _unit_authority(incoming: Any, units: int, action_evidence: ProductAdmission
         )
     if action_evidence is None:
         return false()
-    held, missing = action_hold_queries(incoming.c.coin_id)
+    held, missing = action_hold_queries(incoming.c.coin_id, units_only=True)
     current_action_permission = exists(
         select(StockDataAdmission.id).where(
             *(

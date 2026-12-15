@@ -617,7 +617,7 @@ DEFAULT_ACL_0025_SQL = DEFAULT_ACL_0023_SQL
 DEFAULT_ACL_0025_SHA256 = DEFAULT_ACL_0023_SHA256
 CATALOGUE_0025_SHA256 = "64ae5dbb83bfa0fa764d667a91f09abcf023b39f3e3b032354ce1088c45135a3"
 ACL_0025_SHA256 = "a055778473726ac8321879c4c3a93d2810217a388bf70794b7ca773ada1aaf8f"
-CURRENT_PORTFOLIO_REVISION = "0033"
+CURRENT_PORTFOLIO_REVISION = "0034"
 PREFLIGHT_0025_SQL = (
     PREFLIGHT_0024_SQL.replace("version_num='0024'", "version_num='0025'")
     .replace(CATALOGUE_0024_SHA256, CATALOGUE_0025_SHA256)
@@ -750,6 +750,24 @@ PREFLIGHT_0033_SQL = (
 """,
     )
 )
+CATALOGUE_0034_SHA256 = "d559d80372523df294f508b9bd76e521ee3353537a5728065298f1dfb0a7c03f"
+ACL_0034_SHA256 = "7be9979fe3e49cb566f4c4d6a6dd6868512378d9cf9a5f03041e1064c7b61b3c"
+STOCK_CASH_ONLY_SIGNATURE = "public.stock_action_is_cash_only(bigint)"
+PREFLIGHT_0034_SQL = (
+    PREFLIGHT_0033_SQL.replace("version_num='0033'", "version_num='0034'")
+    .replace(CATALOGUE_0033_SHA256, CATALOGUE_0034_SHA256)
+    .replace(
+        "   (x.grantee='birja_action_operator'::regrole",
+        "   (x.grantee IN ('birja_app'::regrole,'birja_scheduler'::regrole)"
+        f" AND p.oid=to_regprocedure('{STOCK_CASH_ONLY_SIGNATURE}')) OR\n"
+        "   (x.grantee='birja_action_operator'::regrole",
+    )
+    .replace(
+        f"('{ACL_0033_SHA256}','{DEFAULT_ACL_0023_SHA256}')",
+        f"('{ACL_0033_SHA256}','{DEFAULT_ACL_0023_SHA256}'),\n"
+        f"  ('{ACL_0034_SHA256}','{DEFAULT_ACL_0023_SHA256}')",
+    )
+)
 PORTFOLIO_PREFLIGHT_SQL = {
     "0023": PREFLIGHT_0023_SQL,
     "0024": PREFLIGHT_0024_SQL,
@@ -762,6 +780,7 @@ PORTFOLIO_PREFLIGHT_SQL = {
     "0031": PREFLIGHT_0031_SQL,
     "0032": PREFLIGHT_0032_SQL,
     "0033": PREFLIGHT_0033_SQL,
+    "0034": PREFLIGHT_0034_SQL,
 }
 CATALOGUE_TABLES = frozenset(
     {
@@ -932,5 +951,11 @@ REVOKE INSERT (
 REVOKE USAGE ON SEQUENCE public.portfolio_daily_values_id_seq FROM birja_scheduler;
 GRANT SELECT ON public.portfolio_daily_metal_values TO birja_app;
 GRANT EXECUTE ON FUNCTION {DAILY_APPEND_SIGNATURE} TO birja_scheduler;
+"""
+)
+GRANTS_0034_SQL = (
+    GRANTS_0033_SQL
+    + f"""
+GRANT EXECUTE ON FUNCTION {STOCK_CASH_ONLY_SIGNATURE} TO birja_app,birja_scheduler;
 """
 )

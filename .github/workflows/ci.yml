@@ -374,27 +374,10 @@ jobs:
         with:
           node-version-file: frontend/.nvmrc
       - name: Bounded current-source recovery preflight
-        run: python3 deploy/tests/run-portfolio-validation.py --phase 35 --suite recovery-successor --preflight
-      - name: Wait for the archived recovery fixture clock window
-        timeout-minutes: 126
-        run: |
-          python3 - <<'PY'
-          from datetime import UTC, datetime, timedelta
-          from time import sleep
-
-          # The immutable historical test inputs derive the review date from
-          # an hour before the real database clock. Preserve their exact code.
-          now = datetime.now(UTC)
-          end = now + timedelta(minutes=65)
-          if now.hour == 0 or end.date() != now.date():
-              start = end.replace(hour=1, minute=0, second=0, microsecond=0)
-              print(f"Archived recovery fixtures will start at {start.isoformat()}", flush=True)
-              while (remaining := (start - datetime.now(UTC)).total_seconds()) > 0:
-                  sleep(min(remaining, 20))
-          PY
+        run: python3 deploy/tests/run-portfolio-validation.py --phase 36 --suite recovery-successor --preflight
       - name: Serial real PostgreSQL recovery roles TLS and old-image rollback
         timeout-minutes: 65
-        run: sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID,GITHUB_SHA,GITHUB_EVENT_NAME -- python3 deploy/tests/run-portfolio-validation.py --phase 35 --suite recovery-successor
+        run: sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID,GITHUB_SHA,GITHUB_EVENT_NAME -- python3 deploy/tests/run-portfolio-validation.py --phase 36 --suite recovery-successor
       - name: Stage verified recovery tooling
         if: success()
         run: |
@@ -402,9 +385,9 @@ jobs:
           umask 077
           recovery_stage="$RUNNER_TEMP/birja-verified-recovery"
           mkdir "$recovery_stage"
-          recovery_archive=/tmp/birja-backup-test-phase35-proof/recovery.tar.gz
+          recovery_archive=/tmp/birja-backup-test-stock-cash-proof/recovery.tar.gz
           recovery_source=${recovery_archive%/*}
-          verification=$(sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID,GITHUB_SHA,GITHUB_EVENT_NAME -- python3 deploy/tests/run-portfolio-validation.py --phase 35 --suite recovery-successor --verify-successor-receipt "$GITHUB_SHA")
+          verification=$(sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID,GITHUB_SHA,GITHUB_EVENT_NAME -- python3 deploy/tests/run-portfolio-validation.py --phase 36 --suite recovery-successor --verify-successor-receipt "$GITHUB_SHA")
           read -r recovery_sha receipt_sha <<< "$verification"
           [[ "$recovery_sha" =~ ^[0-9a-f]{64}$ ]]
           [[ "$receipt_sha" =~ ^[0-9a-f]{64}$ ]]
@@ -419,7 +402,8 @@ jobs:
             sudo -- install -m 600 -o "$(id -u)" -g "$(id -g)" "$recovery_source/$name" "$recovery_stage/$name"
             sudo -- cmp -s "$recovery_source/$name" "$recovery_stage/$name"
           done <<< "$bindings"
-          test -f "$recovery_stage/current0033-image-binding.json"
+          test -f "$recovery_stage/current0034-image-binding.json"
+          test -f "$recovery_stage/portfolio0033-image-binding.json"
           test -f "$recovery_stage/portfolio0031-image-binding.json"
           test -f "$recovery_stage/portfolio0032-image-binding.json"
           printf '%s\n' "$recovery_sha" > "$recovery_stage/recovery.tar.gz.sha256"

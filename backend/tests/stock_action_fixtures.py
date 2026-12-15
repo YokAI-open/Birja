@@ -3,8 +3,9 @@
 import hashlib
 import json
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
+from typing import Literal
 from uuid import uuid4
 
 import pytest_asyncio
@@ -13,6 +14,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.models.corporate_action import (
     StockActionEvent,
+    StockActionObservation,
     StockActionRevision,
     StockActionSource,
     StockActionState,
@@ -23,6 +25,90 @@ from app.models.stock import StockInstrument
 from app.models.stock_execution import StockFillFacts
 from app.models.trade import Holding, Trade
 from app.models.user import Account
+
+
+async def seed_stock_action_review(
+    db,
+    coin_id: int,
+    observed_at: datetime,
+    review: Literal[
+        "cash",
+        "historical_cash",
+        "split",
+        "historical_split",
+        "unverified",
+        "identity_review",
+        "missing_source",
+    ],
+) -> StockActionEvent:
+    """Record synthetic immutable review history without changing the coverage lease."""
+    state = await db.get(StockActionState, coin_id)
+    assert state is not None
+    event = StockActionEvent(
+        coin_id=coin_id, economic_key=str(uuid4()), first_observed_at=observed_at
+    )
+    db.add(event)
+    await db.flush()
+    source = StockActionSource(
+        event_id=event.id,
+        provider="alpaca",
+        product="actions",
+        provider_event_id=str(uuid4()),
+    )
+    db.add(source)
+    await db.flush()
+    terms: dict[str, str | bool] = {
+        "event_type": "cash_dividend",
+        "identity_verified": review != "unverified",
+        "identity_changed": False,
+        "same_boundary_split": False,
+    }
+    review_reason = "conflicting"
+    if review == "identity_review":
+        terms["ingest_hold"] = "dividend_identity_changed"
+        review_reason = "identity_change"
+    prior = (
+        {**terms, "event_type": "forward_split"}
+        if review in ("split", "historical_split")
+        else terms
+    )
+    revisions: list[tuple[str, dict[str, str | bool], datetime | None]] = [
+        ("uncertain", prior, None)
+    ]
+    if review in ("historical_cash", "historical_split"):
+        revisions.append(
+            ("supported_dividend", {**terms, "rate": "0.28"}, observed_at - timedelta(minutes=1))
+        )
+    for ordinal, (classification, normalized, cutoff) in enumerate(revisions, 1):
+        revision = StockActionRevision(
+            event_id=event.id,
+            source_id=source.id,
+            ordinal=ordinal,
+            fingerprint=hashlib.sha256(json.dumps(normalized, sort_keys=True).encode()).hexdigest(),
+            mutation_kind="snapshot",
+            observed_at=observed_at,
+            admission_generation=state.admission_generation,
+            normalized_terms=normalized,
+            classification=classification,
+            reason=review_reason if classification == "uncertain" else "none",
+            verified_cutoff=cutoff,
+        )
+        db.add(revision)
+        await db.flush()
+        db.add(
+            StockActionObservation(
+                event_id=event.id,
+                source_id=source.id,
+                revision_id=revision.id,
+                observed_at=observed_at,
+                admission_generation=state.admission_generation,
+                source_kind="missing_or_uncertain" if review == "missing_source" else "rest",
+                cycle_id=str(uuid4()),
+            )
+        )
+        event.current_revision_id = revision.id
+    await db.flush()
+    return event
 
 
 async def synthetic_portfolio_id(db, user_id, portfolio_id=None):

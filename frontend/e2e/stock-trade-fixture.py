@@ -404,6 +404,7 @@ def catalog_manifest(now, reused, traded_reused=False):
             None,
         ),
         ("nasdaqlisted", 4, CATALOG_MIXED, "mixed", "Synthetic Mixed Research", None, None),
+        ("nasdaqlisted", 5, "AAPL", "featured-apple", "Apple Inc.", None, None),
         (
             "otherlisted",
             1,
@@ -420,7 +421,7 @@ def catalog_manifest(now, reused, traded_reused=False):
             row_key=f"{source}:{position}",
             row_digest=digest(f"{source}:{ticker}:{identity}"),
             ticker=ticker,
-            listing_exchange=CATALOG_VENUES[ticker],
+            listing_exchange="NASDAQ" if source == "nasdaqlisted" else "NYSE",
             company_name=name,
             name_source=source,
             classification="common_stock",
@@ -441,7 +442,7 @@ def catalog_manifest(now, reused, traded_reused=False):
                 artifact="nasdaqlisted",
                 sha256=digest(f"NASDAQ:{now}"),
                 published_at=now - timedelta(minutes=2),
-                row_count=4,
+                row_count=5,
             ),
             SourceEvidence(
                 artifact="otherlisted",
@@ -619,6 +620,7 @@ async def prepare_catalog(reused, traded_reused=False):
                 select(StockCatalogListing).where(
                     StockCatalogListing.generation_id == receipt.generation_id,
                     StockCatalogListing.state == "active",
+                    StockCatalogListing.ticker != "AAPL",
                 )
             )
             for listing in listings.all():
@@ -667,7 +669,7 @@ async def enrolled_fixture_migrator(admin, *, revisions):
 @asynccontextmanager
 async def enrolled_catalog_migrator(admin):
     catalog_guard()
-    async with enrolled_fixture_migrator(admin, revisions=["0029", "0031", "0032", "0033"]) as migrator:
+    async with enrolled_fixture_migrator(admin, revisions=["0029", "0031", "0032", "0033", "0034"]) as migrator:
         yield migrator
 
 
@@ -737,7 +739,7 @@ async def prepare_bonds(*, reprice):
     }
     engine = create_async_engine(os.environ["DATABASE_URL"])
     try:
-        async with enrolled_fixture_migrator(engine, revisions=["0031", "0032", "0033"]) as owner, owner.begin() as db:
+        async with enrolled_fixture_migrator(engine, revisions=["0031", "0032", "0033", "0034"]) as owner, owner.begin() as db:
             identity = (await db.execute(text("SELECT session_user, current_user"))).one()
             assert tuple(identity) == ("birja_migrator", "birja_migrator")
             revision = (await db.scalars(text("SELECT version_num FROM alembic_version"))).one()
@@ -913,7 +915,7 @@ async def prepare_bond_settlement(selected, closing):
         trading = async_sessionmaker(admin)
         settings = Settings()
         results = {}
-        async with enrolled_fixture_migrator(admin, revisions=["0031", "0032", "0033"]) as operator:
+        async with enrolled_fixture_migrator(admin, revisions=["0031", "0032", "0033", "0034"]) as operator:
             for cohort, face in (("treasury", "100"), ("corporate", "2000")):
                 base = controlled_bond(cohort, clock, mature=cohort == "corporate", archive=BOND_INPUTS)
                 key = BOND_PAYMENT_ISSUES[cohort][0]

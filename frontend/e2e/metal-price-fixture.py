@@ -118,7 +118,7 @@ async def prepare(enrolled_migrator):
         "scopes": scopes,
     })
     try:
-        async with enrolled_migrator(admin, revisions=["0033"]) as migrator, migrator.begin() as db:
+        async with enrolled_migrator(admin, revisions=["0034"]) as migrator, migrator.begin() as db:
             revision = await require_schema(await db.connection(), consumer="metal")
             publisher = await db.scalar(text("SELECT session_user"))
             await apply_metal_source_review(await db.connection(), review, now=INITIAL)
@@ -433,7 +433,7 @@ async def capture(portfolio, state):
         async with engine.connect() as conn:
             revision = await require_schema(conn, consumer="portfolio_daily")
             role = await conn.scalar(text("SELECT session_user"))
-            assert (revision, role) == ("0033", "birja_scheduler")
+            assert (revision, role) == ("0034", "birja_scheduler")
         result = await run_portfolio_daily_capture(
             sessionmaker=async_sessionmaker(engine), settings=get_scheduler_settings(),
             cursor=DailyValueCursor(at.date(), root - 1), clock=lambda: at,

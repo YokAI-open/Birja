@@ -11,11 +11,12 @@ from decimal import Decimal
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+CURRENT_REVISION = "0034"
 
 
 def stage_program(revision):
-    assert revision in ("0015", "0016", "0024", "0025", "0031", "0032")
-    # At this exact stage the normal 0033 migration child has not enrolled metals.
+    assert revision in ("0015", "0016", "0024", "0025", "0031", "0032", "0033")
+    # At this exact 0032 stage the normal migration child has not enrolled metals.
     metal_child = """
 import asyncio
 import os
@@ -107,8 +108,8 @@ asyncio.run(main())
 '''
 
 
-def financial_program(revision="0033"):
-    if revision not in {"0031", "0032", "0033"}:
+def financial_program(revision=CURRENT_REVISION):
+    if revision not in {"0031", "0032", "0033", CURRENT_REVISION}:
         raise ValueError("Unsupported financial fixture revision")
     return r'''
 import asyncio,os
@@ -117,6 +118,8 @@ import asyncpg
 from app.db.portfolio_bootstrap import FINANCIAL_PREFLIGHT
 revision=FINANCIAL_REVISION
 append_daily='append_portfolio_daily_value(bigint,bigint,date,timestamptz,numeric,numeric,boolean,jsonb)'
+cash_only='public.stock_action_is_cash_only(bigint)'
+daily_metal_values=revision in ('0033','0034')
 async def main():
  c=await asyncpg.connect(os.environ['DATABASE_URL'].replace('postgresql+asyncpg://','postgresql://'))
  try:
@@ -140,19 +143,24 @@ async def main():
   assert await c.fetchval("SELECT has_table_privilege(current_user,'bond_fill_facts','INSERT')")
   assert not await c.fetchval("SELECT has_table_privilege(current_user,'bond_fill_facts','UPDATE,DELETE')")
   assert not await c.fetchval("SELECT has_function_privilege(current_user,'apply_bond_payments(bigint,bigint)','EXECUTE')")
-  if revision in ('0032','0033'):
+  if revision in ('0032','0033','0034'):
    metals=await c.fetch("SELECT symbol FROM public.coins WHERE asset_class='metal' ORDER BY symbol")
    assert [row['symbol'] for row in metals]==['XAG','XAU','XPT']
    assert await c.fetchval("SELECT has_table_privilege(current_user,'metal_observations','SELECT')")
    assert not await c.fetchval("SELECT has_table_privilege(current_user,'metal_observations','INSERT')")
    assert await c.fetchval("SELECT has_table_privilege(current_user,'metal_fill_facts','INSERT')")
    assert not await c.fetchval("SELECT has_table_privilege(current_user,'metal_fill_facts','UPDATE,DELETE')")
-  if revision=='0033':
+  if daily_metal_values:
    assert await c.fetchval("SELECT has_table_privilege(current_user,'portfolio_daily_metal_values','SELECT')")
    assert not await c.fetchval("SELECT has_table_privilege(current_user,'portfolio_daily_metal_values','INSERT,UPDATE,DELETE')")
    assert not await c.fetchval("SELECT has_function_privilege(current_user,$1::text,'EXECUTE')",append_daily)
   else:
    assert await c.fetchval("SELECT to_regclass('public.portfolio_daily_metal_values') IS NULL")
+  if revision=='0034':
+   assert await c.fetchval("SELECT has_function_privilege(current_user,$1::text,'EXECUTE')",cash_only)
+   assert await c.fetchval("SELECT public.stock_action_is_cash_only(-1)") is False
+  else:
+   assert await c.fetchval("SELECT to_regprocedure($1::text) IS NULL",cash_only)
   try:await c.execute("INSERT INTO accounts(user_id,cash,starting_cash) VALUES ($1,123.45,7777)",uid)
   except asyncpg.InsufficientPrivilegeError:pass
   else:raise AssertionError('ordinary account INSERT admitted')
@@ -166,16 +174,19 @@ async def main():
   assert await c.fetchval("SELECT has_function_privilege(current_user,'lock_stock_portfolio_roots(bigint)','EXECUTE')")
   assert not await c.fetchval("SELECT has_function_privilege(current_user,'check_portfolio_financial_write()','EXECUTE')")
   assert not await c.fetchval("SELECT has_table_privilege(current_user,'portfolio_stock_closures','INSERT,UPDATE,DELETE')")
-  if revision in ('0032','0033'):
+  if revision in ('0032','0033','0034'):
    assert await c.fetchval("SELECT has_table_privilege(current_user,'metal_observations','INSERT')")
    assert not await c.fetchval("SELECT has_table_privilege(current_user,'metal_fill_facts','INSERT')")
    assert not await c.fetchval("SELECT has_table_privilege(current_user,'metal_source_reviews','INSERT')")
   assert await c.fetchval("SELECT has_column_privilege(current_user,'portfolio_daily_values','portfolio_id','SELECT')")
-  assert await c.fetchval("SELECT has_column_privilege(current_user,'portfolio_daily_values','total_value','INSERT')") == (revision!='0033')
-  assert await c.fetchval("SELECT has_sequence_privilege(current_user,'portfolio_daily_values_id_seq','USAGE')") == (revision!='0033')
-  if revision=='0033':
+  assert await c.fetchval("SELECT has_column_privilege(current_user,'portfolio_daily_values','total_value','INSERT')") == (not daily_metal_values)
+  assert await c.fetchval("SELECT has_sequence_privilege(current_user,'portfolio_daily_values_id_seq','USAGE')") == (not daily_metal_values)
+  if daily_metal_values:
    assert await c.fetchval("SELECT has_function_privilege(current_user,$1::text,'EXECUTE')",append_daily)
    assert not await c.fetchval("SELECT has_table_privilege(current_user,'portfolio_daily_metal_values','INSERT,UPDATE,DELETE')")
+  if revision=='0034':
+   assert await c.fetchval("SELECT has_function_privilege(current_user,$1::text,'EXECUTE')",cash_only)
+   assert await c.fetchval("SELECT public.stock_action_is_cash_only(-1)") is False
   await c.execute("RESET ROLE")
   before=await c.fetch("SELECT id,user_id,cash,starting_cash,name,closed_at FROM accounts ORDER BY id")
   from app.db.dev_bootstrap import bootstrap
@@ -276,7 +287,8 @@ def main():
     parser.add_argument("--image", default="birja-backend-runtime:pr31-dns")
     lane_type = parser.add_mutually_exclusive_group()
     lane_type.add_argument("--staged", action="store_true")
-    lane_type.add_argument("--revision", choices=("0031", "0032", "0033"), default="0033")
+    lane_type.add_argument("--revision", choices=("0031", "0032", "0033", CURRENT_REVISION),
+                           default=CURRENT_REVISION)
     args = parser.parse_args()
     env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG") if key in os.environ}
     env.update(COMPOSE_DISABLE_ENV_FILE="1", ENV="dev", POSTGRES_USER="birja",
@@ -372,7 +384,8 @@ def main():
                     assert result.returncode and "migration_only" in result.stdout
                     assert sql("SELECT cash||':'||starting_cash FROM accounts") == before
                 predecessor_finance = None
-                if args.revision == "0032" or (args.revision == "0033" and lane == "upgrade"):
+                if args.revision == "0032" or (args.revision in ("0033", CURRENT_REVISION)
+                                               and lane == "upgrade"):
                     command(dc + ["run", "--rm", "--no-deps", "-T", "backend", "python", "-"],
                             input=stage_program("0032"))
                     command(dc + ["run", "--rm", "--no-deps", "backend", "python", "-m",
@@ -381,14 +394,21 @@ def main():
                     assert sql("SELECT to_regclass('public.portfolio_daily_metal_values') IS NULL") == "t"
                     assert sql("SELECT has_column_privilege('birja_scheduler','portfolio_daily_values','total_value','INSERT')") == "t"
                     assert sql("SELECT has_sequence_privilege('birja_scheduler','portfolio_daily_values_id_seq','USAGE')") == "t"
-                    if args.revision == "0033":
+                    if args.revision in ("0033", CURRENT_REVISION):
                         seed_retained_finance(sql)
                         predecessor_finance = retained_finance(sql)
                         assert predecessor_finance["cash"] == Decimal("9949.75")
                         assert predecessor_finance["trade"]["cash_delta"] == Decimal("-50.25")
                         assert predecessor_finance["holding"]["quantity"] == Decimal("0.001")
                         assert predecessor_finance["capture"]["total_value"] == Decimal("9999.75")
-                if args.revision == "0033":
+                if args.revision == "0033" or (args.revision == CURRENT_REVISION and lane == "upgrade"):
+                    command(dc + ["run", "--rm", "--no-deps", "-T", "backend", "python", "-"],
+                            input=stage_program("0033"))
+                    command(dc + ["run", "--rm", "--no-deps", "-T", "backend", "python", "-m",
+                                  "app.db.dev_bootstrap", "--after-migrations"])
+                    assert sql("SELECT version_num FROM alembic_version") == "0033"
+                    assert sql("SELECT to_regprocedure('public.stock_action_is_cash_only(bigint)') IS NULL") == "t"
+                if args.revision == CURRENT_REVISION:
                     command(dc + ["run", "--rm", "--no-deps", "backend", "python", "-m",
                                   "app.db.dev_bootstrap", "--migrate"])
                 elif args.revision == "0031" and lane == "fresh":

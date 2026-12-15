@@ -18,6 +18,7 @@ import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from app.db.portfolio_bootstrap import CURRENT_PORTFOLIO_REVISION
 from tests.dividend_fixtures import bind_synthetic_launch, complete_featured_dividend_fixture
 from tests.test_stock_action_migrations import event
 from tests.test_stock_admission import action_admitted, admitted
@@ -44,7 +45,7 @@ async def dividend_portfolio_case(engine, migrated, request):
         try:
             assert (
                 await conn.execute(text("SELECT version_num FROM alembic_version"))
-            ).scalar_one() == "0033"
+            ).scalar_one() == CURRENT_PORTFOLIO_REVISION
             now = (await conn.execute(text("SELECT clock_timestamp()"))).scalar_one()
             owners = []
             for label in ("owner", "foreign"):

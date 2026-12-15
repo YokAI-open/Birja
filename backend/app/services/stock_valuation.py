@@ -141,7 +141,7 @@ def catalog_valuation_query(coin_ids: Any, settings: MarketValuationSettings, at
         .correlate(binding, listing)
         .scalar_subquery()
     )
-    held, missing = action_hold_queries(binding.c.coin_id)
+    held, missing = action_hold_queries(binding.c.coin_id, units_only=True)
     event, revision, split = StockActionEvent, StockActionRevision, StockSplitApplication
     due = exists(
         select(event.id)

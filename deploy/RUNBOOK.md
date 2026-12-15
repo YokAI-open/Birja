@@ -1125,10 +1125,12 @@ The operator creates a root-owned mode `0600` `cutover.json` in
   second binds the normalized database review produced by the candidate
   `MetalReviewInput` and `_review_values` authority. Match the exact reviewed
   WorldSpotRate product, all three symbols and an unexpired reviewed interval.
-- `maintenance_start` and `maintenance_end` are UTC times in one day's
-  closed-open collection interval from 00:15 to 04:00 UTC. Account for the
-  approved backup, restore, copy, migration and cutover time. The ledger
-  independently determines whether slot 1 or 2 is still unspent.
+- `maintenance_start` and `maintenance_end` are UTC times. Use a single
+  00:15–04:00 collection interval for the scheduled-slot path, or a manual
+  initial launch window from 04:00 through the end of that UTC day. Account
+  for the approved backup, restore, copy, migration and cutover time.
+  The manual launch requires an empty metal ledger and no existing host
+  claim for that UTC day. It spends one host claim before requesting data.
 - `volumes` names `pgdata` and `redisdata` pairs. Each pair has `original`
   and `candidate` objects containing `name`, `created_at`, `driver` and
   `scope`. Use four distinct inspected local volumes. The candidate pair
@@ -1150,9 +1152,13 @@ usual predecessor backup and isolated restore, copies the canonical frozen
 volumes, then migrates the copy in the separate `birja-prod-metal-candidate`
 project. It persists one source/day/slot claim under
 `/var/lib/birja/ops/metal-cutover/collection.json` before the scoped collector
-requests a price. All three executable marks must match the admitted review
-and actual slot before serving routes and writers move. The report is read
-again on the selected volumes before opening the writers.
+requests a price. The manual initial launch fetches and commits all three
+marks for the immediately preceding UTC day in one transaction. Its receipt
+uses the recorded host claim and the real observation timestamps. Scheduled
+collection uses its usual database slots beginning the next day. All three
+executable marks must match the admitted review before serving routes and
+writers move. Read the report again on the selected volumes before opening
+the writers.
 
 The private maintenance receipt is
 `/var/lib/birja/ops/metal-cutover/<request-sha256>/maintenance.json`.

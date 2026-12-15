@@ -658,7 +658,7 @@ async def browser_main(
     restricted = create_async_engine(scheduler_url)
     try:
         assert await owner.fetchval("SELECT current_database()") == "birja"
-        assert await owner.fetchval("SELECT version_num FROM alembic_version") == "0033"
+        assert await owner.fetchval("SELECT version_num FROM alembic_version") == "0034"
         launch = await browser_launch(owner, raw)
         uid = await owner.fetchval("SELECT id FROM users WHERE email=$1", email)
         if uid is None:
@@ -682,7 +682,7 @@ async def browser_main(
         )
         state = Path(f"/tmp/birja-phase10-dividend-{uid}.json")
         cid = await owner.fetchval("SELECT id FROM coins WHERE symbol=$1", symbol)
-        # Use the dev bootstrap's exact 0033 authority and a restricted login.
+        # Use the current dev bootstrap authority and a restricted login.
         assert not await owner.fetchval(
             "SELECT has_column_privilege('birja_scheduler','accounts','cash','UPDATE')"
         )

@@ -911,6 +911,69 @@ it.each([
   },
 );
 
+it("opens the featured ticket and quote for an exact catalog search match", async () => {
+  const now = Date.now();
+  const microsoft: StockItem = {
+    ...closedCuratedStock,
+    symbol: "MSFT",
+    company_name: "Microsoft",
+    quote: {
+      bid: "455.90",
+      ask: "456.10",
+      mid: "456.00",
+      event_at: iso(now - 1000),
+      collected_at: iso(now),
+      age_seconds: 1,
+      source: "alpaca",
+      feed: "iex",
+    },
+    session: {
+      ...closedCuratedStock.session,
+      state: "open",
+      opens_at: iso(now - 60_000),
+      closes_at: iso(now + 600_000),
+    },
+    session_reason: "open",
+    quote_reason: "recent",
+    valuation_reason: "available",
+    execution_reason: "available",
+    execution_enabled: true,
+  };
+  stockFixtures.useStocks.mockReturnValue({
+    data: {
+      items: [microsoft],
+      admission: { state: "approved" },
+      attribution: { required_text: "" },
+    },
+    isPending: false,
+    isError: false,
+    isFetching: false,
+    refetch: vi.fn(),
+  });
+  const match: StockCatalogItem = {
+    ...listing("401", "MSFT"),
+    company_name: "Microsoft Corporation",
+    share_class: null,
+  };
+  const request = vi.fn(() => catalogOk(displayed(match, now)));
+  vi.stubGlobal(
+    "fetch",
+    stockFetch(() => catalogOk(catalog([match])), request),
+  );
+  const app = await openCatalog("50");
+  await app.user.type(app.search, "Microsoft");
+  const result = await screen.findByRole("button", { name: /Microsoft Corporation MSFT/ });
+  result.focus();
+  await app.user.keyboard("{Enter}");
+  const details = within(screen.getByRole("region", { name: "Microsoft Corporation" }));
+  expect(details.getByText("$456.00")).toBeVisible();
+  expect(details.getByRole("link", { name: "Trade MSFT" })).toHaveAttribute(
+    "href",
+    "/portfolios/50/trade/stocks/MSFT",
+  );
+  expect(request).not.toHaveBeenCalled();
+});
+
 it("keeps curated stock search and its own ticket when the catalog is unavailable", async () => {
   const closed = closedCuratedStock;
   const curated = [
@@ -929,7 +992,7 @@ it("keeps curated stock search and its own ticket when the catalog is unavailabl
     isFetching: false,
     refetch: vi.fn(),
   });
-  const discovered = listing("400", "AAPL");
+  const discovered: StockCatalogItem = { ...listing("400", "AAPL"), listing_exchange: "NYSE" };
   const quote = vi.fn(() =>
     catalogOk({
       ...displayed(discovered, Date.now()),

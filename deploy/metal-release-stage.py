@@ -24,12 +24,20 @@ from uuid import UUID
 ROOT = Path(__file__).resolve().parents[1]
 INPUTS = Path("/etc/birja/metal-inputs")
 PROFILE = "deploy-recovery-v12"
+STOCK_PROFILE = "deploy-recovery-v13"
 PROJECT = "birja-prod-metal-candidate"
 OPERATION = "metal-0033-cutover"
+STOCK_OPERATION = "stock-0034-cutover"
 SYMBOLS = {"XAU", "XAG", "XPT"}
 PROVIDER = "worldspotrate"
 RECOVERY_RESERVE_SECONDS = 240
 GUARD_ERRORS = (ValueError, OSError, TypeError, KeyError, IndexError, subprocess.SubprocessError)
+INITIAL_REFUSALS = {
+    "daily_date_unavailable", "initial_collection_already_used", "initial_collection_incomplete",
+    "initial_collection_unavailable", "initial_collection_window_unavailable", "invalid_daily_rows",
+    "provider_rate_limited", "request_deadline_passed", "request_timeout", "request_transport_error",
+    "review_unavailable", "roster_unavailable", "unexpected_http_status",
+}
 
 
 def retained_operations():
@@ -59,6 +67,23 @@ def utc(value):
 
 def now():
     return datetime.now(timezone.utc)
+
+
+def stock_update(request):
+    return request.get("previous_revision") in {"0033", "0034"}
+
+
+def successor_revision(request):
+    return "0034" if stock_update(request) else "0033"
+
+
+def initial_window(request):
+    start, end = (utc(request[key]) for key in ("maintenance_start", "maintenance_end"))
+    closing = start.replace(hour=4, minute=0, second=0, microsecond=0)
+    if start < closing:
+        return None
+    require(start < end <= closing.replace(hour=0) + timedelta(days=1))
+    return start, end
 
 
 def predecessor_configuration(current_backup, loaded, *, before, after, release, original_binding):
@@ -96,7 +121,7 @@ def restore_private_bytes(path, data):
         Path(temporary).unlink(missing_ok=True)
 
 
-def validate_request(value, tested_source, hostname):
+def validate_request(value, tested_source, hostname, *, stock=False):
     require(isinstance(value, dict) and set(value) == {
         "format", "approved_host", "release", "hosted_run_id", "archive_sha256", "receipt_sha256",
         "previous_archive_sha256", "previous_ops_sha256", "previous_release", "previous_revision",
@@ -106,8 +131,8 @@ def validate_request(value, tested_source, hostname):
     require(type(value["format"]) is int and value["format"] == 1 and value["approved_host"] == hostname)
     require(ops.hex_id(tested_source, 40) and value["release"] == tested_source)
     require(ops.hex_id(value["previous_release"], 40) and value["previous_release"] != tested_source)
-    # The staged v12 format names v11 / 0031 as its supported predecessor.
-    require(value["previous_revision"] == "0031" and value["previous_collection_enabled"] is False)
+    require(value["previous_revision"] in ({"0033", "0034"} if stock else {"0031"})
+            and value["previous_collection_enabled"] is stock)
     require(type(value["hosted_run_id"]) is int and value["hosted_run_id"] > 0)
     require(type(value["review_revision"]) is int and value["review_revision"] > 0)
     require(all(ops.hex_id(value[key]) for key in (
@@ -118,7 +143,9 @@ def validate_request(value, tested_source, hostname):
     start, end = (utc(value[key]) for key in ("maintenance_start", "maintenance_end"))
     opening = start.replace(hour=0, minute=15, second=0, microsecond=0)
     closing = start.replace(hour=4, minute=0, second=0, microsecond=0)
-    require(opening <= start < end <= closing)
+    require(start < end)
+    if not stock and initial_window(value) is None:
+        require(opening <= start < end <= closing)
     volumes = value["volumes"]
     require(isinstance(volumes, dict) and volumes.keys() == ops.DATASTORES.keys())
     names = set()
@@ -134,9 +161,10 @@ def validate_request(value, tested_source, hostname):
     return value
 
 
-def read_request(tested_source):
+def read_request(tested_source, *, stock=False):
     require(os.geteuid() == 0 and "BIRJA_BACKUP_LOCK_FD" not in os.environ)
-    return validate_request(ops.read_record(INPUTS / "cutover.json"), tested_source, socket.gethostname())
+    return validate_request(ops.read_record(INPUTS / "cutover.json"), tested_source,
+                            socket.gethostname(), stock=stock)
 
 
 def reviewed_source(request):
@@ -160,16 +188,18 @@ def verify_hosted(request):
     context = ops.command([*git, "archive", source, "backend"], timeout=120)
     directory = ops.protected(INPUTS / "ci", directory=True, private=True)
     runner = ops.protected(ROOT / "deploy/tests/run-portfolio-validation.py")
+    stock = stock_update(request)
     result = ops.command([
-        "/usr/bin/python3", "-I", runner, "--phase", "35", "--suite", "recovery-successor",
+        "/usr/bin/python3", "-I", runner, "--phase", "36" if stock else "35", "--suite", "recovery-successor",
         "--verify-successor-receipt", source, "--receipt-dir", directory,
         "--hosted-run-id", str(request["hosted_run_id"]),
     ], timeout=240, env={**ops.ENV, "PYTHONDONTWRITEBYTECODE": "1"})
     require(result.decode().split() == [request["archive_sha256"], request["receipt_sha256"]])
     archive = ops.protected(directory / "recovery.tar.gz", private=True)
     restore = ops.load_module("metal_restore", ROOT / "deploy/verify-restore.py")
-    inventory = restore.bundle_verify(archive, request["archive_sha256"], PROFILE)
-    paths = restore.CORE + restore.UNITS + restore.PORTFOLIO_PAYLOAD_V11 + [restore.SUCCESSOR_COMPOSE]
+    inventory = restore.bundle_verify(archive, request["archive_sha256"], STOCK_PROFILE if stock else PROFILE)
+    payload = restore.PORTFOLIO_PAYLOAD_V12 if stock else restore.PORTFOLIO_PAYLOAD_V11
+    paths = restore.CORE + restore.UNITS + payload + [restore.SUCCESSOR_COMPOSE]
     require(inventory["source_binding"] == restore.verified_metal_checkout(ROOT, paths)
             and inventory["source_binding"]["commit"] == source)
     return archive, tree, hashlib.sha256(context).hexdigest(), restore
@@ -180,7 +210,7 @@ def revision(compose, env, lock):
                           "-U", "birja", "-d", "birja", "-c", "SELECT version_num FROM alembic_version;"],
                          env=env, lock=lock)
     value = result.decode().strip()
-    require(value in {"0031", "0033"})
+    require(value in {"0031", "0033", "0034"})
     return value
 
 
@@ -206,6 +236,8 @@ def predecessor(request, release, backup, lock, *, require_writers=True):
     require(head == request["previous_release"])
     live = ops.protected(ops.STATE / "deploys.log").read_text().splitlines()[-1].split()
     require(len(live) == 4 and live[1] == head)
+    if stock_update(request):
+        require(live[3] == (STOCK_OPERATION if request["previous_revision"] == "0034" else OPERATION))
     module = ops.load_module("metal_predecessor_bindings", release / "deploy/datastore-bindings.py")
     binding = module.read_bindings()
     require(all(binding["volumes"][name]["candidate"] == request["volumes"][name]["original"]
@@ -214,7 +246,7 @@ def predecessor(request, release, backup, lock, *, require_writers=True):
     volumes = module.inspect_volumes({"volumes": request["volumes"]})
     compose, env, config = ops.render(release, lock=lock)
     require(revision(compose, env, lock) == request["previous_revision"])
-    posture = projected_posture(config, binding, module, collection=False)
+    posture = projected_posture(config, binding, module, collection=request["previous_collection_enabled"])
     images = {}
     if require_writers:
         for service in ops.WRITERS:
@@ -246,7 +278,8 @@ def check_volume_capacity(request, volumes):
 
 def read_predecessor_tools(request):
     previous = ops.RECOVERY / "releases" / request["previous_archive_sha256"]
-    ops.verify_recovery(previous, version=10)
+    version = {"0031": 10, "0033": 11, "0034": 12}[request["previous_revision"]]
+    ops.verify_recovery(previous, version=version)
     backup = ops.load_module("metal_predecessor_backup", previous / "deploy/backup-snapshot.py")
     return previous, backup
 
@@ -259,7 +292,7 @@ print(hashlib.sha256(encoded).hexdigest())
 """
 
 
-def probe_predecessor_roles(release, runtime, lock):
+def probe_predecessor_roles(release, runtime, lock, expected="0031"):
     _, _, config = ops.render(release, lock=lock)
     ca = ops.protected(Path("/etc/birja/db-tls/ca.crt"))
     for service, role in ops.ROLES.items():
@@ -271,11 +304,15 @@ def probe_predecessor_roles(release, runtime, lock):
             "--mount", f"type=bind,source={ca},target={ops.SSL_CA},readonly", "-i", "--entrypoint",
             "python", runtime, "-c", ops.ROLE_PROBE,
         ], data=ops.encode(environment["DATABASE_URL"]))
-        require(ops.decode(output) == [role, True, "0031"])
+        require(ops.decode(output) == [role, True, expected])
 
 
 def prepare_inputs(request, backup, lock, expected_context):
     require(now() < utc(request["maintenance_end"]))
+    window = None if stock_update(request) else initial_window(request)
+    path = ops.OPS / "metal-cutover" / "collection.json"
+    if window is not None and (path.exists() or path.is_symlink()):
+        require(not ops.read_record(path).get(window[0].date().isoformat()))
     require(ops.digest(ops.protected(ops.PROD_ENV, private=True)) == request["prod_env_sha256"])
     previous_ops = ops.current_release(ops.OPS, request["previous_ops_sha256"])
     ops.current_release(ops.RECOVERY, request["previous_archive_sha256"])
@@ -290,7 +327,7 @@ def prepare_inputs(request, backup, lock, expected_context):
                           "--read-only", "--cap-drop", "ALL", "-i", "--entrypoint", "python", runtime,
                           "-c", REVIEW_CHECK], data=raw_review)
     require(output.decode().strip() == request["review_digest"])
-    probe_predecessor_roles(previous_ops, runtime, lock)
+    probe_predecessor_roles(previous_ops, runtime, lock, request["previous_revision"])
     ops.command(["/bin/bash", previous_ops / "deploy/provision-db-tls.sh", "--production", "--check"],
                 env=ops.compose_environment(previous_ops, lock), lock=lock)
     latest = backup.read_state(ops.STATE / "backup", "restore-last-success.json")
@@ -301,8 +338,8 @@ def prepare_inputs(request, backup, lock, expected_context):
     return runtime, prior, selected, latest["snapshot_id"]
 
 
-def preflight(tested_source):
-    request = read_request(tested_source)
+def preflight(tested_source, *, stock=False):
+    request = read_request(tested_source, stock=stock)
     _, tree, context, _ = verify_hosted(request)
     _, backup = read_predecessor_tools(request)
     with backup.acquire_operation_lock(ops.LOCK) as lock:
@@ -321,7 +358,7 @@ def admission(report, request, checked):
     actual = utc(report["checked_at"])
     deadline = utc(report["trade_valid_until"])
     require(timedelta() <= checked - actual <= timedelta(minutes=1) and checked < deadline)
-    require(report["schema_revision"] == "0033" and report["ready"] is True
+    require(report["schema_revision"] == successor_revision(request) and report["ready"] is True
             and report["collection_enabled"] is True and report["collection"]["can_advance"] is True)
     review = report["review"]
     require(review["source"] == PROVIDER and review["revision"] == request["review_revision"]
@@ -348,6 +385,17 @@ def claim_slot(report, checked):
     require(collection["current_slot"] == collection["next_slot"] == slot
             and collection["can_advance"] is True and utc(collection["next_slot_at"]) == at)
     return checked.date().isoformat(), slot
+
+
+def claim_initial_day(report, checked, window):
+    start, end = window
+    at = utc(report["checked_at"])
+    require(start <= at <= checked < min(end, at + timedelta(minutes=1)))
+    collection = report["collection"]
+    require(report["refusals"] == ["market_unavailable"] and collection["can_advance"] is True
+            and collection["current_slot"] is None and not collection["slots"])
+    require(all(item["mark"] is None for item in report["markets"]))
+    return checked.date().isoformat()
 
 
 def reserve_day(ledger, day, slot, owner):
@@ -399,13 +447,20 @@ MIGRATION_ENV = (
 
 
 class MetalCutover(ops.ProductionCutover):
-    """Bind the generic writer boundary to a separate network and the 0033 gate."""
+    """Bind the writer boundary to isolated candidate volumes and reviewed recovery."""
+
+    target = "0033"
+    profile = PROFILE
+    operation = OPERATION
 
     def __init__(self, request, archive, tree, context, backup, lock, stage_ops, activate_ops, restore):
         self.request, self.archive, self.tree, self.context = request, archive, tree, context
         self.backup, self.lock, self.stage_ops, self.activate_ops = backup, lock, stage_ops, activate_ops
         self.restore = restore
         self.source = request["release"]
+        self.target = successor_revision(request)
+        self.profile = STOCK_PROFILE if stock_update(request) else PROFILE
+        self.operation = STOCK_OPERATION if stock_update(request) else OPERATION
         self.original_recovery = ops.RECOVERY / "releases" / request["previous_archive_sha256"]
         self.original_ops = ops.OPS / "releases" / request["previous_ops_sha256"]
         self.state = ops.OPS / "metal-cutover"
@@ -424,7 +479,7 @@ class MetalCutover(ops.ProductionCutover):
         self.recovery_deadline = None
 
     def record(self):
-        expected = {"format": 1, "scope": OPERATION, "hostname": self.request["approved_host"],
+        expected = {"format": 1, "scope": self.operation, "hostname": self.request["approved_host"],
                     "source": self.source, "tree": self.tree, "request_sha256": self.owner,
                     "archive_sha256": self.request["archive_sha256"],
                     "hosted_run_id": self.request["hosted_run_id"],
@@ -547,7 +602,7 @@ class MetalCutover(ops.ProductionCutover):
         self.ops = self.stage_ops(ROOT, self.source, metal=True)
         manifest = ops.verify_ops(self.ops, self.source)
         require({"deploy/metal-release-stage.py", "deploy/bond-release-stage.py"} <= manifest["files"].keys())
-        self.restore.bundle_stage(self.archive, self.request["archive_sha256"], required_profile=PROFILE)
+        self.restore.bundle_stage(self.archive, self.request["archive_sha256"], required_profile=self.profile)
         self.write_images(self.new_images, dict.fromkeys(ops.ROLES, self.runtime))
         self.write_images(self.old_images, old_images)
         module = ops.load_module("metal_prepare_volumes", self.ops / "deploy/datastore-bindings.py")
@@ -614,7 +669,7 @@ class MetalCutover(ops.ProductionCutover):
         self.maintenance_command(["/usr/local/sbin/birja-restore-check", "--snapshot", snapshot,
                                   "--approved-clone"], env=env, timeout=3600)
         output = self.maintenance_command(
-            ["/usr/bin/python3", "-I", recovery / "deploy/backup-snapshot.py", "recovery-gate",
+            ["/usr/bin/python3", "-B", "-I", recovery / "deploy/backup-snapshot.py", "recovery-gate",
              "--snapshot", snapshot, "--source-release", release, "--source-revision", revision,
              "--bundle-sha", recovery.name], env=env, timeout=240,
         )
@@ -686,8 +741,28 @@ class MetalCutover(ops.ProductionCutover):
         self.candidate("run", "--rm", "--no-deps", "-T", "--entrypoint", "env", "migrate",
                        *MIGRATION_ENV, "python", "-m", "app.db.portfolio_migrate", timeout=min(200, self.remaining()))
         cmd, env, _ = self.candidate_config()
-        require(revision(cmd, env, self.lock) == "0033")
-        return {"revision": "0033", "runtime_image": self.runtime}
+        require(revision(cmd, env, self.lock) == self.target)
+        self.configure_candidate_roles()
+        return {"revision": self.target, "runtime_image": self.runtime}
+
+    def configure_candidate_roles(self):
+        self.assert_candidate()
+        psql = ("exec", "-T", "postgres", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
+                "-U", "birja", "-d", "birja")
+        configure = ops.protected(self.ops / "deploy/configure-db.sh")
+        collation = ops.command(["/bin/bash", configure, "--print-collation-preflight"], timeout=10)
+        require(self.candidate(*psql, data=collation, timeout=min(15, self.remaining())) == b"collation_ok\n")
+        values = {"apply": "true", "bootstrap": "birja", "db_name": "birja"}
+        for role in ("app", "scheduler", "migrator"):
+            password = ops.protected(Path("/etc/birja") / role, private=True).read_text().strip()
+            require(re.fullmatch(r"[a-f0-9]{64}", password))
+            values[f"{role}_password"] = password
+        prefix = "".join(f"\\set {key} '{value}'\n" for key, value in values.items())
+        grants = ops.protected(self.ops / "deploy/db/bootstrap-roles.sql").read_text()
+        # The existing bootstrap verifies the incoming authority and exact
+        # final grants in one transaction on the fenced candidate.
+        self.candidate(*psql, data=(prefix + grants).encode(),
+                       timeout=min(150, self.remaining()))
 
     def scheduler_status(self, *, candidate=True):
         if candidate:
@@ -701,6 +776,8 @@ class MetalCutover(ops.ProductionCutover):
 
     def admit(self, record):
         self.assert_candidate()
+        if stock_update(self.request):
+            return admission(self.scheduler_status(), self.request, now())
         self.candidate("run", "--rm", "--no-deps", "-T", "--entrypoint", "env", "migrate",
                        *MIGRATION_ENV, "python", "-c", PUBLISH_REVIEW, data=reviewed_source(self.request),
                        timeout=min(40, self.remaining()))
@@ -708,7 +785,15 @@ class MetalCutover(ops.ProductionCutover):
         require(report["schema_revision"] == "0033" and report["collection_enabled"] is True)
         require(report["review"]["revision"] == self.request["review_revision"]
                 and report["review"]["digest"] == self.request["review_digest"])
-        day, slot = claim_slot(report, now())
+        window = initial_window(self.request)
+        if window is None:
+            day, slot = claim_slot(report, now())
+            command = ("--collect-once", "--expected-source", PROVIDER,
+                       "--expected-utc-day", day, "--expected-slot", str(slot))
+        else:
+            day, slot = claim_initial_day(report, now(), window), 1
+            command = ("--collect-initial", "--maintenance-start", self.request["maintenance_start"],
+                       "--maintenance-end", self.request["maintenance_end"])
         path = self.state / "collection.json"
         ledger = ops.read_record(path) if path.exists() or path.is_symlink() else {}
         # Retain today's authority independently of the copy and operation receipt.
@@ -716,20 +801,35 @@ class MetalCutover(ops.ProductionCutover):
         reserve_day(ledger, day, slot, self.owner)
         self.backup.atomic(path, ledger)
         record["claim"] = {"source": PROVIDER, "utc_day": day, "slot": slot}
+        if window is not None:
+            record["claim"]["initial"] = True
         self.save(record)
         limit = min(45, self.remaining())
         output = self.candidate("run", "--rm", "--no-deps", "-T", "--entrypoint", "python", "scheduler",
-                                "-m", "app.tasks.metal_readiness", "--collect-once", "--expected-source", PROVIDER,
-                                "--expected-utc-day", day, "--expected-slot", str(slot), timeout=limit, accepted=(0, 1))
+                                "-m", "app.tasks.metal_readiness", *command, timeout=limit, accepted=(0, 1))
         result = ops.decode(output)
-        outcome = collection_outcome(result, day, slot)
-        if outcome is not None:
-            resolve_day(ledger, day, slot, self.owner, outcome)
-            self.backup.atomic(path, ledger)
-        require(outcome == "complete" and result["claimed_collection_completed"] is True)
+        if window is None:
+            outcome = collection_outcome(result, day, slot)
+            if outcome is not None:
+                resolve_day(ledger, day, slot, self.owner, outcome)
+                self.backup.atomic(path, ledger)
+            require(outcome == "complete" and result["claimed_collection_completed"] is True)
+        elif result.get("initial_collection_completed") is not True:
+            reasons = result.get("refusals")
+            reason = reasons[0] if isinstance(reasons, list) and len(reasons) == 1 else None
+            record["initial_collection_refusal"] = (
+                reason if isinstance(reason, str) and reason in INITIAL_REFUSALS else "readiness_unavailable"
+            )
+            self.save(record)
+            raise ValueError("initial metal collection refused")
+        else:
+            require(not result["collection"]["slots"])
         value = admission(result, self.request, now())
         authored = (datetime.fromisoformat(day) - timedelta(days=1)).date().isoformat()
         require(all(quote["price_date"] == authored for quote in value["quotes"].values()))
+        if window is not None:
+            resolve_day(ledger, day, slot, self.owner, "complete")
+            self.backup.atomic(path, ledger)
         return value
 
     def confirm_admission(self, record):
@@ -763,7 +863,7 @@ class MetalCutover(ops.ProductionCutover):
         command, env, config = ops.render(self.ops, image_overlay=self.new_images, lock=self.lock)
         require(ops.hash_json(projected_posture(config, self.binding, selected, runtime=self.runtime, collection=True))
                 == record["steps"]["prepare"]["posture_sha256"])
-        require(revision(command, env, self.lock) == "0033")
+        require(revision(command, env, self.lock) == self.target)
 
     def restore_context(self, record):
         prepared = record["steps"]["prepare"]
@@ -825,8 +925,8 @@ class MetalCutover(ops.ProductionCutover):
         require(ops.hash_json(ops.filesystem_evidence(ops.protected(frontend, directory=True)))
                 == record["steps"]["prepare"]["frontend_sha256"])
         self.shell_control(self.ops, 'RELEASE_DIR="$1"; swap_current "$RELEASE_DIR"; '
-                           'health_check >&2; record metal-0033-cutover', frontend, timeout=120)
-        return {"revision": "0033", "writer_image": self.runtime, "started_epoch": int(now().timestamp())}
+                           'health_check >&2; record "$2"', frontend, self.operation, timeout=120)
+        return {"revision": self.target, "writer_image": self.runtime, "started_epoch": int(now().timestamp())}
 
     def verify_serving(self, record):
         return serving_readback(self.ops, self.binding, record, self.new_images, self.lock)
@@ -854,14 +954,15 @@ class MetalCutover(ops.ProductionCutover):
         config_sha = self.backup.config_digest(self.backup.load_config([]))
         installed = self.restore.activate_staged(
             self.archive, self.request["archive_sha256"], previous_sha=self.original_recovery.name,
-            source_root=ROOT, required_profile=PROFILE, inherited_fd=str(self.lock.fileno()),
-            transition={"source_release": self.source, "source_revision": "0033",
+            source_root=ROOT, required_profile=self.profile, inherited_fd=str(self.lock.fileno()),
+            same_stock_schema=self.request["previous_revision"] == "0034",
+            transition={"source_release": self.source, "source_revision": self.target,
                         "serving_ready": True, "writes_may_have_started": True, "backup_config_sha256": config_sha,
                         "volumes": {name: pair["candidate"] for name, pair in self.binding["volumes"].items()}},
         )
         require(ops.current_release(ops.RECOVERY) == installed and ops.current_release(ops.OPS) == self.ops)
         successor = ops.load_module("metal_successor_backup", installed / "deploy/backup-snapshot.py")
-        require(successor.recovery_binding(successor.load_config([]), revision="0033")["bundle_sha256"] == installed.name)
+        require(successor.recovery_binding(successor.load_config([]), revision=self.target)["bundle_sha256"] == installed.name)
         return {"archive_sha256": installed.name, "backup_config_sha256": config_sha,
                 "activated_epoch": int(now().timestamp())}
 
@@ -937,7 +1038,8 @@ def serving_readback(release, binding, record, images, lock):
     _, head, _ = ops.serving_checkout(lock)
     require(head == record["source"] and ops.current_release(ops.OPS) == release)
     live = ops.protected(ops.STATE / "deploys.log").read_text().splitlines()[-1].split()
-    require(len(live) == 4 and live[1] == head and live[3] == OPERATION)
+    require(len(live) == 4 and live[1] == head and live[3] == record["scope"])
+    target = "0034" if live[3] == STOCK_OPERATION else "0033"
     require(not (ops.STATE / "deploy.pending").exists())
     module = ops.load_module("metal_active_bindings", release / "deploy/datastore-bindings.py")
     require(module.read_bindings() == binding)
@@ -945,7 +1047,7 @@ def serving_readback(release, binding, record, images, lock):
     module.check_running(binding)
     runtime = record["steps"]["prepare"]["runtime"]
     compose, env, config = ops.render(release, image_overlay=images, lock=lock)
-    require(revision(compose, env, lock) == "0033")
+    require(revision(compose, env, lock) == target)
     posture = projected_posture(config, binding, module, runtime=runtime, collection=True)
     require(ops.hash_json(posture) == record["steps"]["prepare"]["posture_sha256"])
     for service in ops.WRITERS:
@@ -960,13 +1062,13 @@ def serving_readback(release, binding, record, images, lock):
     raw = ops.command([ops.DOCKER, "exec", scheduler, "python", "-m", "app.tasks.metal_readiness", "--status"],
                       accepted=(0, 1))
     report = ops.decode(raw)
-    require(report["schema_revision"] == "0033" and report["collection_enabled"] is True)
+    require(report["schema_revision"] == target and report["collection_enabled"] is True)
     return {"runtime_ready": True, "trading_ready": report["ready"], "release": head, "runtime": runtime,
             "archive_sha256": record["archive_sha256"], "metals": report}
 
 
-def cutover(tested_source, stage_ops, activate_ops):
-    request = read_request(tested_source)
+def cutover(tested_source, stage_ops, activate_ops, *, stock=False):
+    request = read_request(tested_source, stock=stock)
     archive, tree, context, restore = verify_hosted(request)
     _, backup = read_predecessor_tools(request)
     with backup.acquire_operation_lock(ops.LOCK) as lock:
@@ -1006,12 +1108,13 @@ def active_stage(action):
         file = ops.protected(directory / "maintenance.json", private=True)
         require(ops.digest(file) == active["maintenance_sha256"])
         record = ops.read_record(file)
-        require(record["scope"] == OPERATION and record["writes_may_have_started"] is True
+        require(record["scope"] in {OPERATION, STOCK_OPERATION} and record["writes_may_have_started"] is True
                 and record["hostname"] == socket.gethostname() and record["request_sha256"] == active["request"])
         require(record["steps"]["prepare"]["ops_sha256"] == release.name
                 and record["steps"]["select_recovery"]["archive_sha256"] == record["archive_sha256"] == recovery.name)
         config = backup.load_config([])
-        recovery_binding = backup.recovery_binding(config, revision="0033")
+        target = "0034" if record["scope"] == STOCK_OPERATION else "0033"
+        recovery_binding = backup.recovery_binding(config, revision=target)
         require(recovery_binding["bundle_sha256"] == recovery.name and config["release"] == record["source"]
                 and str(release / "MANIFEST.json") in config["recovery_files"]
                 and recovery_binding["config_sha256"] == record["steps"]["select_recovery"]["backup_config_sha256"])
@@ -1042,7 +1145,8 @@ def status(command="--metal-status"):
 
 def verify_maintenance(file):
     def checked(record, report, _backup, _config, _lock, active_file, _binding):
-        require(file == active_file and record["steps"]["migrate"]["revision"] == "0033")
+        target = report["metals"]["schema_revision"]
+        require(file == active_file and record["steps"]["migrate"]["revision"] == target)
         require(record["opening_intent"] == ops.hash_json(record["writer_admission"]))
         require(record["writer_admission"] == record["steps"]["admit"])
         require(record["steps"]["verify_serving"]["runtime_ready"] is True
@@ -1050,7 +1154,7 @@ def verify_maintenance(file):
         require(all(ops.hex_id(record["steps"]["verify_original"][key]) for key in (
             "snapshot_id", "manifest_sha256", "dump_sha256", "canonical_sha256")))
         return {"runtime_ready": True, "trading_ready": report["trading_ready"], "release": record["source"],
-                "revision": "0033", "archive_sha256": record["archive_sha256"],
+                "revision": target, "archive_sha256": record["archive_sha256"],
                 "maintenance_sha256": ops.digest(file)}
 
     report = active_stage(checked)
@@ -1234,8 +1338,9 @@ def verify_serving(file, stage):
             latest = backup.read_state(state, "last-success.json")
             require(latest["snapshot_id"] == snapshot and latest["data_epoch"] > later.timestamp())
             require(latest["data_epoch"] > last.timestamp())
-            expected = binding | {"source_release": value["release"], "source_revision": "0033"}
-            ops.command(["/usr/bin/python3", "-I", Path(backup.__file__), "recovery-gate", "--snapshot", snapshot,
+            expected = binding | {"source_release": value["release"],
+                                  "source_revision": report["metals"]["schema_revision"]}
+            ops.command(["/usr/bin/python3", "-B", "-I", Path(backup.__file__), "recovery-gate", "--snapshot", snapshot,
                          "--source-release", expected["source_release"], "--source-revision", expected["source_revision"],
                          "--bundle-sha", expected["bundle_sha256"]], lock=lock,
                         env={**ops.ENV, "BIRJA_BACKUP_LOCK_FD": str(lock.fileno())}, timeout=240)
@@ -1253,6 +1358,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_mutually_exclusive_group(required=True)
     commands.add_argument("--metal-preflight", action="store_true")
+    commands.add_argument("--stock-preflight", action="store_true")
     commands.add_argument("--metal-status", action="store_true")
     commands.add_argument("--verify-maintenance-receipt", type=Path)
     commands.add_argument("--verify-serving-receipt", type=Path)
@@ -1260,10 +1366,10 @@ def main(argv=None):
     parser.add_argument("--stage", choices=("fills", "complete"))
     args = parser.parse_args(argv)
     try:
-        require((args.tested_source is not None) == args.metal_preflight)
+        require((args.tested_source is not None) == (args.metal_preflight or args.stock_preflight))
         require((args.stage is not None) == (args.verify_serving_receipt is not None))
-        if args.metal_preflight:
-            print(ops.encode(preflight(args.tested_source)).decode())
+        if args.metal_preflight or args.stock_preflight:
+            print(ops.encode(preflight(args.tested_source, stock=args.stock_preflight)).decode())
         elif args.metal_status:
             status()
         elif args.verify_maintenance_receipt is not None:

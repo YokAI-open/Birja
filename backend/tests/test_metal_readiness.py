@@ -6,9 +6,10 @@ import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.config import SchedulerSettings
+from app.db.portfolio_bootstrap import CURRENT_PORTFOLIO_REVISION
 from app.tasks import metal_readiness
-from app.tasks.metal_readiness import ReadinessRefused, collect_once, read_status
-from app.tasks.metal_scheduler import CollectorClaim, run_metal_cycle
+from app.tasks.metal_readiness import ReadinessRefused, collect_initial, collect_once, read_status
+from app.tasks.metal_scheduler import CollectorClaim, InitialCollection, run_metal_cycle
 from tests.test_metal_daily import CLOSES, DAY, RECEIVED, daily_body, stream_response
 from tests.test_metal_scheduler import ControlledClock, MetalDatastores
 from tests.test_metal_scheduler import metal_db as metal_db
@@ -33,7 +34,7 @@ async def test_readiness_uses_original_admitted_marks_through_publication_grace(
     report = await read_status(metal_db.scheduler, collection_enabled=True, clock=clock)
 
     assert report.ready
-    assert report.schema_revision == "0033"
+    assert report.schema_revision == CURRENT_PORTFOLIO_REVISION
     assert report.checked_at == clock.now
     assert report.trade_valid_until == datetime(2026, 12, 11, 4, tzinfo=UTC)
     assert report.review is not None
@@ -236,6 +237,83 @@ async def test_one_shot_spends_exactly_the_admitted_slot_and_stops_before_transp
     with pytest.raises(ReadinessRefused, match="collection_slot_unavailable"):
         await collect_once(metal_db.scheduler, claim, collection_enabled=True, clock=clock)
     assert calls == 1
+
+
+@pytest.mark.parametrize("outcome", ["complete", "carried", "expired"])
+async def test_initial_daytime_collection_is_bounded_and_atomic(
+    metal_db: MetalDatastores, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    await metal_db.review(1)
+    start = RECEIVED.replace(hour=10, minute=0)
+    window = InitialCollection(start, start + timedelta(minutes=45))
+    clock = ControlledClock(start)
+    calls = 0
+
+    def transport(_: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if outcome == "expired":
+            clock.now = window.ends_at
+        closes = ("3829", *CLOSES[1:]) if outcome == "carried" else CLOSES
+        return stream_response(daily_body(closes=closes))
+
+    monkeypatch.setattr(
+        metal_readiness,
+        "new_daily_client",
+        lambda: httpx.AsyncClient(transport=httpx.MockTransport(transport)),
+    )
+    for denied, enabled in (
+        (InitialCollection(start + timedelta(seconds=1), window.ends_at), True),
+        (InitialCollection(start - timedelta(days=1), window.ends_at), True),
+        (window, False),
+    ):
+        with pytest.raises(ReadinessRefused, match="initial_collection_unavailable"):
+            await collect_initial(
+                metal_db.scheduler, denied, collection_enabled=enabled, clock=clock
+            )
+    assert calls == 0
+    if outcome == "complete":
+        report = await collect_initial(
+            metal_db.scheduler, window, collection_enabled=True, clock=clock
+        )
+        assert report.ready and not report.collection.slots
+        assert report.collection.next_slot_at == RECEIVED + timedelta(days=1)
+        assert all(
+            market.eligible and market.mark and market.mark.price_date == DAY
+            for market in report.markets
+        )
+        with pytest.raises(ReadinessRefused, match="initial_collection_unavailable"):
+            await collect_initial(metal_db.scheduler, window, collection_enabled=True, clock=clock)
+        assert set(await metal_db.marks()) == {"XAU", "XAG", "XPT"}
+    else:
+        with pytest.raises(
+            ReadinessRefused,
+            match=(
+                "initial_collection_incomplete"
+                if outcome == "carried"
+                else "request_deadline_passed"
+            ),
+        ):
+            await collect_initial(metal_db.scheduler, window, collection_enabled=True, clock=clock)
+        assert await metal_db.marks() == {}
+    assert calls == 1
+    assert await metal_db.slots() == []
+    if outcome == "complete":
+        clock.now = RECEIVED + timedelta(days=1)
+        next_day = DAY + timedelta(days=1)
+        next_prices = ("3833", "47", "1391")
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda _: stream_response(daily_body(day=next_day, closes=next_prices))
+            )
+        ) as provider:
+            result = await run_metal_cycle(
+                sessionmaker=metal_db.scheduler, http=provider, clock=clock
+            )
+        assert result.accepted == 3
+        assert {mark.price_date for mark in (await metal_db.marks()).values()} == {next_day}
+        (slot,) = await metal_db.slots()
+        assert slot.utc_day == clock.now.date() and slot.slot == 1 and slot.state == "complete"
 
 
 @pytest.mark.parametrize(("value", "enabled"), [(None, False), ("false", False), ("true", True)])

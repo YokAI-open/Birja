@@ -100,7 +100,7 @@ it.each(["buy", "sell"] as const)(
     expect(await screen.findByRole("heading", { name: "Trade Gold" })).toBeVisible();
     expect(screen.getAllByRole("combobox")).toHaveLength(1);
     expect(screen.getByRole("combobox")).toHaveValue("2");
-    if (!isBuy) await user.click(screen.getByRole("radio", { name: "Sell" }));
+    if (!isBuy) await user.click(await screen.findByRole("radio", { name: "Sell" }));
     const input = await screen.findByRole("textbox", { name: "Quantity in troy ounces" });
     await user.type(input, "0.001{Enter}");
     const action = await screen.findByRole("button", {
