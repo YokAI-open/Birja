@@ -114,10 +114,10 @@ async def test_independent_stock_loops(
     assert sorted(seen) == sorted(expected)
 
 
-async def test_personal_stock_loops_pause_when_another_address_is_listed(monkeypatch, tmp_path):
+async def test_stock_loops_pause_when_no_address_is_listed(monkeypatch, tmp_path):
     owner = "test-owner@example.com"
     email_file = tmp_path / "allowed-emails.txt"
-    await asyncio.to_thread(email_file.write_text, f"{owner}\nguest@example.com\n")
+    await asyncio.to_thread(email_file.write_text, "")
     settings = SchedulerSettings(
         stock_data_enabled=True,
         stock_actions_enabled=True,
@@ -140,7 +140,7 @@ async def test_personal_stock_loops_pause_when_another_address_is_listed(monkeyp
         return CycleResult("ok", accepted=1)
 
     async def unexpected(**kwargs):
-        pytest.fail("The personal source was used for a widened audience")
+        pytest.fail("The stock source was used with an empty list")
 
     from app.tasks import (
         bond_payments,

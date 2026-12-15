@@ -75,25 +75,29 @@ function prices() {
 function api({
   identity = () => json({ email: "alice@example.test" }),
   metadata = () => json([first]),
+  stockAccess = () => json({ allowed: true }),
 }: {
   identity?: () => Response | Promise<Response>;
+  stockAccess?: () => Response | Promise<Response>;
   metadata?: () => Response | Promise<Response>;
 } = {}) {
   const fetch = vi.fn((path: string) =>
     Promise.resolve(
       path === "/api/v2/me"
         ? identity()
-        : path === "/api/v2/portfolios"
-          ? metadata()
-          : path === "/api/v2/portfolios/overview"
-            ? json([])
-            : path === "/api/v1/prices"
-              ? prices()
-              : path === "/api/v1/health"
-                ? json({ status: "ok", db: "ok", redis: "ok" })
-                : path === "/api/v1/auth/refresh"
-                  ? unauthorized()
-                  : json({}, 500),
+        : path === "/api/v2/stock-access"
+          ? stockAccess()
+          : path === "/api/v2/portfolios"
+            ? metadata()
+            : path === "/api/v2/portfolios/overview"
+              ? json([])
+              : path === "/api/v1/prices"
+                ? prices()
+                : path === "/api/v1/health"
+                  ? json({ status: "ok", db: "ok", redis: "ok" })
+                  : path === "/api/v1/auth/refresh"
+                    ? unauthorized()
+                    : json({}, 500),
     ),
   );
   vi.stubGlobal("fetch", fetch);
@@ -151,6 +155,7 @@ function deletionApi({
   let closed = false;
   const fetch = vi.fn(async (path: string, init?: RequestInit) => {
     if (path === "/api/v2/me") return privateJson({ email: "alice@example.test" });
+    if (path === "/api/v2/stock-access") return privateJson({ allowed: true });
     if (path === "/api/v2/portfolios/1" && init?.method === "DELETE") {
       const response = result
         ? await result()
@@ -743,7 +748,9 @@ it.each([
   expect(probes.mounted).not.toHaveBeenCalled();
   expect(screen.getByTestId("location")).toHaveTextContent("/trade/BTC");
   expect(
-    fetch.mock.calls.every(([url]) => ["/api/v2/me", "/api/v2/portfolios"].includes(url)),
+    fetch.mock.calls.every(([url]) =>
+      ["/api/v2/me", "/api/v2/stock-access", "/api/v2/portfolios"].includes(url),
+    ),
   ).toBe(true);
   if (values.length === 0) expect(screen.queryByRole("combobox")).toBeNull();
   else expect(screen.getByRole("combobox", { name: "Trading portfolio" })).toBeVisible();
@@ -765,7 +772,7 @@ it.each(["/portfolios/01", "/portfolios/0", "/portfolios/nope/history"])(
     setup(path);
     expect(await screen.findByRole("heading", { name: "Portfolio required" })).toBeVisible();
     expect(probes.mounted).not.toHaveBeenCalled();
-    expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/api/v2/me"]);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/api/v2/me", "/api/v2/stock-access"]);
   },
 );
 it("never substitutes a sole other strategy for an explicit unavailable root", async () => {
@@ -1168,4 +1175,30 @@ it("passes an explicit owned portfolio to the bond route and keeps the issue on 
     "/portfolios/1/trade/bonds/northern-trust-note",
     expect.objectContaining({ portfolioId: "1" }),
   );
+});
+
+it.each(["/trade/stocks/AAPL", "/portfolios/1/trade/catalog/123"])(
+  "keeps a direct stock ticket closed without permission at %s",
+  async (path) => {
+    const fetch = api({ stockAccess: () => json({ allowed: false }) });
+    setup(path);
+    expect(await screen.findByText("Stock trading is unavailable for this account.")).toBeVisible();
+    expect(probes.mounted).not.toHaveBeenCalled();
+    expect(
+      fetch.mock.calls.some(([url]) => url === "/api/v1/stocks" || url.includes("/stock-catalog/")),
+    ).toBe(false);
+  },
+);
+
+it("opens Crypto without requesting stock data for an unlisted account", async () => {
+  const fetch = api({ stockAccess: () => json({ allowed: false }) });
+  setup();
+  expect(await screen.findByRole("button", { name: /^Crypto$/ })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  expect(screen.queryByRole("button", { name: "US stocks" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Bonds" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Metals" })).toBeVisible();
+  expect(fetch.mock.calls.some(([url]) => url === "/api/v1/stocks")).toBe(false);
 });

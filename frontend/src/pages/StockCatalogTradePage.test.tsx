@@ -81,6 +81,7 @@ function setup({
       return order(path, JSON.parse(String(init.body)));
     if (init?.method && init.method !== "GET") return Response.json({}, { status: 405 });
     if (path === "/api/v2/me") return Response.json({ email: "owner@example.test" });
+    if (path === "/api/v2/stock-access") return Response.json({ allowed: true });
     if (path === "/api/v2/portfolios") return Response.json(portfolios);
     for (const portfolio of portfolios) {
       if (path === contextPath(portfolio.id)) return context(portfolio.id);

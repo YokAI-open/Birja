@@ -14,7 +14,7 @@ from app.core.config import SchedulerSettings, get_scheduler_settings
 from app.db.connection import database_connect_args
 from app.db.portfolio_migrate import require_migrator
 from app.db.schema_contract import SchemaAdmissionError, require_schema
-from app.services.access_list import personal_stock_collection_allowed
+from app.services.access_list import stock_collection_allowed
 
 _SUPPORTED_REVISIONS = frozenset({"0029", "0030", "0031", "0032", "0033", "0034"})
 _SCHEDULER_ROLE = text("""
@@ -58,7 +58,7 @@ async def read_activation(conn: AsyncConnection, settings: SchedulerSettings) ->
         status = "unbound"
     elif configured != bound or not settings.stock_actions_enabled:
         status = "invalid_configuration"
-    elif not await personal_stock_collection_allowed(settings):
+    elif not await stock_collection_allowed(settings):
         status = "personal_scope_unavailable"
     else:
         status = "ready"

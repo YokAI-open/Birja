@@ -355,13 +355,13 @@ function mergeReduction(previous: TimedStocks, response: TimedStocks): TimedStoc
   };
 }
 
-export function useStocks() {
+export function useStocks(enabled = true) {
   const client = useQueryClient();
   const { data: me } = useMe();
   const key = ["stocks", me?.email ?? null] as const;
   const query = useQuery({
     queryKey: key,
-    enabled: Boolean(me),
+    enabled: enabled && Boolean(me),
     queryFn: async ({ signal }) => {
       const guard = guardFor(client);
       const lifecycle = guard.lifecycle;
@@ -468,6 +468,7 @@ export function useStocks() {
   });
   const [, tick] = useReducer((n: number) => n + 1, 0);
   useEffect(() => {
+    if (!enabled) return;
     guardFor(client);
     const queryKey = ["stocks", me?.email ?? null];
     let deadline: ReturnType<typeof setTimeout> | undefined;
@@ -508,6 +509,6 @@ export function useStocks() {
       window.removeEventListener("focus", update);
       window.removeEventListener("visibilitychange", update);
     };
-  }, [client, me?.email]);
-  return { ...query, data: me && query.data ? projectStocks(query.data) : undefined };
+  }, [client, enabled, me?.email]);
+  return { ...query, data: enabled && me && query.data ? projectStocks(query.data) : undefined };
 }

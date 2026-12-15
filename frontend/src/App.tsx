@@ -38,7 +38,8 @@ import { isCatalogId } from "@/api/stockCatalog";
 import { usePortfolioManagement } from "@/hooks/usePortfolioManagement";
 import { PortfolioMetadataForm } from "@/components/PortfolioMetadataForm";
 import PortfolioDeletionPage from "@/pages/PortfolioDeletionPage";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { fetchStockAccess } from "@/api/auth";
 import { portfolioDeletionAuthorityGeneration } from "@/hooks/usePortfolioDeletion";
 
 /** Keep the management operation mounted when financial authority is revoked. */
@@ -255,8 +256,28 @@ function BondTradeEntry() {
   );
 }
 
-function SignedIn({ onSignedOut }: { onSignedOut: () => void }) {
+function SignedIn({ email, onSignedOut }: { email: string; onSignedOut: () => void }) {
   const { pathname } = useLocation();
+  const stockAccess = useQuery({
+    queryKey: ["stockAccess", email],
+    queryFn: ({ signal }) => fetchStockAccess(signal),
+    refetchInterval: 30_000,
+    refetchOnWindowFocus: true,
+    retry: false,
+  });
+  const canUseStocks = stockAccess.data === true && !stockAccess.isError;
+  const stockUnavailable = (
+    <div className="app-page">
+      <p role="status" className="text-muted-foreground">
+        {stockAccess.isPending
+          ? "Checking stock access…"
+          : "Stock trading is unavailable for this account."}
+      </p>
+      <Link to="/" className="inline-flex min-h-11 items-center underline">
+        Markets
+      </Link>
+    </div>
+  );
   const logout = useLogout();
   const logoutInFlight = useRef(false);
 
@@ -379,6 +400,7 @@ function SignedIn({ onSignedOut }: { onSignedOut: () => void }) {
                 portfolioId={openedId}
                 onSelectPortfolio={setOpenedId}
                 portfolioBlock={portfolioBlock}
+                stockAccess={canUseStocks}
               />
             }
           />
@@ -386,10 +408,16 @@ function SignedIn({ onSignedOut }: { onSignedOut: () => void }) {
           <Route path="portfolios/:portfolioId" element={<PortfolioRoute />}>
             <Route index element={<PortfolioPage />} />
             <Route path="history" element={<HistoryPage />} />
-            <Route path="trade/catalog/:catalogId" element={<StockCatalogTradePage />} />
+            <Route
+              path="trade/catalog/:catalogId"
+              element={canUseStocks ? <StockCatalogTradePage /> : stockUnavailable}
+            />
             <Route path="trade/bonds/:issueId" element={<BondTradePage />} />
             <Route path="trade/metals/:metalSymbol" element={<MetalTradePage />} />
-            <Route path="trade/stocks/:symbol" element={<StockTradePage />} />
+            <Route
+              path="trade/stocks/:symbol"
+              element={canUseStocks ? <StockTradePage /> : stockUnavailable}
+            />
             <Route path="trade/:symbol" element={<TradePage />} />
           </Route>
           <Route path="portfolios" element={<PortfoliosPage />} />
@@ -411,8 +439,14 @@ function SignedIn({ onSignedOut }: { onSignedOut: () => void }) {
               </div>
             }
           />
-          <Route path="trade/stocks/:symbol" element={<LegacyTrade stock />} />
-          <Route path="trade/catalog/:catalogId" element={<CatalogTradeEntry />} />
+          <Route
+            path="trade/stocks/:symbol"
+            element={canUseStocks ? <LegacyTrade stock /> : stockUnavailable}
+          />
+          <Route
+            path="trade/catalog/:catalogId"
+            element={canUseStocks ? <CatalogTradeEntry /> : stockUnavailable}
+          />
           <Route path="trade/bonds/:issueId" element={<BondTradeEntry />} />
           <Route path="trade/:symbol" element={<LegacyTrade />} />
           <Route path="*" element={<Navigate to="/" replace />} />
@@ -438,7 +472,7 @@ function App() {
     else pendingSignInFocus.current = true;
   };
   if (data && !isPending && !isError) {
-    return <SignedIn key={data.email} onSignedOut={focusSignIn} />;
+    return <SignedIn key={data.email} email={data.email} onSignedOut={focusSignIn} />;
   }
 
   return (

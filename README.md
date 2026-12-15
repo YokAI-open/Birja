@@ -52,8 +52,9 @@ produced it. All trades use virtual USD and settle inside the simulator.
 
 Trading and valuation depend on the configured data sources, current price
 availability, and the rules of the selected market. A closed market can show
-its last valid price while confirmation is disabled. Hosted sign-in uses
-one-time email codes and an operator-managed email allowlist.
+its last valid price while confirmation is disabled. Anyone can register with
+a one-time email code. On the hosted instance, US stock trading and stock
+quotes are available to emails on the operator’s stock access list.
 
 ## Run locally
 

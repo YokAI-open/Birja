@@ -18,6 +18,7 @@ from app.core.config import MarketValuationSettings
 from app.db.schema_contract import SUPPORTED, SchemaAdmissionError, require_schema
 from app.models.portfolio_daily_value import PortfolioDailyMetalValue, PortfolioDailyValue
 from app.models.price import Coin
+from app.models.trade import Trade
 from app.models.user import Account
 from app.schemas.portfolio_daily_values import (
     PortfolioDailyHistory,
@@ -128,7 +129,11 @@ async def capture_portfolio_daily_value(
 
 
 async def read_portfolio_daily_history(
-    db: AsyncSession, *, owner_id: int, clock: Callable[[], datetime] = utc_now
+    db: AsyncSession,
+    *,
+    owner_id: int,
+    clock: Callable[[], datetime] = utc_now,
+    show_stock_values: bool = True,
 ) -> PortfolioDailyHistory:
     end_day = clock().astimezone(UTC).date()
     start_day = end_day - timedelta(days=29)
@@ -140,6 +145,23 @@ async def read_portfolio_daily_history(
         .limit(10)
         .cte("owned_daily_roots")
     )
+    daily_match = [
+        daily.portfolio_id == roots.c.id,
+        daily.user_id == roots.c.user_id,
+        daily.utc_day.between(start_day, end_day),
+    ]
+    if not show_stock_values:
+        # A combined observation cannot be separated from its original stock valuation.
+        stock_trades = (
+            select(Trade.id)
+            .join(Coin, Coin.id == Trade.coin_id)
+            .where(
+                Trade.portfolio_id == roots.c.id,
+                Trade.user_id == roots.c.user_id,
+                Coin.asset_class == "stock",
+            )
+        )
+        daily_match.append(~stock_trades.exists())
     portfolios: list[PortfolioDailySeries] = []
     try:
         async with asyncio.timeout(5):
@@ -154,14 +176,7 @@ async def read_portfolio_daily_history(
                     daily.valuation_complete,
                 )
                 .select_from(roots)
-                .outerjoin(
-                    daily,
-                    and_(
-                        daily.portfolio_id == roots.c.id,
-                        daily.user_id == roots.c.user_id,
-                        daily.utc_day.between(start_day, end_day),
-                    ),
-                )
+                .outerjoin(daily, and_(*daily_match))
                 .order_by(roots.c.id, daily.utc_day)
             )
             rows: Result[Any]
