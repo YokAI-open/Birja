@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="frontend/public/brand/logo-240.webp" alt="Birja logo" width="180" />
+  <img src="docs/assets/birja-logo-light.png" alt="Birja logo" width="180" />
 </p>
 
 <h1 align="center">Birja</h1>

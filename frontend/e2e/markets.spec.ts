@@ -320,6 +320,12 @@ test("Phase 23 BTC history uses UTC intervals and keeps its current trade link",
     return route.fulfill({ json: historyReply(query, bitcoin ? "ready" : "unavailable") });
   });
   await signInNewUser(page);
+  // Crypto may render while stock access is loading after sign-in.
+  await expect(page.getByRole("button", { name: "US stocks", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  queries.length = 0;
   await page.getByRole("button", { name: "Crypto", exact: true }).click();
   const detail = page.locator(".market-detail");
   const chart = detail.getByRole("region", { name: "Price history" });
