@@ -229,6 +229,9 @@ def main():
         services["scheduler"]["volumes"] = [
             services["backend"]["volumes"][0], qualification_mount, metal_clock_mount,
         ]
+        # Metal reconciliation captures snapshots explicitly at fixture dates.
+        # Keep the wall-clock scheduler from adding a third snapshot after 22:00 UTC.
+        services["scheduler"]["environment"]["PORTFOLIO_DAILY_CAPTURE_ENABLED"] = "false"
         services["scheduler"]["environment"].update(BIRJA_E2E_METALS="1",
                                                       BIRJA_E2E_GUARD="phase09-isolated",
                                                       COMPOSE_PROJECT_NAME=PROJECT)
@@ -455,6 +458,7 @@ def main():
         assert cfg["services"]["scheduler"]["environment"]["PRICE_SOURCE"] == "fake"
         assert cfg["services"]["scheduler"]["environment"]["STOCK_ACTIONS_ENABLED"] == "false"
         if metal_fixture:
+            assert cfg["services"]["scheduler"]["environment"]["PORTFOLIO_DAILY_CAPTURE_ENABLED"] == "false"
             run("metal-production-config", [sys.executable, str(ROOT / "deploy/tests/test-metal-compose.py")])
         run("build", dc + ["build", "backend", "scheduler", "frontend"], timeout=900)
         run(

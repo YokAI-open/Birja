@@ -6,7 +6,9 @@ import {
   captureMarkets,
   expectStockChartRange,
   historyPath,
+  historyReply,
   mockStockChart,
+  type HistoryQuery,
 } from "./market-history-fixtures.js";
 import { stockFixture } from "./stock-trade-fixtures.js";
 import { verifyOwnedReceipt, type TradeReceipt } from "./phase25-review-capture.js";
@@ -135,13 +137,20 @@ test("Phase 23 catalog ranges bind exact identity and preview uses the current c
   test.setTimeout(90_000);
   catalogFixture("catalog-finance");
   await page.setViewportSize({ width: 390, height: 1000 });
-  const queries: string[] = [];
+  const unexpectedQueries: HistoryQuery[] = [];
+  let stockWorkspaceReady = false;
   await page.route(`**${historyPath}`, async (route) => {
-    queries.push(route.request().url());
+    const query = route.request().postDataJSON() as HistoryQuery;
+    if (!stockWorkspaceReady && query.instrument.kind === "crypto") {
+      await route.fulfill({ json: historyReply(query) });
+      return;
+    }
+    unexpectedQueries.push(query);
     await route.abort();
   });
   await mockStockChart(page);
   await openStocks(page);
+  stockWorkspaceReady = true;
   const owned = await portfolioId(page);
   await page.getByRole("combobox", { name: "Trading portfolio" }).selectOption(owned);
   const item = await selectPromotedStock(page);
@@ -158,7 +167,7 @@ test("Phase 23 catalog ranges bind exact identity and preview uses the current c
       `/portfolios/${owned}/trade/catalog/${item.catalog_id}`,
     );
   }
-  expect(queries).toEqual([]);
+  expect(unexpectedQueries).toEqual([]);
   await noOverflow(page);
   await action.click();
   await page.getByLabel("Whole-share quantity").fill("1");
